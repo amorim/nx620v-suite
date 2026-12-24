@@ -1,0 +1,987 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Box,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  Chip,
+  FormControl,
+  FormControlLabel,
+  Grid2 as Grid,
+  IconButton,
+  InputAdornment,
+  InputLabel,
+  MenuItem,
+  Select,
+  Slider,
+  Stack,
+  Switch,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
+  useTheme,
+} from '@mui/material';
+import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded';
+import VisibilityOffRoundedIcon from '@mui/icons-material/VisibilityOffRounded';
+import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
+import {
+  Chart as ChartJS,
+  BarElement,
+  CategoryScale,
+  LinearScale,
+  Legend,
+  Tooltip as ChartTooltip,
+} from 'chart.js';
+import { Bar } from 'react-chartjs-2';
+import { useTranslation } from 'react-i18next';
+import { apiFetch } from '../api/client';
+import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
+import { ConsoleBox } from '../components/ConsoleBox';
+import { useApp } from '../context/AppContext';
+import { AC_IWPRIV, AC_REGDOMAIN } from '../data/catalogs';
+
+ChartJS.register(BarElement, CategoryScale, LinearScale, Legend, ChartTooltip);
+
+const CHANNELS_5G = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
+
+interface SsidForm {
+  ssid: string;
+  password: string;
+  mode_enabled: string;
+  hidden: boolean;
+  isolation: boolean;
+}
+
+interface Radio2Form {
+  enable: string;
+  autoChannelEnable: string;
+  channel: string;
+  operatingChannelBandwidth: string;
+  transmitPower: string;
+  operatingStandards: string;
+  regulatoryDomain: string;
+  beaconPeriod: string;
+  DTIMPeriod: string;
+  RTSThreshold: string;
+  ATFEnable: string;
+}
+
+interface Radio5Form {
+  enable: string;
+  autoChannelEnable: string;
+  channel: string;
+  operatingChannelBandwidth: string;
+  transmitPower: string;
+  operatingStandards: string;
+  regulatoryDomain: string;
+  beaconPeriod: string;
+  DTIMPeriod: string;
+  IEEE80211hEnabled: string;
+  ATFEnable: string;
+}
+
+export const WifiPage: React.FC = () => {
+  const { t } = useTranslation();
+  const theme = useTheme();
+  const { telemetry, wifi160Guard, setWifi160Guard, setBootAll, notify } = useApp();
+
+  const [stacks, setStacks] = useState({ ra0: '1,0,0,0,0,0', rai0: '2,0,0,0,0,0' });
+  const [showPass2, setShowPass2] = useState(false);
+  const [showPass5, setShowPass5] = useState(false);
+
+  const [ssid2, setSsid2] = useState<SsidForm>({
+    ssid: '',
+    password: '',
+    mode_enabled: 'WPA2-WPA3-Personal',
+    hidden: false,
+    isolation: false,
+  });
+  const [ssid5, setSsid5] = useState<SsidForm>({
+    ssid: '',
+    password: '',
+    mode_enabled: 'WPA2-WPA3-Personal',
+    hidden: false,
+    isolation: false,
+  });
+
+  const [r2, setR2] = useState<Radio2Form>({
+    enable: '1',
+    autoChannelEnable: '0',
+    channel: '1',
+    operatingChannelBandwidth: '20MHz',
+    transmitPower: '100',
+    operatingStandards: 'b,g,n,ax',
+    regulatoryDomain: 'BR',
+    beaconPeriod: '100',
+    DTIMPeriod: '1',
+    RTSThreshold: '2347',
+    ATFEnable: '1',
+  });
+  const [r5, setR5] = useState<Radio5Form>({
+    enable: '1',
+    autoChannelEnable: '0',
+    channel: '36',
+    operatingChannelBandwidth: '80MHz',
+    transmitPower: '100',
+    operatingStandards: 'a,n,ac,ax',
+    regulatoryDomain: 'BR',
+    beaconPeriod: '100',
+    DTIMPeriod: '1',
+    IEEE80211hEnabled: '0',
+    ATFEnable: '1',
+  });
+
+  const [txpLive2, setTxpLive2] = useState(100);
+  const [txpLive5, setTxpLive5] = useState(100);
+  const [driver5, setDriver5] = useState<{ is_160mhz?: boolean; channel?: number; cen_ch?: number }>({});
+  const [statsText, setStatsText] = useState('--');
+  const [statHdr2, setStatHdr2] = useState('');
+  const [statHdr5, setStatHdr5] = useState('');
+  const [clients, setClients] = useState<Array<Record<string, string>>>([]);
+
+  const [iwIface, setIwIface] = useState<'rai0' | 'ra0'>('rai0');
+  const [iwParam, setIwParam] = useState('');
+  const [iwVal, setIwVal] = useState('');
+
+  const [surveyIface, setSurveyIface] = useState<'ra0' | 'rai0'>('ra0');
+  const [surveyNets, setSurveyNets] = useState<Array<Record<string, any>>>([]);
+  const [surveyCounts, setSurveyCounts] = useState<Record<string, number>>({});
+  const [surveyLoading, setSurveyLoading] = useState(false);
+
+  const loadWifiFull = useCallback(async () => {
+    try {
+      const d = await apiFetch<any>('/api/wifi/state');
+      const rad2 = (d.radios || []).find((x: any) => x.name === 'ra0');
+      const rad5 = (d.radios || []).find((x: any) => x.name === 'rai0');
+      if (rad2) {
+        setStacks((p) => ({ ...p, ra0: rad2.stack || p.ra0 }));
+        setR2({
+          enable: rad2.enable || '1',
+          autoChannelEnable: rad2.autoChannelEnable || '0',
+          channel: rad2.channel || '1',
+          operatingChannelBandwidth: rad2.operatingChannelBandwidth || '20MHz',
+          transmitPower: rad2.transmitPower || '100',
+          operatingStandards: rad2.operatingStandards || 'b,g,n,ax',
+          regulatoryDomain: (rad2.regulatoryDomain || 'BR').trim(),
+          beaconPeriod: rad2.beaconPeriod || '100',
+          DTIMPeriod: rad2.DTIMPeriod || '1',
+          RTSThreshold: rad2.RTSThreshold || '2347',
+          ATFEnable: rad2.ATFEnable || '1',
+        });
+        setTxpLive2(parseInt(rad2.transmitPower || '100', 10));
+      }
+      if (rad5) {
+        const d5 = d.driver_5g || {};
+        setDriver5(d5);
+        setStacks((p) => ({ ...p, rai0: rad5.stack || p.rai0 }));
+        setR5({
+          enable: rad5.enable || '1',
+          autoChannelEnable: rad5.autoChannelEnable || '0',
+          channel: String(d5.is_160mhz && d5.channel ? d5.channel : rad5.channel || '48'),
+          operatingChannelBandwidth: d5.is_160mhz ? '160MHz' : rad5.operatingChannelBandwidth || '80MHz',
+          transmitPower: rad5.transmitPower || '100',
+          operatingStandards: rad5.operatingStandards || 'a,n,ac,ax',
+          regulatoryDomain: (rad5.regulatoryDomain || 'BR').trim(),
+          beaconPeriod: rad5.beaconPeriod || '100',
+          DTIMPeriod: rad5.DTIMPeriod || '1',
+          IEEE80211hEnabled: rad5.IEEE80211hEnabled || '0',
+          ATFEnable: rad5.ATFEnable || '1',
+        });
+        setTxpLive5(parseInt(rad5.transmitPower || '100', 10));
+      }
+      if (d.guard_160) setWifi160Guard(d.guard_160);
+      if (d.primary_networks?.ra0) {
+        const pn = d.primary_networks.ra0;
+        setSsid2({
+          ssid: pn.ssid || '',
+          password: pn.password || '',
+          mode_enabled: pn.mode_enabled || 'WPA2-WPA3-Personal',
+          hidden: Boolean(pn.hidden),
+          isolation: Boolean(pn.isolation),
+        });
+      }
+      if (d.primary_networks?.rai0) {
+        const pn = d.primary_networks.rai0;
+        setSsid5({
+          ssid: pn.ssid || '',
+          password: pn.password || '',
+          mode_enabled: pn.mode_enabled || 'WPA2-WPA3-Personal',
+          hidden: Boolean(pn.hidden),
+          isolation: Boolean(pn.isolation),
+        });
+      }
+      const s2 = d.stats?.ra0 || {};
+      const s5 = d.stats?.rai0 || {};
+      setStatHdr2(`${s2.temp_c ?? '--'}°C · Util ${s2.channel_util_pct ?? '--'}% · PER ${s2.rx_per_pct ?? '--'}%`);
+      setStatHdr5(`${s5.temp_c ?? '--'}°C · Util ${s5.channel_util_pct ?? '--'}% · PER ${s5.rx_per_pct ?? '--'}%`);
+      setStatsText(`=== ra0 ===\n${s2.raw || ''}\n\n=== rai0 ===\n${s5.raw || ''}`);
+      setClients(d.clients || []);
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  }, [notify, setWifi160Guard]);
+
+  useEffect(() => {
+    loadWifiFull();
+  }, [loadWifiFull]);
+
+  const wl2 = telemetry?.wifi_live?.ra0;
+  const wl5 = telemetry?.wifi_live?.rai0;
+  const liveHdr2 = statHdr2 || (wl2?.temp_c != null ? `${wl2.temp_c}°C · Util ${wl2.util_pct ?? '--'}%` : '');
+  const liveHdr5 = statHdr5 || (wl5?.temp_c != null ? `${wl5.temp_c}°C · Util ${wl5.util_pct ?? '--'}%` : '');
+
+  const saveSsid = async (iface: 'ra0' | 'rai0') => {
+    const f = iface === 'ra0' ? ssid2 : ssid5;
+    if (!f.ssid.trim()) {
+      notify('SSID required', 'warning');
+      return;
+    }
+    if (f.mode_enabled !== 'None' && f.password && f.password.length < 8) {
+      notify('Password must be at least 8 characters', 'warning');
+      return;
+    }
+    try {
+      const r = await apiFetch('/api/wifi/ssid', {
+        method: 'POST',
+        body: JSON.stringify({
+          iface,
+          ssid: f.ssid.trim(),
+          password: f.password || null,
+          mode_enabled: f.mode_enabled,
+          hidden: f.hidden,
+          isolation: f.isolation,
+        }),
+      });
+      notify(`Wi-Fi ${iface} saved${r.reapplied_160mhz ? ' (+ 160 MHz)' : ''}`, r.success ? 'success' : 'error');
+      setTimeout(loadWifiFull, 1500);
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const saveRadio = async (iface: 'ra0' | 'rai0') => {
+    try {
+      const updates =
+        iface === 'ra0'
+          ? { ...r2, regulatoryDomain: r2.regulatoryDomain.trim().toUpperCase().padEnd(3, ' ') }
+          : { ...r5, regulatoryDomain: r5.regulatoryDomain.trim().toUpperCase().padEnd(3, ' ') };
+      const r = await apiFetch('/api/wifi/radio', {
+        method: 'POST',
+        body: JSON.stringify({ stack: stacks[iface], updates }),
+      });
+      notify(
+        r.bypass_160mhz
+          ? `5G saved + 160 MHz (CH ${r.channel_160}, CAC ~65s)`
+          : `Wi-Fi ${iface} saved (${r.success ? 'OK' : r.errorcode})`,
+        r.success || r.bypass_160mhz ? 'success' : 'error'
+      );
+      setTimeout(loadWifiFull, 1500);
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const force160 = async (ch: number) => {
+    try {
+      const r = await apiFetch('/api/wifi/force-160', {
+        method: 'POST',
+        body: JSON.stringify({ channel: ch, enable_guard: true }),
+      });
+      if (r.guard) setWifi160Guard(r.guard);
+      apiFetch('/api/suites/boot-all')
+        .then((ba) => ba.boot_all && setBootAll(ba.boot_all))
+        .catch(() => {});
+      notify(`160 MHz enabled on CH ${r.channel} (CAC DFS ~65s)`, 'success');
+      setTimeout(loadWifiFull, 1200);
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const toggleGuard160 = async () => {
+    try {
+      const chVal = parseInt(r5.channel, 10);
+      const ch = chVal >= 100 && chVal <= 128 ? 100 : 36;
+      const g = await apiFetch('/api/wifi/guard-160', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: !wifi160Guard?.enabled, channel: ch }),
+      });
+      setWifi160Guard(g);
+      const ba = await apiFetch('/api/suites/boot-all');
+      if (ba.boot_all) setBootAll(ba.boot_all);
+      notify(`160M Guard: ${g.enabled ? `ON (CH ${g.channel})` : 'OFF'}`, 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const runIwpriv = async (iface: string, param: string, value: string) => {
+    if (!param.trim()) return;
+    try {
+      const r = await apiFetch('/api/wifi/iwpriv', {
+        method: 'POST',
+        body: JSON.stringify({ iface, param: param.trim(), value: String(value).trim() }),
+      });
+      notify(`${r.cmd} → ${r.output}`, 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const runSurvey = async (iface: 'ra0' | 'rai0') => {
+    setSurveyIface(iface);
+    setSurveyLoading(true);
+    try {
+      const r = await apiFetch(`/api/wifi/survey?iface=${iface}`, { method: 'POST' });
+      setSurveyNets(r.networks || []);
+      setSurveyCounts(r.channel_counts || {});
+      notify(`Survey ${iface}: ${r.count} networks`, 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setSurveyLoading(false);
+    }
+  };
+
+  const iwValOptions = useMemo(() => {
+    const found = AC_IWPRIV.find((x) => x.cmd.toLowerCase() === iwParam.trim().toLowerCase());
+    if (found?.values) return found.values;
+    if (found?.val !== undefined) return [{ cmd: found.val, cat: 'Default', desc: found.hint || '' }];
+    return [
+      { cmd: '1', cat: 'ON', desc: 'Enable' },
+      { cmd: '0', cat: 'OFF', desc: 'Disable' },
+    ];
+  }, [iwParam]);
+
+  const surveyChartData = useMemo(() => {
+    const chs = Object.keys(surveyCounts)
+      .map(Number)
+      .sort((a, b) => a - b);
+    return {
+      labels: chs.map((c) => `CH ${c}`),
+      datasets: [
+        {
+          label: `${surveyIface}`,
+          data: chs.map((c) => surveyCounts[c]),
+          backgroundColor: surveyIface === 'ra0' ? theme.palette.success.main : theme.palette.info.main,
+          borderRadius: 6,
+        },
+      ],
+    };
+  }, [surveyCounts, surveyIface, theme]);
+
+  const renderSsidCard = (
+    iface: 'ra0' | 'rai0',
+    title: string,
+    form: SsidForm,
+    setForm: React.Dispatch<React.SetStateAction<SsidForm>>,
+    showPass: boolean,
+    setShowPass: React.Dispatch<React.SetStateAction<boolean>>
+  ) => (
+    <Card>
+      <CardHeader
+        title={title}
+        action={
+          <Button size="small" variant="contained" onClick={() => saveSsid(iface)}>
+            {t('wifi.saveSsid')}
+          </Button>
+        }
+      />
+      <CardContent>
+        <Grid container spacing={1.5}>
+          <Grid size={{ xs: 12, sm: 6 }}>
+            <TextField
+              size="small"
+              fullWidth
+              label={t('wifi.ssidName')}
+              value={form.ssid}
+              onChange={(e) => setForm({ ...form, ssid: e.target.value })}
+              slotProps={{ htmlInput: { maxLength: 32 } }}
+            />
+          </Grid>
+          <Grid size={{ xs: 12, sm: 6 }}>
+            <TextField
+              size="small"
+              fullWidth
+              label={t('wifi.password')}
+              type={showPass ? 'text' : 'password'}
+              value={form.password}
+              onChange={(e) => setForm({ ...form, password: e.target.value })}
+              slotProps={{
+                htmlInput: { maxLength: 63 },
+                input: {
+                  endAdornment: (
+                    <InputAdornment position="end">
+                      <IconButton size="small" onClick={() => setShowPass(!showPass)}>
+                        {showPass ? <VisibilityOffRoundedIcon fontSize="small" /> : <VisibilityRoundedIcon fontSize="small" />}
+                      </IconButton>
+                    </InputAdornment>
+                  ),
+                },
+              }}
+            />
+          </Grid>
+          <Grid size={{ xs: 12, sm: 6 }}>
+            <FormControl size="small" fullWidth>
+              <InputLabel>{t('wifi.security')}</InputLabel>
+              <Select
+                label={t('wifi.security')}
+                value={form.mode_enabled}
+                onChange={(e) => setForm({ ...form, mode_enabled: e.target.value })}
+              >
+                <MenuItem value="WPA2-WPA3-Personal">WPA2 / WPA3-Personal</MenuItem>
+                <MenuItem value="WPA3-Personal">WPA3-Personal</MenuItem>
+                <MenuItem value="WPA2-Personal">WPA2-Personal</MenuItem>
+                <MenuItem value="WPA-WPA2-Personal">WPA / WPA2-Personal</MenuItem>
+                <MenuItem value="None">{t('wifi.openNet')}</MenuItem>
+              </Select>
+            </FormControl>
+          </Grid>
+          <Grid size={{ xs: 12, sm: 6 }} sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+            <FormControlLabel
+              control={<Switch size="small" checked={form.hidden} onChange={(e) => setForm({ ...form, hidden: e.target.checked })} />}
+              label={<Typography variant="body2">{t('wifi.hidden')}</Typography>}
+            />
+            <FormControlLabel
+              control={<Switch size="small" checked={form.isolation} onChange={(e) => setForm({ ...form, isolation: e.target.checked })} />}
+              label={<Typography variant="body2">{t('wifi.isolate')}</Typography>}
+            />
+          </Grid>
+        </Grid>
+      </CardContent>
+    </Card>
+  );
+
+  return (
+    <Stack spacing={2}>
+      <Stack direction="row" justifyContent="flex-end">
+        <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon />} onClick={loadWifiFull}>
+          {t('wifi.readFull')}
+        </Button>
+      </Stack>
+
+      {/* SSID Cards */}
+      <Grid container spacing={2}>
+        <Grid size={{ xs: 12, lg: 6 }}>
+          {renderSsidCard('ra0', t('wifi.ssid24'), ssid2, setSsid2, showPass2, setShowPass2)}
+        </Grid>
+        <Grid size={{ xs: 12, lg: 6 }}>
+          {renderSsidCard('rai0', t('wifi.ssid5'), ssid5, setSsid5, showPass5, setShowPass5)}
+        </Grid>
+      </Grid>
+
+      {/* Radio TR-181 Cards */}
+      <Grid container spacing={2}>
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Card>
+            <CardHeader title={t('wifi.radio24')} subheader={liveHdr2 || undefined} />
+            <CardContent>
+              <Grid container spacing={1.5} mb={2}>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.state')}</InputLabel>
+                    <Select label={t('wifi.state')} value={r2.enable} onChange={(e) => setR2({ ...r2, enable: e.target.value })}>
+                      <MenuItem value="1">{t('common.on')}</MenuItem>
+                      <MenuItem value="0">{t('common.off')}</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.channelMode')}</InputLabel>
+                    <Select
+                      label={t('wifi.channelMode')}
+                      value={r2.autoChannelEnable}
+                      onChange={(e) => setR2({ ...r2, autoChannelEnable: e.target.value })}
+                    >
+                      <MenuItem value="0">{t('common.manual')}</MenuItem>
+                      <MenuItem value="1">{t('common.auto')}</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <TextField
+                    size="small"
+                    type="number"
+                    fullWidth
+                    label={`${t('wifi.channel')} (1-13)`}
+                    value={r2.channel}
+                    onChange={(e) => setR2({ ...r2, channel: e.target.value })}
+                    slotProps={{ htmlInput: { min: 1, max: 13 } }}
+                  />
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.bandwidth')}</InputLabel>
+                    <Select
+                      label={t('wifi.bandwidth')}
+                      value={r2.operatingChannelBandwidth}
+                      onChange={(e) => setR2({ ...r2, operatingChannelBandwidth: e.target.value })}
+                    >
+                      <MenuItem value="20MHz">20 MHz</MenuItem>
+                      <MenuItem value="40MHz">40 MHz</MenuItem>
+                      <MenuItem value="Auto">Auto</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.txPower')}</InputLabel>
+                    <Select
+                      label={t('wifi.txPower')}
+                      value={r2.transmitPower}
+                      onChange={(e) => setR2({ ...r2, transmitPower: e.target.value })}
+                    >
+                      <MenuItem value="100">100%</MenuItem>
+                      <MenuItem value="50">50%</MenuItem>
+                      <MenuItem value="25">25%</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.standard')}</InputLabel>
+                    <Select
+                      label={t('wifi.standard')}
+                      value={r2.operatingStandards}
+                      onChange={(e) => setR2({ ...r2, operatingStandards: e.target.value })}
+                    >
+                      <MenuItem value="b,g,n,ax">b/g/n/ax</MenuItem>
+                      <MenuItem value="b,g,n">b/g/n</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 3 }}>
+                  <CatalogAutocomplete
+                    label={t('wifi.country')}
+                    value={r2.regulatoryDomain}
+                    onChange={(v) => setR2({ ...r2, regulatoryDomain: v })}
+                    options={AC_REGDOMAIN}
+                  />
+                </Grid>
+                <Grid size={{ xs: 6, sm: 3 }}>
+                  <TextField
+                    size="small"
+                    type="number"
+                    fullWidth
+                    label={t('wifi.beacon')}
+                    value={r2.beaconPeriod}
+                    onChange={(e) => setR2({ ...r2, beaconPeriod: e.target.value })}
+                  />
+                </Grid>
+                <Grid size={{ xs: 4, sm: 2 }}>
+                  <TextField
+                    size="small"
+                    type="number"
+                    fullWidth
+                    label={t('wifi.dtim')}
+                    value={r2.DTIMPeriod}
+                    onChange={(e) => setR2({ ...r2, DTIMPeriod: e.target.value })}
+                  />
+                </Grid>
+                <Grid size={{ xs: 4, sm: 2 }}>
+                  <TextField
+                    size="small"
+                    type="number"
+                    fullWidth
+                    label={t('wifi.rts')}
+                    value={r2.RTSThreshold}
+                    onChange={(e) => setR2({ ...r2, RTSThreshold: e.target.value })}
+                  />
+                </Grid>
+                <Grid size={{ xs: 4, sm: 2 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.atf')}</InputLabel>
+                    <Select label={t('wifi.atf')} value={r2.ATFEnable} onChange={(e) => setR2({ ...r2, ATFEnable: e.target.value })}>
+                      <MenuItem value="1">On</MenuItem>
+                      <MenuItem value="0">Off</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+              </Grid>
+
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems="center" justifyContent="space-between">
+                <Stack direction="row" spacing={1.5} alignItems="center" sx={{ flex: 1, width: '100%' }}>
+                  <Typography variant="caption" sx={{ whiteSpace: 'nowrap' }}>
+                    {t('wifi.liveTxp')}: {txpLive2}%
+                  </Typography>
+                  <Slider size="small" min={1} max={100} value={txpLive2} onChange={(_e, v) => setTxpLive2(v as number)} />
+                  <Button size="small" variant="outlined" onClick={() => runIwpriv('ra0', 'TxPower', String(txpLive2))}>
+                    {t('wifi.setLive')}
+                  </Button>
+                </Stack>
+                <Button size="small" variant="contained" onClick={() => saveRadio('ra0')}>
+                  {t('wifi.saveRadio')}
+                </Button>
+              </Stack>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Card>
+            <CardHeader
+              title={t('wifi.radio5')}
+              subheader={liveHdr5 || undefined}
+              action={
+                <Stack direction="row" spacing={0.75} alignItems="center">
+                  {driver5.is_160mhz && (
+                    <Chip
+                      size="small"
+                      label={`160 MHz · CH ${driver5.channel || 36}`}
+                      sx={{ bgcolor: theme.m3.tertiaryContainer, color: theme.m3.onTertiaryContainer }}
+                    />
+                  )}
+                  <Chip
+                    size="small"
+                    clickable
+                    onClick={toggleGuard160}
+                    label={`${t('wifi.guard160')}: ${wifi160Guard?.enabled ? `ON (${wifi160Guard.channel})` : 'OFF'}`}
+                    sx={{
+                      bgcolor: wifi160Guard?.enabled ? theme.m3.successContainer : theme.m3.surfaceContainerHigh,
+                      color: wifi160Guard?.enabled ? theme.m3.onSuccessContainer : theme.m3.onSurfaceVariant,
+                    }}
+                  />
+                </Stack>
+              }
+            />
+            <CardContent>
+              <Grid container spacing={1.5} mb={2}>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.state')}</InputLabel>
+                    <Select label={t('wifi.state')} value={r5.enable} onChange={(e) => setR5({ ...r5, enable: e.target.value })}>
+                      <MenuItem value="1">{t('common.on')}</MenuItem>
+                      <MenuItem value="0">{t('common.off')}</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.channelMode')}</InputLabel>
+                    <Select
+                      label={t('wifi.channelMode')}
+                      value={r5.autoChannelEnable}
+                      onChange={(e) => setR5({ ...r5, autoChannelEnable: e.target.value })}
+                    >
+                      <MenuItem value="0">{t('common.manual')}</MenuItem>
+                      <MenuItem value="1">{t('common.auto')}</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.channel')}</InputLabel>
+                    <Select label={t('wifi.channel')} value={r5.channel} onChange={(e) => setR5({ ...r5, channel: e.target.value })}>
+                      {CHANNELS_5G.map((ch) => (
+                        <MenuItem key={ch} value={String(ch)}>
+                          {ch}
+                          {ch === 36 ? ' (160M: 36-64)' : ch === 100 ? ' (160M: 100-128)' : ch >= 52 && ch <= 144 ? ' (DFS)' : ''}
+                        </MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.bandwidth')}</InputLabel>
+                    <Select
+                      label={t('wifi.bandwidth')}
+                      value={r5.operatingChannelBandwidth}
+                      onChange={(e) => setR5({ ...r5, operatingChannelBandwidth: e.target.value })}
+                    >
+                      <MenuItem value="160MHz">160 MHz</MenuItem>
+                      <MenuItem value="80MHz">80 MHz (4x4)</MenuItem>
+                      <MenuItem value="40MHz">40 MHz</MenuItem>
+                      <MenuItem value="20MHz">20 MHz</MenuItem>
+                      <MenuItem value="Auto">Auto</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.txPower')}</InputLabel>
+                    <Select
+                      label={t('wifi.txPower')}
+                      value={r5.transmitPower}
+                      onChange={(e) => setR5({ ...r5, transmitPower: e.target.value })}
+                    >
+                      <MenuItem value="100">100%</MenuItem>
+                      <MenuItem value="50">50%</MenuItem>
+                      <MenuItem value="25">25%</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.standard')}</InputLabel>
+                    <Select
+                      label={t('wifi.standard')}
+                      value={r5.operatingStandards}
+                      onChange={(e) => setR5({ ...r5, operatingStandards: e.target.value })}
+                    >
+                      <MenuItem value="a,n,ac,ax">a/n/ac/ax</MenuItem>
+                      <MenuItem value="a,n,ac">a/n/ac</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 3 }}>
+                  <CatalogAutocomplete
+                    label={t('wifi.country')}
+                    value={r5.regulatoryDomain}
+                    onChange={(v) => setR5({ ...r5, regulatoryDomain: v })}
+                    options={AC_REGDOMAIN}
+                  />
+                </Grid>
+                <Grid size={{ xs: 6, sm: 3 }}>
+                  <TextField
+                    size="small"
+                    type="number"
+                    fullWidth
+                    label={t('wifi.beacon')}
+                    value={r5.beaconPeriod}
+                    onChange={(e) => setR5({ ...r5, beaconPeriod: e.target.value })}
+                  />
+                </Grid>
+                <Grid size={{ xs: 4, sm: 2 }}>
+                  <TextField
+                    size="small"
+                    type="number"
+                    fullWidth
+                    label={t('wifi.dtim')}
+                    value={r5.DTIMPeriod}
+                    onChange={(e) => setR5({ ...r5, DTIMPeriod: e.target.value })}
+                  />
+                </Grid>
+                <Grid size={{ xs: 4, sm: 2 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.dfs')}</InputLabel>
+                    <Select
+                      label={t('wifi.dfs')}
+                      value={r5.IEEE80211hEnabled}
+                      onChange={(e) => setR5({ ...r5, IEEE80211hEnabled: e.target.value })}
+                    >
+                      <MenuItem value="1">On</MenuItem>
+                      <MenuItem value="0">Off</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 4, sm: 2 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('wifi.atf')}</InputLabel>
+                    <Select label={t('wifi.atf')} value={r5.ATFEnable} onChange={(e) => setR5({ ...r5, ATFEnable: e.target.value })}>
+                      <MenuItem value="1">On</MenuItem>
+                      <MenuItem value="0">Off</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+              </Grid>
+
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems="center" justifyContent="space-between">
+                <Stack direction="row" spacing={1.5} alignItems="center" sx={{ flex: 1, width: '100%' }}>
+                  <Typography variant="caption" sx={{ whiteSpace: 'nowrap' }}>
+                    {t('wifi.liveTxp')}: {txpLive5}%
+                  </Typography>
+                  <Slider size="small" min={1} max={100} value={txpLive5} onChange={(_e, v) => setTxpLive5(v as number)} />
+                  <Button size="small" variant="outlined" onClick={() => runIwpriv('rai0', 'TxPower', String(txpLive5))}>
+                    {t('wifi.setLive')}
+                  </Button>
+                </Stack>
+                <Stack direction="row" spacing={1}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={() => {
+                      const ch = parseInt(r5.channel, 10);
+                      force160(ch >= 100 && ch <= 128 ? 100 : 36);
+                    }}
+                  >
+                    {t('wifi.activate160')}
+                  </Button>
+                  <Button size="small" variant="contained" onClick={() => saveRadio('rai0')}>
+                    {t('wifi.saveRadio')}
+                  </Button>
+                </Stack>
+              </Stack>
+            </CardContent>
+          </Card>
+        </Grid>
+      </Grid>
+
+      {/* Live iwpriv Tweaks */}
+      <Card>
+        <CardHeader
+          title={t('wifi.iwprivTitle')}
+          action={
+            <FormControl size="small" sx={{ minWidth: 130 }}>
+              <Select value={iwIface} onChange={(e) => setIwIface(e.target.value as 'rai0' | 'ra0')}>
+                <MenuItem value="rai0">rai0 (5 GHz)</MenuItem>
+                <MenuItem value="ra0">ra0 (2.4 GHz)</MenuItem>
+              </Select>
+            </FormControl>
+          }
+        />
+        <CardContent>
+          <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap mb={2}>
+            <Chip size="small" clickable label="160 MHz (CH 36)" onClick={() => force160(36)} />
+            <Chip size="small" clickable label="160 MHz (CH 100)" onClick={() => force160(100)} />
+            <Chip size="small" clickable label="80 MHz" onClick={() => runIwpriv(iwIface, 'VhtBw', '1')} />
+            <Chip size="small" clickable label="OFDMA ON" onClick={() => runIwpriv(iwIface, 'MuOfdma', '1')} />
+            <Chip size="small" clickable label="OFDMA OFF" onClick={() => runIwpriv(iwIface, 'MuOfdma', '0')} />
+            <Chip size="small" clickable label="ETxBF ON" onClick={() => runIwpriv(iwIface, 'ETxBfEnCond', '1')} />
+            <Chip size="small" clickable label="ITxBF ON" onClick={() => runIwpriv(iwIface, 'ITxBfEn', '1')} />
+            <Chip size="small" clickable label="TxBurst ON" onClick={() => runIwpriv(iwIface, 'TxBurst', '1')} />
+            <Chip size="small" clickable label="TWT ON" onClick={() => runIwpriv(iwIface, 'twtsupport', '1')} />
+            <Chip size="small" clickable label="Reg US" onClick={() => runIwpriv(iwIface, 'CountryCode', 'US')} />
+            <Chip size="small" clickable label="Reg BR" onClick={() => runIwpriv(iwIface, 'CountryCode', 'BR')} />
+          </Stack>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
+            <CatalogAutocomplete
+              label={t('wifi.param')}
+              value={iwParam}
+              onChange={(v, item) => {
+                setIwParam(v);
+                if (item?.val !== undefined) setIwVal(item.val);
+              }}
+              options={AC_IWPRIV}
+              sx={{ flex: 2 }}
+            />
+            <CatalogAutocomplete
+              label={t('wifi.value')}
+              value={iwVal}
+              onChange={(v) => setIwVal(v)}
+              options={iwValOptions}
+              onEnter={() => runIwpriv(iwIface, iwParam, iwVal)}
+              sx={{ flex: 1 }}
+            />
+            <Button variant="contained" onClick={() => runIwpriv(iwIface, iwParam, iwVal)}>
+              {t('common.run')}
+            </Button>
+          </Stack>
+        </CardContent>
+      </Card>
+
+      {/* Spectrum Survey & Clients */}
+      <Grid container spacing={2}>
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Card>
+            <CardHeader
+              title={t('wifi.surveyTitle')}
+              action={
+                <Stack direction="row" spacing={1}>
+                  <Button size="small" variant="outlined" onClick={() => runSurvey('ra0')} disabled={surveyLoading}>
+                    {t('wifi.scan24')}
+                  </Button>
+                  <Button size="small" variant="contained" onClick={() => runSurvey('rai0')} disabled={surveyLoading}>
+                    {t('wifi.scan5')}
+                  </Button>
+                </Stack>
+              }
+            />
+            <CardContent>
+              {Object.keys(surveyCounts).length > 0 && (
+                <Box sx={{ height: 170, mb: 2 }}>
+                  <Bar
+                    data={surveyChartData}
+                    options={{
+                      responsive: true,
+                      maintainAspectRatio: false,
+                      plugins: { legend: { display: false } },
+                      scales: {
+                        x: { ticks: { color: theme.m3.onSurfaceVariant } },
+                        y: { ticks: { color: theme.m3.onSurfaceVariant, stepSize: 1 } },
+                      },
+                    }}
+                  />
+                </Box>
+              )}
+              <TableContainer sx={{ maxHeight: 240 }}>
+                <Table size="small" stickyHeader>
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>CH</TableCell>
+                      <TableCell>SSID</TableCell>
+                      <TableCell>BSSID</TableCell>
+                      <TableCell>{t('wifi.mode')}</TableCell>
+                      <TableCell>{t('wifi.ext')}</TableCell>
+                      <TableCell>{t('wifi.security')}</TableCell>
+                      <TableCell>{t('wifi.signal')}</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {!surveyNets.length ? (
+                      <TableRow>
+                        <TableCell colSpan={7} align="center" sx={{ color: 'text.secondary' }}>
+                          {surveyLoading ? t('common.loading') : t('wifi.noNetworks')}
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      surveyNets.map((n, i) => (
+                        <TableRow key={`${n.bssid}-${i}`}>
+                          <TableCell sx={{ fontWeight: 600 }}>{n.channel}</TableCell>
+                          <TableCell>{n.ssid || '(hidden)'}</TableCell>
+                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{n.bssid}</TableCell>
+                          <TableCell>{n.mode}</TableCell>
+                          <TableCell>{n.ext_ch}</TableCell>
+                          <TableCell>{n.security}</TableCell>
+                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{n.signal}%</TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Card>
+            <CardHeader title={t('wifi.clientsTitle')} />
+            <CardContent>
+              <TableContainer sx={{ maxHeight: 200, mb: 1.5 }}>
+                <Table size="small" stickyHeader>
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>MAC</TableCell>
+                      <TableCell>IP</TableCell>
+                      <TableCell>{t('overview.band')}</TableCell>
+                      <TableCell>{t('wifi.signal')}</TableCell>
+                      <TableCell>{t('wifi.rate')}</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {!clients.length ? (
+                      <TableRow>
+                        <TableCell colSpan={5} align="center" sx={{ color: 'text.secondary' }}>
+                          {t('wifi.noClients')}
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      clients.map((c, i) => (
+                        <TableRow key={`${c.MACAddress}-${i}`}>
+                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.MACAddress || '-'}</TableCell>
+                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.IPAddress || '-'}</TableCell>
+                          <TableCell>{c.X_TP_Band || '-'}</TableCell>
+                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.signalStrength || '-'}</TableCell>
+                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.lastDataDownlinkRate || '-'}</TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+              <ConsoleBox maxHeight={200}>{statsText}</ConsoleBox>
+            </CardContent>
+          </Card>
+        </Grid>
+      </Grid>
+    </Stack>
+  );
+};
