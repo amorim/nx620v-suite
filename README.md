@@ -29,6 +29,7 @@ nx620v-suite/
 ├── cli/                # Suíte CLI Python (stdlib pura, sem dependências externas)
 ├── web/                # Backend FastAPI + frontend estático 100% offline (Chart.js, Leaflet, xterm.js)
 ├── docs/               # Documentação organizada em Diátaxis
+├── CHANGELOG.md        # Histórico detalhado de alterações por commit
 ├── .env.example        # Modelo de configuração local (credenciais nunca vão pro Git)
 └── LICENSE             # GNU GPL-3.0
 ```
@@ -91,6 +92,7 @@ A documentação completa fica em [`docs/`](docs/index.md), dividida no modelo *
 - **Explicação técnica**:
   - [Arquitetura do NX620v e descobertas de engenharia reversa](docs/explanation/arquitetura-e-engenharia-reversa.md)
   - [Protocolo TR-181 (`/cgi_gdpr?9`) e caminho até o baseband](docs/explanation/protocolo-tr181-e-baseband.md)
+- **Histórico**: [CHANGELOG.md](CHANGELOG.md)
 
 ## Aviso legal e isenção de responsabilidade
 
