@@ -30,6 +30,36 @@ logger = logging.getLogger(__name__)
 KNOWN_HOSTS_PATH = WEB_DIR / "data" / "known_hosts"
 _ASKPASS_FILES: Set[str] = set()
 _ASKPASS_LOCK = threading.Lock()
+_KNOWN_HOSTS_LOCK = threading.Lock()
+
+
+def clear_known_host(host: str, port: int = 22) -> bool:
+    """Remove entradas pinadas de `host` em `web/data/known_hosts` (útil após reboot/restart do Dropbear)."""
+    if not host or not KNOWN_HOSTS_PATH.exists():
+        return False
+    targets = {host.strip(), f"[{host.strip()}]:{int(port)}"}
+    with _KNOWN_HOSTS_LOCK:
+        try:
+            lines = KNOWN_HOSTS_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
+            kept: List[str] = []
+            removed = False
+            for line in lines:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    kept.append(line)
+                    continue
+                first_col = stripped.split(None, 1)[0]
+                hosts_in_line = {h.strip() for h in first_col.split(",") if h.strip()}
+                if hosts_in_line & targets:
+                    removed = True
+                    continue
+                kept.append(line)
+            if removed:
+                KNOWN_HOSTS_PATH.write_text(("\n".join(kept) + "\n") if kept else "", encoding="utf-8")
+            return removed
+        except OSError as exc:
+            logger.debug("Não foi possível limpar known_hosts para %s: %s", host, exc)
+            return False
 
 
 def _cleanup_all_askpass() -> None:
@@ -133,6 +163,24 @@ def _drain_stderr(proc: subprocess.Popen, buf: Deque[str]) -> None:
                 buf.append(line)
     except Exception:
         pass
+
+
+def _is_hostkey_error(err_text: str) -> bool:
+    low = (err_text or "").lower()
+    return (
+        "host key verification failed" in low
+        or "remote host identification has changed" in low
+    )
+
+
+def _format_ssh_error(prefix: str, err: str) -> str:
+    msg = f"{prefix}: {err}" if err else prefix
+    if _is_hostkey_error(err):
+        msg += (
+            f" (Dica: o Dropbear do NX620v regenera chave SSH efêmera em RAM a cada reboot/reinício. "
+            f"Defina NX620V_SSH_STRICT_HOST_KEY=0 no .env ou apague {KNOWN_HOSTS_PATH}.)"
+        )
+    return msg
 
 
 def _is_auth_error(err_text: str) -> bool:
@@ -271,13 +319,13 @@ class PersistentSSHBridge:
                     time.sleep(0.05)
                     err = self._stderr_summary()
                     self.close()
-                    raise SSHError(f"SSH encerrou na conexão: {err}")
+                    raise SSHError(_format_ssh_error("SSH encerrou na conexão", err))
                 continue
             if line is None:
                 time.sleep(0.05)
                 err = self._stderr_summary()
                 self.close()
-                raise SSHError(f"SSH fechou: {err}")
+                raise SSHError(_format_ssh_error("SSH fechou", err))
             if marker in line:
                 self.connected = True
                 self.last_error = ""
@@ -310,6 +358,8 @@ class PersistentSSHBridge:
                                 self.last_error = str(exc_mid)
                                 raise
                             # Fallback: reinicia Dropbear somente se continuar recusando
+                            if SSH_STRICT_HOST_KEY:
+                                clear_known_host(self.host, self.port)
                             self.api.ensure_ssh_enabled(lifetime=7200, force_restart=True)
                             time.sleep(0.9)
                             self._spawn()

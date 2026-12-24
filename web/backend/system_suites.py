@@ -14,8 +14,9 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from .config import SSH_STRICT_HOST_KEY
 from .db import AppDatabase
-from .ssh_session import PersistentSSHBridge
+from .ssh_session import PersistentSSHBridge, clear_known_host
 from .tplink_api import TPLinkGDPRClient
 
 logger = logging.getLogger(__name__)
@@ -829,6 +830,8 @@ class SystemSuitesService:
             return {"ok": True, "output": "Nenhuma ação necessária (killall ubus desativado por segurança do 5G SA)."}
         if action == "router_reboot":
             # Agenda reboot após 0.5s em subshell desacoplado para o SSH retornar o marcador antes de cair
+            if SSH_STRICT_HOST_KEY:
+                clear_known_host(self.ssh.host, self.ssh.port)
             try:
                 out = self.ssh.run_shell("(sleep 0.5; reboot) >/dev/null 2>&1 & echo REBOOT_SCHEDULED", timeout=6.0)
                 return {"ok": True, "dispatched": True, "output": out.strip() or "Reboot agendado!"}

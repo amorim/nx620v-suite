@@ -25,10 +25,10 @@ NX620V_ADMIN_PASS=sua_senha_admin
 NX620V_PORT=8620
 NX620V_BIND=127.0.0.1
 NX620V_UI_PIN=
-NX620V_SSH_STRICT_HOST_KEY=1
+NX620V_SSH_STRICT_HOST_KEY=0
 ```
 
-Por padrão o servidor escuta apenas em `127.0.0.1` (máquina local). Se você pretende acessar o painel a partir de outros aparelhos na LAN, defina `NX620V_BIND=0.0.0.0` **e** configure um `NX620V_UI_PIN` forte para proteger a API e o terminal root.
+Por padrão o servidor escuta apenas em `127.0.0.1` (máquina local). Se você pretende acessar o painel a partir de outros aparelhos na LAN, defina `NX620V_BIND=0.0.0.0` **e** configure um `NX620V_UI_PIN` forte para proteger a API e o terminal root. `NX620V_SSH_STRICT_HOST_KEY` vem em `0` porque o Dropbear do NX620v gera uma chave RSA efêmera em RAM a cada reboot/reinício do SSH (use `1` apenas se desejar pinagem TOFU estrita).
 
 ## 2. Instalar dependências e iniciar o servidor
 

@@ -4,7 +4,15 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
-## Próximo commit — Auditoria completa de bugs e hardening (Backend, CLI, Frontend React/TS e Docs)
+## Próximo commit — Compatibilidade SSH com chave efêmera do Dropbear (NX620v BBA 3.0)
+
+### Corrigido
+- **Erro `Host key verification failed` após reboot ou reinício do Dropbear**: o Dropbear do TP-Link NX620v gera uma chave RSA efêmera em RAM a cada boot ou renovação do `DEV2_SSH_CFG`. Alterado o padrão de `NX620V_SSH_STRICT_HOST_KEY` para `0` (opt-in `=1` para pinagem TOFU estrita) em `web/backend/config.py`, `cli/modem_at.py`, `.env.example`, `README.md` e `docs/tutorials/primeiros-passos.md`.
+- **Limpeza automática de `known_hosts` no modo estrito**: adicionado `clear_known_host()` em `web/backend/ssh_session.py`, acionado ao forçar restart do Dropbear ou agendar `router_reboot` (`web/backend/system_suites.py`), além de mensagens de diagnóstico claras quando `NX620V_SSH_STRICT_HOST_KEY=1` detectar troca de chave.
+
+---
+
+## `facfc30` — 2026-12-24 — Auditoria completa de bugs e hardening (Backend, CLI, Frontend React/TS e Docs)
 
 ### Corrigido — Segurança & Rede
 - **Bind padrão local (`127.0.0.1`)**: `web/run.py` e `web/backend/config.py` passam a escutar em `127.0.0.1` por padrão (`NX620V_BIND`), emitindo alerta se `0.0.0.0` for usado sem `NX620V_UI_PIN`.
