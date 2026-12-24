@@ -316,6 +316,7 @@ function renderTelemetry(tel) {
   if (h2 && wl2.temp_c != null) h2.textContent = `Temp ${wl2.temp_c}°C · Util ${wl2.util_pct ?? '--'}% · RxPER ${wl2.rx_per ?? '--'}%`;
   if (h5 && wl5.temp_c != null) h5.textContent = `Temp ${wl5.temp_c}°C · Util ${wl5.util_pct ?? '--'}% · RxPER ${wl5.rx_per ?? '--'}%`;
   if (tel.wifi_160_guard) renderWifi160Guard(tel.wifi_160_guard);
+  if (tel.boot_reapply) renderBootReapply(tel.boot_reapply);
 
   // Port strip + Traffic Pulse (CafeSC)
   const sys = tel.system || {};
@@ -925,6 +926,7 @@ async function bootstrap() {
     recordingId = data.recording_session_id;
     if (recordingId) { document.getElementById('btnRec').textContent = ' #' + recordingId; document.getElementById('btnRec').classList.add('btn-danger'); }
     if (data.wifi_160_guard) renderWifi160Guard(data.wifi_160_guard);
+    if (data.boot_reapply) renderBootReapply(data.boot_reapply);
     if (data.telemetry?.ts) renderTelemetry(data.telemetry);
     connectWs();
   } catch (e) { if (!e.message.includes('PIN')) toast('Bootstrap: ' + e.message, 'err'); }
@@ -1029,6 +1031,44 @@ async function revertExternalTelemetry() {
     const r = await apiFetch('/api/suites/privacy/revert', { method: 'POST' });
     renderPrivacyStatus(r.status);
     toast('Telemetria externa e daemons restaurados com sucesso.', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+// --- Auto-Reaplicação Pós-Reboot (CPU Governor, HWNAT, LEDs ETH, Pausa Telemetria) ---
+function renderBootReapply(br) {
+  if (!br) return;
+  const chk = document.getElementById('chkBootReapply');
+  if (chk) chk.checked = Boolean(br.enabled);
+  const st = document.getElementById('stBootReapply');
+  if (st) {
+    const sv = br.saved || {};
+    const parts = [];
+    if (sv.cpu_governor) parts.push(`CPU=${sv.cpu_governor}`);
+    if (sv.hwnat_enabled) parts.push(`HWNAT=${sv.hwnat_enabled === '1' ? 'ON' : 'OFF'}`);
+    if (sv.eth_led) parts.push(`ETH_LED=${sv.eth_led === '1' ? 'ON' : 'OFF'}`);
+    if (sv.privacy_locked) parts.push('Telemetria=PAUSED');
+    const prof = parts.length ? parts.join(' · ') : 'nenhum ajuste salvo ainda';
+    const cnt = br.reapply_count ? ` | Reaplicado ${br.reapply_count}x` : '';
+    st.textContent = `Auto-reaplicacao pos-reboot: ${br.enabled ? 'ON' : 'OFF'} (${prof}${cnt})`;
+    st.style.color = br.enabled ? 'var(--good)' : 'var(--muted)';
+  }
+}
+
+async function toggleBootReapply() {
+  try {
+    const enabled = document.getElementById('chkBootReapply').checked;
+    const br = await apiFetch('/api/suites/boot-reapply', { method: 'POST', body: JSON.stringify({ enabled }) });
+    renderBootReapply(br);
+    toast(`Reaplicar no Boot: ${br.enabled ? 'ATIVADO' : 'DESATIVADO'}`, 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function runBootReapplyNow() {
+  try {
+    const br = await apiFetch('/api/suites/boot-reapply/run', { method: 'POST' });
+    renderBootReapply(br);
+    toast('Perfil salvo reaplicado: ' + ((br.last_actions || []).join(', ') || 'nenhum item pendente'), 'ok');
+    loadSuitesOverview();
   } catch (e) { toast(e.message, 'err'); }
 }
 

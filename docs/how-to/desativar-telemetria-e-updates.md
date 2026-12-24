@@ -1,6 +1,6 @@
 # Como desativar telemetria externa e atualizações automáticas
 
-De fábrica, o firmware `BRBSN` do NX620v sobe com vários agentes externos de gerenciamento remoto, nuvem e verificação/forçamento de firmware habilitados:
+De fábrica, o firmware original do NX620v sobe com vários agentes externos de gerenciamento remoto, nuvem e verificação/forçamento de firmware habilitados:
 
 - **TR-069 (`DEV2_MANAGEMENT_SERVER`)**: `EnableCWMP=1` e `PeriodicInformEnable=1` apontando por padrão para `https://tauc-cwmp-server.tplinkcloud.com`.
 - **Atualizações automáticas / forçadas**: `FW_CHECK` (`Enable=1`), `FW_AUTO_UPGRADE` e `FW_FORCE_UPGRADE` (`Enable=1`).

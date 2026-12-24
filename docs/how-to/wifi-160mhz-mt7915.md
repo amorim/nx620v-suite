@@ -1,6 +1,6 @@
 # Como ativar 160 MHz no Wi-Fi 5 GHz (MT7915)
 
-No firmware `BRBSN` do NX620v, a página web e o modelo TR-181 (`DEV2_WIFI_RADIO`) só oferecem `20MHz`, `40MHz` e `80MHz` em 5 GHz porque o build foi compilado com `# INCLUDE_WIFI_160MHZ is not set` em `config.bba`.
+No firmware original do NX620v, a página web e o modelo TR-181 (`DEV2_WIFI_RADIO`) só oferecem `20MHz`, `40MHz` e `80MHz` em 5 GHz porque o build foi compilado com `# INCLUDE_WIFI_160MHZ is not set` em `config.bba`.
 
 Apesar disso, o hardware tem um chip **MediaTek MT7915** dedicado exclusivamente para `rai0` (5 GHz) com `DBDC_MODE=0`, e o driver `mt_wifi.ko` compilado no kernel já vem com suporte completo a `VHT_BW_160`, `HE_BW_160` (Wi-Fi 6) e tabelas SKU `BW160` / `RU996X2`.
 

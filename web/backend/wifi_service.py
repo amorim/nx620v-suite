@@ -307,7 +307,7 @@ class WifiEngineeringService:
                 payload[k] = str(v)
 
         if want_160:
-            # Firmware TR-181 rejeita 160MHz (INCLUDE_WIFI_160MHZ desligado no build BRBSN);
+            # Firmware TR-181 rejeita 160MHz (INCLUDE_WIFI_160MHZ desligado no build de fábrica);
             # gravamos 80MHz + DFS 11h no TR-181 e aplicamos o bypass 160 MHz direto no driver MT7915.
             payload["operatingChannelBandwidth"] = "80MHz"
             payload["IEEE80211hEnabled"] = "1"

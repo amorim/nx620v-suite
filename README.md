@@ -16,7 +16,7 @@ O firmware original (BBA 3.0) esconde ou limita boa parte do que o hardware entr
 
 ## Hardware de referência
 
-- **Roteador**: TP-Link NX620v v1.0 (firmware testado na série `1.3.0`, spec `BRBSN`)
+- **Roteador**: TP-Link NX620v v1.0 (firmware de fábrica série `1.3.0`)
 - **SoC / Linux**: MediaTek MT6890 (T750), ARMv8 4-core até 2.0 GHz, kernel `4.19.205 aarch64`, 642 MB RAM
 - **Modem**: Quectel RG500L-EU (baseband MTK T750)
 - **Wi-Fi**: 2× MediaTek MT7915 dedicados em PCIe (`ra0` 2.4 GHz + `rai0` 5 GHz, `DBDC_MODE=0`)

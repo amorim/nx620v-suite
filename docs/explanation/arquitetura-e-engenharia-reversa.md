@@ -1,6 +1,6 @@
 # Arquitetura do NX620v e descobertas de engenharia reversa
 
-Esta página resume o que foi encontrado analisando o equipamento em bancada e o pacote GPL do firmware `BRBSN`, explicando **por que** os bloqueios originais existem e como o `nx620v-suite` conversa direto com as camadas de baixo nível.
+Esta página resume o que foi encontrado analisando o equipamento em bancada e o pacote GPL do firmware de fábrica, explicando **por que** os bloqueios originais existem e como o `nx620v-suite` conversa direto com as camadas de baixo nível.
 
 ## 1. Visão geral do hardware
 
@@ -25,7 +25,7 @@ Quando o 5º argumento é deixado vazio (`AT+EMMCHLCK=1,7,0,<earfcn>,,3`), o bas
 
 ## 3. Por que o firmware esconde 160 MHz no 5 GHz
 
-Olhando o `config.bba` do target `NX620v/BRBSN`, a opção de build aparece explicitamente desativada:
+Olhando o `config.bba` do target `NX620v`, a opção de build aparece explicitamente desativada:
 
 ```text
 # INCLUDE_WIFI_160MHZ is not set

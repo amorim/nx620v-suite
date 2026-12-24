@@ -67,6 +67,8 @@ O servidor FastAPI (`web/run.py`) escuta por padrão em `http://0.0.0.0:8620`. S
 | `GET /api/suites/privacy` | Lê estado TR-181 (`DEV2_MANAGEMENT_SERVER`, `FW_CHECK`, `FW_AUTO_UPGRADE`, `FW_FORCE_UPGRADE`, `DEV2_BULKDATA`) e dos 6 daemons de telemetria/cloud. |
 | `POST /api/suites/privacy/disable` | Salva backup no SQLite, desliga telemetria/auto-upgrade no TR-181 e pausa (`SIGSTOP`) os 6 daemons externos. |
 | `POST /api/suites/privacy/revert` | Restaura o backup TR-181 salvo e retoma (`SIGCONT`) os daemons externos. |
+| `GET/POST /api/suites/boot-reapply` | Lê ou liga/desliga o auto-reenforço pós-reboot (CPU Governor, HWNAT, LEDs ETH, pausa de telemetria). |
+| `POST /api/suites/boot-reapply/run` | Reaplica imediatamente todos os ajustes runtime salvos no SQLite. |
 | `POST /api/suites/diag` | Executa `ping`, `traceroute` ou `nslookup` sob demanda direto do roteador. |
 | `GET /api/suites/logs` | Lê `dmesg`, `logread` ou `ubus log` com filtro regex opcional. |
 | `POST /api/suites/power` | `rf_cycle`, `airplane_on`, `airplane_off`, `clean_ubus`, `modem_reboot`, `router_reboot`. |

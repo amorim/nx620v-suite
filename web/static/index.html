@@ -815,8 +815,13 @@
  <div class="card neon-card neon-green">
  <div class="card-header">
  <span class="card-title">CPU Governor (MT6890) · HWNAT · Switch RTL8367S</span>
+ <div class="row" style="gap:6px;">
+ <label class="pill" style="cursor:pointer;" title="Reaplica automaticamente CPU Governor, HWNAT, LEDs ETH e pausa de telemetria ao detectar reboot do roteador"><input type="checkbox" id="chkBootReapply" onchange="toggleBootReapply()" /> Reaplicar no Boot</label>
+ <button class="btn btn-xs" onclick="runBootReapplyNow()" title="Reaplica imediatamente todos os ajustes salvos">Reaplicar Agora</button>
  <button class="btn btn-xs btn-primary" onclick="loadSuitesOverview()">Atualizar Tudo</button>
  </div>
+ </div>
+ <div class="mono" style="font-size:10.5px;color:var(--muted);margin-bottom:6px;" id="stBootReapply">Auto-reaplicacao pos-reboot: OFF</div>
  <div class="row" style="margin-bottom:8px;">
  <span><b>CPUFreq:</b> <span class="mono" id="stCpuFreq" style="color:var(--good);">-- MHz</span></span>
  <button class="btn btn-xs btn-primary" onclick="setCpuGov('performance')">performance (2.0 GHz)</button>

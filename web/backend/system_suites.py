@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import time
 from typing import Any, Dict, List, Optional
 
 from .db import AppDatabase
@@ -62,6 +63,10 @@ class SystemSuitesService:
         self.ssh = ssh
         self.api = api
         self.db = db
+        self._last_uptime: Optional[int] = None
+        self._last_reapply_ts: float = 0.0
+        self.reapply_count: int = 0
+        self.last_reapply_actions: List[str] = []
 
     def get_full_overview(self) -> Dict[str, Any]:
         # 1) TR-181: WAN LTE config (antena, roaming, dados, IMS, NAT, bridge) + DHCP clients + EasyMesh
@@ -256,6 +261,8 @@ class SystemSuitesService:
             "cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
         )
         out = self.ssh.run_shell(cmd, timeout=8.0)
+        if self.db:
+            self.db.set_settings({"boot_cpu_governor": gov})
         lines = [x.strip() for x in out.splitlines() if x.strip()]
         return {
             "governor": lines[0] if lines else gov,
@@ -266,6 +273,8 @@ class SystemSuitesService:
     def set_hwnat_enabled(self, enabled: bool) -> Dict[str, Any]:
         val = "0" if enabled else "1"
         out = self.ssh.run_shell(f"echo {val} > /proc/hnat/disabling_hwnat 2>&1; cat /proc/hnat/disabling_hwnat", timeout=8.0)
+        if self.db:
+            self.db.set_settings({"boot_hwnat_enabled": "1" if enabled else "0"})
         return {"enabled": enabled, "raw": out}
 
     def set_switch_option(self, hw_led: Optional[int] = None, port_mirror: Optional[int] = None) -> Dict[str, Any]:
@@ -273,6 +282,8 @@ class SystemSuitesService:
         if hw_led is not None:
             v = 1 if int(hw_led) else 0
             cmds.append(f"echo {v} > /proc/rtl8367s/hw_led 2>&1")
+            if self.db:
+                self.db.set_settings({"boot_eth_led": str(v)})
         if port_mirror is not None:
             v = 1 if int(port_mirror) else 0
             cmds.append(f"echo {v} > /proc/rtl8367s/port_mirror 2>&1")
@@ -502,6 +513,77 @@ class SystemSuitesService:
         if self.db:
             self.db.set_settings({"privacy_locked": "0"})
         return {"ok": True, "action": "reverted", "tr181_results": results, "status": self.get_privacy_status()}
+
+    # --- Auto-Reaplicação Pós-Reboot (CPU Governor, HWNAT, LEDs ETH, Pausa de Telemetria) ---
+
+    def get_boot_reapply_status(self) -> Dict[str, Any]:
+        s = self.db.get_settings() if self.db else {}
+        return {
+            "enabled": s.get("boot_reapply_enabled") == "1",
+            "saved": {
+                "cpu_governor": s.get("boot_cpu_governor") or "",
+                "hwnat_enabled": s.get("boot_hwnat_enabled") or "",
+                "eth_led": s.get("boot_eth_led") or "",
+                "privacy_locked": s.get("privacy_locked") == "1",
+            },
+            "reapply_count": self.reapply_count,
+            "last_reapply_at": self._last_reapply_ts or None,
+            "last_actions": list(self.last_reapply_actions),
+        }
+
+    def set_boot_reapply(self, enabled: bool) -> Dict[str, Any]:
+        if self.db:
+            self.db.set_settings({"boot_reapply_enabled": "1" if enabled else "0"})
+        return self.get_boot_reapply_status()
+
+    def apply_saved_boot_profile(self) -> Dict[str, Any]:
+        s = self.db.get_settings() if self.db else {}
+        actions: List[str] = []
+        gov = (s.get("boot_cpu_governor") or "").strip().lower()
+        if gov in ALLOWED_GOVERNORS:
+            try:
+                self.set_cpu_governor(gov)
+                actions.append(f"cpu_gov={gov}")
+            except Exception:
+                pass
+        hwnat_s = s.get("boot_hwnat_enabled") or ""
+        if hwnat_s in ("0", "1"):
+            try:
+                self.set_hwnat_enabled(hwnat_s == "1")
+                actions.append(f"hwnat={hwnat_s}")
+            except Exception:
+                pass
+        eth_led_s = s.get("boot_eth_led") or ""
+        if eth_led_s in ("0", "1"):
+            try:
+                self.set_switch_option(hw_led=int(eth_led_s))
+                actions.append(f"eth_led={eth_led_s}")
+            except Exception:
+                pass
+        if s.get("privacy_locked") == "1":
+            try:
+                stop_cmd = "; ".join(f"killall -STOP {d} 2>/dev/null || true" for d in TELEMETRY_DAEMONS)
+                self.ssh.run_shell(stop_cmd, timeout=8.0)
+                actions.append("telemetry_daemons=PAUSED")
+            except Exception:
+                pass
+        self._last_reapply_ts = time.time()
+        self.reapply_count += 1
+        self.last_reapply_actions = actions
+        return self.get_boot_reapply_status()
+
+    def check_and_reapply_on_boot(self, router_uptime: Optional[int] = None) -> Dict[str, Any]:
+        s = self.db.get_settings() if self.db else {}
+        rebooted = False
+        if router_uptime is not None:
+            if self._last_uptime is not None and router_uptime < self._last_uptime:
+                rebooted = True
+            self._last_uptime = router_uptime
+
+        if s.get("boot_reapply_enabled") == "1" and rebooted:
+            if time.time() - self._last_reapply_ts > 30.0:
+                self.apply_saved_boot_profile()
+        return self.get_boot_reapply_status()
 
     def run_router_diag(self, tool: str, target: str, iface: str = "", count: int = 4) -> Dict[str, Any]:
         safe_target = re.sub(r"[^A-Za-z0-9._:-]", "", target or "").strip()

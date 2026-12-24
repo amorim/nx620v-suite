@@ -128,6 +128,7 @@ async def _telemetry_loop() -> None:
             dev_up = (tel.get("web") or {}).get("device", {}).get("upTime")
             up_int = int(dev_up) if str(dev_up or "").isdigit() else None
             tel["wifi_160_guard"] = await asyncio.to_thread(wifi_svc.check_and_enforce_160mhz, up_int)
+            tel["boot_reapply"] = await asyncio.to_thread(sys_svc.check_and_reapply_on_boot, up_int)
             sl_status = await asyncio.to_thread(starlink_svc.process_telemetry, tel)
             tel["starlink"] = sl_status
             tel["recording_session_id"] = state.recording_session_id
@@ -408,6 +409,10 @@ class PowerActionReq(BaseModel):
     action: str
 
 
+class BootReapplyReq(BaseModel):
+    enabled: bool
+
+
 # --- Endpoints Principais ---
 
 @app.get("/api/auth/check")
@@ -428,6 +433,7 @@ async def get_bootstrap():
         "starlink": starlink_svc.get_status(),
         "fan": fan_svc.get_status(),
         "wifi_160_guard": wifi_svc.get_guard_status(),
+        "boot_reapply": sys_svc.get_boot_reapply_status(),
         "starlink_passes": db.list_starlink_passes(50),
         "anatel": db.get_anatel_status(),
         "anatel_sync": anatel_svc.sync_state,
@@ -867,6 +873,21 @@ async def suites_privacy_disable():
 @app.post("/api/suites/privacy/revert", dependencies=[Depends(check_pin)])
 async def suites_privacy_revert():
     return await asyncio.to_thread(sys_svc.revert_external_telemetry)
+
+
+@app.get("/api/suites/boot-reapply", dependencies=[Depends(check_pin)])
+async def suites_boot_reapply_status():
+    return sys_svc.get_boot_reapply_status()
+
+
+@app.post("/api/suites/boot-reapply", dependencies=[Depends(check_pin)])
+async def suites_boot_reapply_toggle(req: BootReapplyReq):
+    return await asyncio.to_thread(sys_svc.set_boot_reapply, req.enabled)
+
+
+@app.post("/api/suites/boot-reapply/run", dependencies=[Depends(check_pin)])
+async def suites_boot_reapply_run():
+    return await asyncio.to_thread(sys_svc.apply_saved_boot_profile)
 
 
 # --- SMS, USSD, Voz, SIM, GNSS ---
