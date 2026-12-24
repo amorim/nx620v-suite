@@ -1,0 +1,78 @@
+# Referência da API HTTP e WebSockets
+
+O servidor FastAPI (`web/run.py`) escuta por padrão em `http://0.0.0.0:8620`. Se `NX620V_UI_PIN` estiver configurado, envie o header `X-UI-Pin: <pin>` nas requisições HTTP e `?pin=<pin>` nas conexões WebSocket.
+
+## WebSockets
+
+| Rota | Protocolo | Descrição |
+|---|---|---|
+| `WS /ws/telemetry` | JSON (`{"type":"telemetry","data":{...}}` / `{"type":"ubus","event":{...}}`) | Stream contínuo de telemetria (1s em modo Starlink, configurável fora dele) + eventos `ubus listen`. |
+| `WS /ws/terminal?cols=120&rows=30` | JSON (`input`, `resize`, `output`, `ready`, `error`, `closed`) | Terminal root SSH PTY real (`xterm-256color`) via Paramiko. |
+
+## Core e Configuração
+
+| Método e Rota | Descrição |
+|---|---|
+| `GET /api/auth/check` | Verifica se PIN está ativo e se o header atual está autorizado. |
+| `GET /api/bootstrap` | Estado inicial (settings mascarados, bandas suportadas, UFs, presets, fan, starlink, sessões). |
+| `POST /api/settings` | Atualiza host, senha admin/SSH, coordenadas da antena, intervalo de polling e PIN. |
+| `GET /api/telemetry?fresh=true` | Snapshot sob demanda de toda a telemetria. |
+| `GET /api/rf/calc?channel=3425` | Calculadora offline EARFCN / NR-ARFCN -> banda e MHz. |
+
+## Starlink D2D e Rádio / Locks
+
+| Método e Rota | Descrição |
+|---|---|
+| `POST /api/starlink/activate` | Ativa Caçador Starlink D2D + Turbo Attach (pausa `mobiledog`, IA APN IPv4, lock 3425 sem PCI, Fast PDN). |
+| `POST /api/starlink/restore?target_rat=5g` | Desarma o caçador e restaura rede normal. |
+| `GET /api/starlink/status` | Estado atual + histórico de passagens gravadas em SQLite. |
+| `POST /api/starlink/trigger-pdn?apn=...` | Dispara `ubus call modem_pdn start` manualmente. |
+| `POST /api/radio/lock-earfcn` | Lock 4G/3G via `AT+EMMCHLCK` (PCI opcional). |
+| `POST /api/radio/lock-5g` | Lock 5G SA via `DEV2_LTE_5G_CELL_LOCK`. |
+| `POST /api/radio/lock-bands` | Lock de bandas via `AT+EPBSEH`. |
+| `POST /api/radio/unlock` | Remove todos os locks e restaura bandas. |
+| `POST /api/radio/rat` | Altera `AT+ERAT` (com opção `persist_web`). |
+| `POST /api/radio/5g-opt` | Altera `AT+E5GOPT`. |
+| `POST /api/radio/epratl` | Altera `AT+EPRATL`. |
+| `POST /api/radio/mimo` | Alterna 4×4 <-> 2×2 MIMO (`4g` ou `5g`). |
+| `POST /api/radio/fast-dormancy` | Ajusta `AT+EFD`. |
+| `POST /api/radio/plmn` | Seleção manual/automática de operadora (`AT+COPS`). |
+| `POST /api/radio/cycle` | Ciclo `AT+CFUN=4` -> `AT+CFUN=1`. |
+| `POST /api/radio/scan-bands` / `GET /api/radio/scan-operators` | Scanner de bandas 4G e varredura de operadoras. |
+| `GET/POST /api/radio/apn-ia` | Lê ou grava Initial Attach APN via `mipc_wan_cli`. |
+
+## Wi-Fi 6 e Cooler
+
+| Método e Rota | Descrição |
+|---|---|
+| `GET /api/wifi/state` | Rádios TR-181 (`ra0`/`rai0`), `iwpriv stat`, clientes associados e `driver_5g` (`devinfo` real para detectar 160 MHz). |
+| `POST /api/wifi/radio` | Salva `DEV2_WIFI_RADIO` (aplica bypass 160 MHz automático quando `operatingChannelBandwidth="160MHz"`). |
+| `POST /api/wifi/iwpriv` | Executa `iwpriv <iface> set <param>=<value>`. |
+| `POST /api/wifi/survey?iface=ra0` | Executa `SiteSurvey` e retorna redes + contagem por canal. |
+| `POST /api/wifi/force-160` | Ativa 160 MHz no `rai0` (`HtBw=1`, `VhtBw=2`, `Channel`) e liga o auto-reenforço (`wifi_160_enforce`). |
+| `POST /api/wifi/guard-160` | Liga ou desliga o watchdog de auto-reenforço 160 MHz (`enabled`, `channel`). |
+| `GET /api/fan/status` / `POST /api/fan/config` | Estado atual e troca de modo (`manual` 0–3, `curve` com histerese, `factory`). |
+
+## Suítes de Sistema, Rede, Hardware, Comms e Engenharia
+
+| Método e Rota | Descrição |
+|---|---|
+| `GET /api/suites/overview` | CPUFreq, Conntrack, Antena GPIOs, WAN cfg, Ethernet speeds, RTL8367S, HWNAT, Storage, MTD A/B, ARP/DHCP, rotas e daemons. |
+| `POST /api/suites/cpu-governor` | Troca governor da CPU (`performance`, `schedutil`, `ondemand`, `powersave`). |
+| `POST /api/suites/hwnat` | Habilita/desabilita Hardware NAT (`/proc/hnat/disabling_hwnat`). |
+| `POST /api/suites/switch` | Controla `hw_led` e `port_mirror` no RTL8367S. |
+| `POST /api/suites/wan-cfg` | Atualiza `DEV2_LTE_WAN_CFG` (`antennaType`, `dataSwitchStatus`, `roamingEnabled`, `imsSwitch`, `NATEnabled`, `bridgeModeSwitch`). |
+| `GET/POST /api/suites/pdn` / `POST /api/suites/cemode` | Status RRC/PDN (`+CSCON`, `+CEMODE`, `+CGDCONT`, `+CGACT`, `+CGPADDR`) e start/stop PDN. |
+| `POST /api/suites/cli` | Launcher de engenharia para `mipc_wan_cli`, `mobile_cli`, `ubus`, `iwpriv`, `hwnat`, `ethtool`, `tc`, `iptables`, `thermal_intf`, `nvram_test` e `shell` (sem bloqueios artificiais). |
+| `GET /api/suites/privacy` | Lê estado TR-181 (`DEV2_MANAGEMENT_SERVER`, `FW_CHECK`, `FW_AUTO_UPGRADE`, `FW_FORCE_UPGRADE`, `DEV2_BULKDATA`) e dos 6 daemons de telemetria/cloud. |
+| `POST /api/suites/privacy/disable` | Salva backup no SQLite, desliga telemetria/auto-upgrade no TR-181 e pausa (`SIGSTOP`) os 6 daemons externos. |
+| `POST /api/suites/privacy/revert` | Restaura o backup TR-181 salvo e retoma (`SIGCONT`) os daemons externos. |
+| `POST /api/suites/diag` | Executa `ping`, `traceroute` ou `nslookup` sob demanda direto do roteador. |
+| `GET /api/suites/logs` | Lê `dmesg`, `logread` ou `ubus log` com filtro regex opcional. |
+| `POST /api/suites/power` | `rf_cycle`, `airplane_on`, `airplane_off`, `clean_ubus`, `modem_reboot`, `router_reboot`. |
+| `GET/POST /api/hw/leds` | Lê e altera brilho/trigger dos 10 LEDs. |
+| `POST /api/hw/mobiledog` | `pause`, `resume`, `stop`, `start`. |
+| `GET /api/hw/hwnat` / `GET /api/hw/interfaces` / `GET /api/hw/pcap` | Entradas FOE HWNAT, `ifconfig` e captura `tcpdump` (`.pcap`). |
+| `GET /api/sim/info` / `GET /api/sim/ef` / `GET/POST /api/sms/*` / `POST /api/ussd/send` / `POST /api/voice` / `GET /api/gnss/test` | SIM/EF APDU, SMS, USSD, IMS/Voz e teste GNSS. |
+| `POST /api/eng/at` / `POST /api/eng/esbp` / `POST /api/eng/tr181` / `GET /api/eng/ubus` | Console AT livre, `AT+ESBP`, explorador TR-181 e buffer `ubus`. |
+| `GET/POST /api/presets/*` / `/api/sessions/*` / `/api/anatel/*` | Presets salvos, gravação/exportação CSV/JSONL e mapa Anatel SQLite. |

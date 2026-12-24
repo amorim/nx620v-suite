@@ -1,0 +1,35 @@
+# Ambiente e credenciais locais (NUNCA versionar)
+.env
+.env.*
+!.env.example
+
+# Bancos de dados locais, sessões gravadas e capturas
+web/data/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.pcap
+*.pcapng
+*.mlog
+*.csv
+*.jsonl
+*.log
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Sistema / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

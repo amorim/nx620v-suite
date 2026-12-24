@@ -1,0 +1,1062 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+ <meta charset="UTF-8" />
+ <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+ <title>NX620v.SUITE — NOC RF, Wi-Fi 6, Cooler & Root Terminal</title>
+ <link rel="stylesheet" href="/static/vendor/leaflet.css" />
+ <link rel="stylesheet" href="/static/vendor/xterm.min.css" />
+ <link rel="stylesheet" href="/static/styles.css" />
+ <script src="/static/vendor/chart.umd.min.js"></script>
+ <script src="/static/vendor/leaflet.js"></script>
+ <script src="/static/vendor/xterm.min.js"></script>
+ <script src="/static/vendor/addon-fit.min.js"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+ <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+ <symbol id="i-sat" viewBox="0 0 24 24"><path d="M13 7 9 3 5 7l4 4"/><path d="m17 11 4 4-4 4-4-4"/><path d="m8 12 4 4 6-6-4-4Z"/><path d="m16 8 3-3"/><path d="M9 21a6 6 0 0 0-6-6"/></symbol>
+ <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></symbol>
+ <symbol id="i-map" viewBox="0 0 24 24"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></symbol>
+ <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+ <symbol id="i-signal" viewBox="0 0 24 24"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/><path d="M22 20V4"/></symbol>
+ <symbol id="i-fan" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M12 10c0-3.5 2-6 4.5-6S20 6 18 8.5c-1.5 1.8-4 1.5-6 1.5Z"/><path d="M14 12c3.5 0 6 2 6 4.5S18 20 15.5 18c-1.8-1.5-1.5-4-1.5-6Z"/><path d="M12 14c0 3.5-2 6-4.5 6S4 18 6 15.5c1.5-1.8 4-1.5 6-1.5Z"/><path d="M10 12c-3.5 0-6-2-6-4.5S6 4 8.5 6c1.8 1.5 1.5 4 1.5 6Z"/></symbol>
+ <symbol id="i-msg" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+ <symbol id="i-term" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></symbol>
+ <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/></symbol>
+ <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18Z" fill="currentColor" stroke="none"/></symbol>
+ <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></symbol>
+ <symbol id="i-vol" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></symbol>
+</svg>
+<div class="app-shell">
+ <!-- SLIM ICON SIDEBAR (IX.COA style) -->
+ <aside class="sidebar" id="navTabs">
+ <div class="side-logo" title="nx620v-suite NOC">NX</div>
+ <button class="side-btn active" data-tab="live" title="Visão Geral NOC"><svg class="ico"><use href="#i-grid"/></svg></button>
+ <button class="side-btn" data-tab="starlink" title="Starlink D2D (EARFCN 3425)"><svg class="ico"><use href="#i-sat"/></svg></button>
+ <button class="side-btn" data-tab="wifi" title="Wi-Fi 6 Engenharia (ra0 / rai0)"><svg class="ico"><use href="#i-wifi"/></svg></button>
+ <button class="side-btn" data-tab="anatel" title="Mapa Anatel Licenciamento"><svg class="ico"><use href="#i-map"/></svg></button>
+ <button class="side-btn" data-tab="radio" title="Rádio, Bandas & Locks"><svg class="ico"><use href="#i-lock"/></svg></button>
+ <button class="side-btn" data-tab="mimo" title="Antena & MIMO 4x4"><svg class="ico"><use href="#i-signal"/></svg></button>
+ <button class="side-btn" data-tab="hardware" title="Cooler, Térmica, LEDs & Rede"><svg class="ico"><use href="#i-fan"/></svg></button>
+ <button class="side-btn" data-tab="comms" title="SMS / USSD / Voz / SIM / GNSS"><svg class="ico"><use href="#i-msg"/></svg></button>
+ <button class="side-btn eng-locked" data-tab="eng" id="tabBtnEng" title="Engenharia (AT / ubus / TR-181)"><svg class="ico"><use href="#i-term"/></svg></button>
+ <div class="side-spacer"></div>
+ <button class="side-btn" onclick="openSettingsModal()" title="Configurações"><svg class="ico"><use href="#i-gear"/></svg></button>
+ </aside>
+
+ <div class="main-wrap">
+ <!-- MINIMALIST TOPBAR (IX.COA + CafeSC) -->
+ <header class="topbar">
+ <div class="top-left">
+ <div>
+ <div class="brand-name">NX620v<span>.SUITE</span></div>
+ <div style="font-size:10px;color:var(--muted);" id="hdrModel">Quectel RG500L-EU · MediaTek T750</div>
+ </div>
+ <input class="quick-search" id="quickSearch" autocomplete="off" placeholder="Ir para aba, comando ou ação (atalho /)..." onkeydown="handleQuickSearch(event)" />
+ </div>
+ <div class="top-right">
+ <span class="pill"><span class="dot" id="dotWs"></span><span id="txtWs">Conectando</span></span>
+ <span class="pill"><span class="dot" id="dotUbus"></span>ubus</span>
+ <span class="pill mono" id="pillLock">Lock: Livre</span>
+ <button class="btn btn-xs" id="btnRec" onclick="toggleRecording()">Gravar</button>
+ <button class="btn btn-xs" onclick="switchTab('anatel')">Anatel</button>
+ <label class="pill" style="cursor:pointer;"><input type="checkbox" id="chkEngMode" onchange="toggleEngMode()" />Eng</label>
+ <button class="btn btn-xs" onclick="toggleTheme()" title="Noite / Claro"><svg class="ico ico-sm"><use href="#i-theme"/></svg></button>
+ <span class="pill mono" id="topClock">--:--:--</span>
+ </div>
+ </header>
+
+ <!-- DEDICATED STARLINK BANNER -->
+ <section class="starlink-banner" id="starlinkBanner">
+ <div>
+ <div class="sl-title">
+ <span class="dot" id="dotSat"></span>
+ <span id="slBannerTitle">Starlink Direct-to-Cell (EARFCN 3425 · B7 2687.5 MHz · Sem PCI)</span>
+ </div>
+ <div class="sl-meta" id="slBannerMeta">Modo Caçador + Turbo Attach pronto (IA APN IPv4 + Fast PDN ubus + mobiledog pausado)</div>
+ </div>
+ <div class="row">
+ <button class="btn btn-sat btn-sm" onclick="activateStarlinkQuick()">Lock Starlink (3425)</button>
+ <button class="btn btn-good btn-sm" onclick="restoreNormalQuick()">Restaurar 5G</button>
+ <label class="pill" style="cursor:pointer;"><input type="checkbox" id="chkSatAudio" checked /> <svg class="ico ico-sm"><use href="#i-vol"/></svg>Áudio</label>
+ </div>
+ </section>
+
+ <main class="container">
+ <!-- ==================== TAB 1: VISÃO GERAL NOC (IX.COA + CafeSC) ==================== -->
+ <section class="tab-panel active" id="tab-live">
+ <!-- IX.COA TOP 4 NEON CARDS -->
+ <div class="grid grid-4" style="margin-bottom:12px;">
+ <!-- Card 1: Celular 5G/4G -->
+ <div class="card neon-card neon-purple">
+ <div class="neon-top">
+ <div class="neon-name"><svg class="ico ico-sm"><use href="#i-signal"/></svg>CELULAR 5G / 4G</div>
+ <span class="status-chip chip-warn" id="ncCellChip">--</span>
+ </div>
+ <div class="ring-row">
+ <svg class="health-ring" id="ringCell" viewBox="0 0 44 44"></svg>
+ <div>
+ <div class="neon-big" id="ncCellMain">--</div>
+ <div class="neon-sub" id="ncCellSub">ARFCN -- · PCI --</div>
+ </div>
+ </div>
+ <div class="row" style="justify-content:space-between;font-size:11.5px;font-family:var(--mono);">
+ <span id="ncRsrp">RSRP: --</span><span id="ncSinr">SINR: --</span><span id="ncRsrq">RSRQ: --</span>
+ </div>
+ <svg class="spark-svg" id="sparkCell" viewBox="0 0 200 32" preserveAspectRatio="none"></svg>
+ <div class="strip-blocks" id="stripCell"></div>
+ </div>
+
+ <!-- Card 2: Starlink D2D -->
+ <div class="card neon-card neon-cyan">
+ <div class="neon-top">
+ <div class="neon-name"><svg class="ico ico-sm"><use href="#i-sat"/></svg>STARLINK D2D</div>
+ <span class="status-chip chip-sat" id="ncSatChip">PRONTO</span>
+ </div>
+ <div class="ring-row">
+ <svg class="health-ring" id="ringSat" viewBox="0 0 44 44"></svg>
+ <div>
+ <div class="neon-big" id="ncSatMain">EARFCN 3425</div>
+ <div class="neon-sub" id="ncSatSub">B7 2687.5 MHz · Sem PCI</div>
+ </div>
+ </div>
+ <div class="row" style="justify-content:space-between;font-size:11.5px;font-family:var(--mono);">
+ <span id="ncSatPcis">PCIs: --</span><span id="ncSatIp">IP: --</span>
+ </div>
+ <div class="row" style="margin:6px 0 4px;">
+ <button class="btn btn-sat btn-xs" style="flex:1;" onclick="activateStarlinkQuick()">Caçar 3425</button>
+ <button class="btn btn-xs" onclick="switchTab('starlink')">Detalhes →</button>
+ </div>
+ <div class="strip-blocks" id="stripSat"></div>
+ </div>
+
+ <!-- Card 3: Wi-Fi 2.4 GHz -->
+ <div class="card neon-card neon-green">
+ <div class="neon-top">
+ <div class="neon-name"><svg class="ico ico-sm"><use href="#i-wifi"/></svg>WI-FI 2.4G · ra0</div>
+ <span class="status-chip chip-ok" id="ncW2Chip">UP</span>
+ </div>
+ <div class="ring-row">
+ <svg class="health-ring" id="ringW2" viewBox="0 0 44 44"></svg>
+ <div>
+ <div class="neon-big" id="ncW2Main">CH -- · --MHz</div>
+ <div class="neon-sub" id="ncW2Sub">TxP --% · Temp --°C</div>
+ </div>
+ </div>
+ <div class="row" style="justify-content:space-between;font-size:11.5px;font-family:var(--mono);">
+ <span id="ncW2Util">Util: --%</span><span id="ncW2Per">RxPER: --%</span>
+ <button class="btn btn-xs" onclick="switchTab('wifi')">Config →</button>
+ </div>
+ <svg class="spark-svg" id="sparkW2" viewBox="0 0 200 32" preserveAspectRatio="none"></svg>
+ <div class="strip-blocks" id="stripW2"></div>
+ </div>
+
+ <!-- Card 4: Wi-Fi 5 GHz -->
+ <div class="card neon-card neon-blue">
+ <div class="neon-top">
+ <div class="neon-name"><svg class="ico ico-sm"><use href="#i-wifi"/></svg>WI-FI 5G · rai0</div>
+ <span class="status-chip chip-ok" id="ncW5Chip">UP</span>
+ </div>
+ <div class="ring-row">
+ <svg class="health-ring" id="ringW5" viewBox="0 0 44 44"></svg>
+ <div>
+ <div class="neon-big" id="ncW5Main">CH -- · --MHz</div>
+ <div class="neon-sub" id="ncW5Sub">TxP --% · Temp --°C</div>
+ </div>
+ </div>
+ <div class="row" style="justify-content:space-between;font-size:11.5px;font-family:var(--mono);">
+ <span id="ncW5Util">Util: --%</span><span id="ncW5Per">RxPER: --%</span>
+ <button class="btn btn-xs" onclick="switchTab('wifi')">Config →</button>
+ </div>
+ <svg class="spark-svg" id="sparkW5" viewBox="0 0 200 32" preserveAspectRatio="none"></svg>
+ <div class="strip-blocks" id="stripW5"></div>
+ </div>
+ </div>
+
+ <!-- NOC CafeSC ROW: Hardware/Portas + Sistema (4 tiles + Cooler) + Gráfico Multi-Série -->
+ <div class="grid grid-noc" style="margin-bottom:12px;">
+ <!-- Hardware NX620v & Traffic Pulse -->
+ <div class="card">
+ <div class="card-header">
+ <span class="card-title">NX620v · Portas & Pulso WAN</span>
+ <span class="mono" style="font-size:11px;color:var(--accent);" id="wanIpLabel">WAN: --</span>
+ </div>
+ <div class="port-strip" id="portStrip">
+ <div class="port-box" id="port_ccmni2"><div class="port-led"></div><div class="port-name">WAN</div><div class="port-sub">5G/4G</div></div>
+ <div class="port-box" id="port_eth0"><div class="port-led"></div><div class="port-name">ETH0</div><div class="port-sub">LAN</div></div>
+ <div class="port-box" id="port_eth1"><div class="port-led"></div><div class="port-name">ETH1</div><div class="port-sub">2.5G</div></div>
+ <div class="port-box" id="port_ra0"><div class="port-led"></div><div class="port-name">2.4G</div><div class="port-sub">AX</div></div>
+ <div class="port-box" id="port_rai0"><div class="port-led"></div><div class="port-name">5G</div><div class="port-sub">AX</div></div>
+ </div>
+ <div class="row" style="justify-content:space-between;align-items:flex-end;">
+ <div>
+ <div style="font-size:10.5px;color:var(--muted);text-transform:uppercase;">Tráfego Atual (ccmni2)</div>
+ <div class="mono" style="font-size:21px;font-weight:800;color:var(--accent);" id="wanMbpsNow">0.00 Mbps</div>
+ <div class="mono" style="font-size:11px;color:var(--muted);" id="wanUlNow">UL: 0.00 Mbps</div>
+ </div>
+ <div style="text-align:right;font-family:var(--mono);font-size:11px;color:var(--muted);">
+ <div>Hoje: <b style="color:var(--text);" id="wanVolToday">--</b></div>
+ <div>Total: <b style="color:var(--text);" id="wanVolTotal">--</b></div>
+ </div>
+ </div>
+ <div class="pulse-bars" id="pulseBars"></div>
+ </div>
+
+ <!-- Sistema (NOC CafeSC 4 colored tiles + Quick Fan Controls!) -->
+ <div class="card">
+ <div class="card-header">
+ <span class="card-title">Sistema & Cooler (NX620v)</span>
+ <span class="mono" style="font-size:11px;color:var(--good);" id="sysUptimeLbl">Uptime --</span>
+ </div>
+ <div class="sys-tiles">
+ <div class="sys-tile tile-cpu">
+ <div class="tile-lbl">CPU ARMv8</div>
+ <div class="tile-val sig-good" id="tileCpu">--%</div>
+ <div class="tile-sub" id="tileCpuSub">MT6890 4-core</div>
+ </div>
+ <div class="sys-tile tile-mem">
+ <div class="tile-lbl">Memória RAM</div>
+ <div class="tile-val" style="color:var(--purple);" id="tileMem">--%</div>
+ <div class="tile-sub" id="tileMemSub">-- / -- MB</div>
+ </div>
+ <div class="sys-tile tile-tmp">
+ <div class="tile-lbl">Temp SoC / Pico</div>
+ <div class="tile-val sig-warn" id="tileTemp">-- °C</div>
+ <div class="tile-sub" id="tileTempSub">PA5G --° · PA4G --°</div>
+ </div>
+ <div class="sys-tile tile-fan">
+ <div class="tile-lbl">Cooler · <span id="tileFanMode">--</span></div>
+ <div class="tile-val" style="color:var(--accent);" id="tileFanVal">--%</div>
+ <div class="tile-sub" id="tileFanSub">Gear -- · RPM --</div>
+ </div>
+ </div>
+ <div class="row" style="margin-top:9px;justify-content:space-between;">
+ <div class="row" style="gap:4px;">
+ <button class="btn btn-xs" id="qf0" onclick="quickFan('manual',0)">OFF</button>
+ <button class="btn btn-xs" id="qf1" onclick="quickFan('manual',1)">LOW</button>
+ <button class="btn btn-xs" id="qf2" onclick="quickFan('manual',2)">MID</button>
+ <button class="btn btn-xs" id="qf3" onclick="quickFan('manual',3)">TURBO</button>
+ <button class="btn btn-xs" id="qfc" onclick="quickFan('curve',null)">CURVA</button>
+ <button class="btn btn-xs" id="qff" onclick="quickFan('factory',null)">AUTO</button>
+ </div>
+ <span class="mono" style="font-size:10.5px;color:var(--muted);" id="mdogMini">mdog: --</span>
+ </div>
+ </div>
+
+ <!-- Multi-Series Live Chart -->
+ <div class="card">
+ <div class="card-header">
+ <span class="card-title">Telemetria Ao Vivo (RSRP · SINR · Térmica)</span>
+ <div class="row" style="gap:4px;">
+ <button class="btn btn-xs active-gear" id="chBtnRf" onclick="setMainChart('rf')">RF</button>
+ <button class="btn btn-xs" id="chBtnTemp" onclick="setMainChart('temp')">Térmica</button>
+ <button class="btn btn-xs" onclick="refreshNow()"></button>
+ </div>
+ </div>
+ <div class="chart-box"><canvas id="mainChart"></canvas></div>
+ </div>
+ </div>
+
+ <!-- EFIRA CELLS TABLE -->
+ <div class="card" style="margin-bottom:12px;">
+ <div class="card-header">
+ <span class="card-title">Tabela de Células Efira (Servidora + Vizinhas · AT+ECELL)</span>
+ <span class="mono" style="font-size:11px;color:var(--muted);" id="webCellExtra"></span>
+ </div>
+ <div class="table-wrap">
+ <table>
+ <thead>
+ <tr>
+ <th>Papel</th><th>RAT</th><th>Operadora (PLMN)</th><th>Banda</th>
+ <th>ARFCN</th><th>Freq (MHz)</th><th>PCI</th><th>eNB/gNB</th><th>Setor</th>
+ <th>TAC</th><th>RSRP</th><th>RSRQ</th><th>SINR</th>
+ </tr>
+ </thead>
+ <tbody id="cellsTbody"><tr><td colspan="13">Aguardando telemetria...</td></tr></tbody>
+ </table>
+ </div>
+ </div>
+
+ <!-- ESTIMATOR + CA/AMBR + SESSIONS -->
+ <div class="grid grid-2">
+ <div class="card">
+ <div class="card-header">
+ <span class="card-title">ERB Servidora Estimada (Anatel)</span>
+ <button class="btn btn-xs" onclick="switchTab('anatel')">Abrir Mapa →</button>
+ </div>
+ <div id="estTowerBox" style="font-size:12px;color:var(--muted);">
+ Defina a coordenada da antena ( ou clique direito no mapa) e sincronize sua UF na aba Mapa Anatel.
+ </div>
+ </div>
+ <div class="card">
+ <div class="card-header"><span class="card-title">CA · AMBR · Throughput L1 & Sessões Gravadas</span></div>
+ <div class="mono" style="font-size:11px;margin-bottom:8px;white-space:pre-wrap;color:var(--muted);" id="caAmbrBox">--</div>
+ <div class="table-wrap" style="max-height:130px;overflow-y:auto;">
+ <table>
+ <thead><tr><th>ID</th><th>Sessão</th><th>Amostras</th><th>Exportar</th></tr></thead>
+ <tbody id="sessionsTbody"></tbody>
+ </table>
+ </div>
+ </div>
+ </div>
+ </section>
+
+ <!-- ==================== TAB 2: STARLINK D2D ==================== -->
+ <section class="tab-panel" id="tab-starlink">
+ <div class="grid grid-2" style="margin-bottom:12px;">
+ <div class="card neon-card neon-cyan">
+ <div class="card-header">
+ <span class="card-title">Starlink Direct-to-Cell — Turbo Attach Config</span>
+ <span class="badge badge-sat" id="slStateBadge">INATIVO</span>
+ </div>
+ <div class="row" style="margin-bottom:10px;">
+ <div class="field"><label>EARFCN Alvo</label><input type="number" id="slEarfcn" value="3425" class="mono" /></div>
+ <div class="field"><label>PLMN Satélite</label><input type="text" id="slPlmn" value="72435" class="mono" /></div>
+ <div class="field"><label>APN Dados</label><input type="text" id="slApn" value="zap.vivo.com.br" class="mono" /></div>
+ </div>
+ <div class="grid" style="gap:6px;margin-bottom:12px;">
+ <label><input type="checkbox" id="slIpv4Only" checked /> <b>IA APN IPv4-only</b> — IP nasce dentro do LTE Attach (evita espera IPv6/SLAAC)</label>
+ <label><input type="checkbox" id="slFastPdn" checked /> <b>Fast PDN Dialer (ubus)</b> — dispara <code>modem_pdn start</code>em &lt;200ms ao registrar</label>
+ <label><input type="checkbox" id="slPauseMdog" checked /> <b>Pausar mobiledog</b> — impede reboot do roteador entre passagens</label>
+ <label><input type="checkbox" id="slForcePlmn" /> <b>Forçar PLMN manual (AT+COPS=1,2,"72435",7)</b></label>
+ <label><input type="checkbox" id="slKeepalive" checked /> <b>Keepalive leve</b> — mantém RRC CONNECTED durante a passagem</label>
+ </div>
+ <div class="row">
+ <button class="btn btn-sat" onclick="activateStarlinkCustom()">Ativar Caçador Starlink</button>
+ <button class="btn btn-warn" onclick="triggerFastPdnNow()">Forçar PDN Agora</button>
+ <button class="btn btn-good" onclick="restoreNormalQuick('5g')">Restaurar 5G</button>
+ <button class="btn" onclick="restoreNormalQuick('auto')">Restaurar Auto</button>
+ </div>
+ </div>
+ <div class="card">
+ <div class="card-header"><span class="card-title">Log de Ações Turbo Attach & Eventos Satélite</span></div>
+ <div class="console" id="slActionsLog">Aguardando ativação...</div>
+ </div>
+ </div>
+ <div class="card">
+ <div class="card-header">
+ <span class="card-title">Histórico de Passagens Starlink Detectadas (SQLite)</span>
+ <button class="btn btn-xs" onclick="loadStarlinkHistory()">Recarregar</button>
+ </div>
+ <div class="table-wrap">
+ <table>
+ <thead><tr><th>#</th><th>Início</th><th>Duração</th><th>EARFCN</th><th>PLMN</th><th>PCIs</th><th>Melhor RSRP</th><th>Melhor SINR</th><th>IP?</th><th>Attach (ms)</th></tr></thead>
+ <tbody id="slPassesTbody"><tr><td colspan="10">Nenhuma passagem registrada ainda.</td></tr></tbody>
+ </table>
+ </div>
+ </div>
+ </section>
+
+ <!-- ==================== TAB 3: WI-FI 6 ENGENHARIA (NOVA!) ==================== -->
+ <section class="tab-panel" id="tab-wifi">
+ <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+ <div class="mono" style="font-size:12px;color:var(--muted);">Controle completo dos rádios MediaTek 802.11ax — Persistente (TR-181) + Ajuste Fino Live (iwpriv)</div>
+ <button class="btn btn-primary btn-sm" onclick="loadWifiFull()">Ler Estado Completo Wi-Fi</button>
+ </div>
+
+ <!-- Radio 2.4 GHz & 5 GHz TR-181 Persistent Controls -->
+ <div class="grid grid-2" style="margin-bottom:12px;">
+ <div class="card neon-card neon-green">
+ <div class="card-header">
+ <span class="card-title">Rádio 2.4 GHz (ra0 · 802.11b/g/n/ax)</span>
+ <span class="mono" style="font-size:11.5px;" id="wf2StatHdr">Temp --°C · Util --%</span>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <div class="field"><label>Estado</label><select id="w2En"><option value="1">Ligado</option><option value="0">Desligado</option></select></div>
+ <div class="field"><label>Auto Canal</label><select id="w2AutoCh"><option value="0">Manual</option><option value="1">Auto</option></select></div>
+ <div class="field"><label>Canal (1-13)</label><input type="number" id="w2Ch" min="1" max="13" class="mono" style="width:72px;" /></div>
+ <div class="field"><label>BW</label><select id="w2Bw"><option value="20MHz">20 MHz</option><option value="40MHz">40 MHz</option><option value="Auto">Auto</option></select></div>
+ <div class="field"><label>TxPower %</label><select id="w2Txp"><option value="100">100%</option><option value="50">50%</option><option value="25">25%</option></select></div>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <div class="field"><label>Padrão</label><select id="w2Std"><option value="b,g,n,ax">b/g/n/ax (Wi-Fi 6)</option><option value="b,g,n">b/g/n</option></select></div>
+ <div class="field"><label>País</label><input type="text" id="w2Reg" value="BR" class="mono" style="width:65px;" /></div>
+ <div class="field"><label>Beacon (ms)</label><input type="number" id="w2Beacon" value="100" class="mono" style="width:78px;" /></div>
+ <div class="field"><label>DTIM</label><input type="number" id="w2Dtim" value="1" class="mono" style="width:60px;" /></div>
+ <div class="field"><label>RTS</label><input type="number" id="w2Rts" value="2347" class="mono" style="width:76px;" /></div>
+ <div class="field"><label>ATF</label><select id="w2Atf"><option value="1">On</option><option value="0">Off</option></select></div>
+ </div>
+ <div class="row" style="justify-content:space-between;">
+ <div class="row">
+ <span class="mono" style="font-size:11px;">TxP Live (iwpriv):</span>
+ <input type="range" id="w2Slider" min="1" max="100" value="100" oninput="document.getElementById('w2SliderVal').textContent=this.value+'%'" />
+ <span class="mono" id="w2SliderVal" style="width:36px;">100%</span>
+ <button class="btn btn-xs" onclick="iwprivQuick('ra0','TxPower',document.getElementById('w2Slider').value)">Set Live</button>
+ </div>
+ <button class="btn btn-primary btn-sm" onclick="saveWifiRadio('ra0')">Salvar 2.4G (TR-181)</button>
+ </div>
+ </div>
+
+ <div class="card neon-card neon-blue">
+ <div class="card-header">
+ <div class="row" style="gap:6px;">
+ <span class="card-title">Rádio 5 GHz (rai0 · 802.11a/n/ac/ax)</span>
+ <span class="badge badge-5g" id="wf5BwBadge" style="display:none;">160 MHz</span>
+ <span class="badge" id="wf5GuardBadge" title="Reaplica 160 MHz automaticamente se o roteador cair para 80 MHz ou reiniciar">Guard 160M: OFF</span>
+ </div>
+ <span class="mono" style="font-size:11.5px;" id="wf5StatHdr">Temp --°C · Util --%</span>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <div class="field"><label>Estado</label><select id="w5En"><option value="1">Ligado</option><option value="0">Desligado</option></select></div>
+ <div class="field"><label>Auto Canal</label><select id="w5AutoCh"><option value="0">Manual</option><option value="1">Auto</option></select></div>
+ <div class="field"><label>Canal 5G</label>
+ <select id="w5Ch" class="mono">
+ <option value="36">36 (160M: 36-64)</option><option value="40">40</option><option value="44">44</option><option value="48">48</option>
+ <option value="52">52 (DFS)</option><option value="56">56 (DFS)</option><option value="60">60 (DFS)</option><option value="64">64 (DFS)</option>
+ <option value="100">100 (160M: 100-128)</option><option value="104">104</option><option value="108">108</option><option value="112">112</option>
+ <option value="116">116</option><option value="120">120</option><option value="124">124</option><option value="128">128</option>
+ <option value="132">132</option><option value="136">136</option><option value="140">140</option><option value="144">144</option>
+ <option value="149">149</option><option value="153">153</option><option value="157">157</option><option value="161">161</option><option value="165">165</option>
+ </select>
+ </div>
+ <div class="field"><label>BW</label>
+ <select id="w5Bw">
+ <option value="160MHz">160 MHz (MT7915)</option>
+ <option value="80MHz" selected>80 MHz (4×4)</option>
+ <option value="40MHz">40 MHz</option>
+ <option value="20MHz">20 MHz</option>
+ <option value="Auto">Auto</option>
+ </select>
+ </div>
+ <div class="field"><label>TxPower %</label><select id="w5Txp"><option value="100">100%</option><option value="50">50%</option><option value="25">25%</option></select></div>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <div class="field"><label>Padrão</label><select id="w5Std"><option value="a,n,ac,ax">a/n/ac/ax (Wi-Fi 6)</option><option value="a,n,ac">a/n/ac</option></select></div>
+ <div class="field"><label>País</label><input type="text" id="w5Reg" value="BR" class="mono" style="width:65px;" /></div>
+ <div class="field"><label>Beacon</label><input type="number" id="w5Beacon" value="100" class="mono" style="width:74px;" /></div>
+ <div class="field"><label>DTIM</label><input type="number" id="w5Dtim" value="1" class="mono" style="width:56px;" /></div>
+ <div class="field"><label>DFS 11h</label><select id="w5Dfs"><option value="1">On</option><option value="0">Off</option></select></div>
+ <div class="field"><label>ATF</label><select id="w5Atf"><option value="1">On</option><option value="0">Off</option></select></div>
+ </div>
+ <div class="row" style="justify-content:space-between;">
+ <div class="row">
+ <span class="mono" style="font-size:11px;">TxP Live (iwpriv):</span>
+ <input type="range" id="w5Slider" min="1" max="100" value="100" oninput="document.getElementById('w5SliderVal').textContent=this.value+'%'" />
+ <span class="mono" id="w5SliderVal" style="width:36px;">100%</span>
+ <button class="btn btn-xs" onclick="iwprivQuick('rai0','TxPower',document.getElementById('w5Slider').value)">Set Live</button>
+ </div>
+ <div class="row">
+ <button class="btn btn-xs" id="btnToggleGuard160" onclick="toggleWifi160Guard()">Guard 160M: OFF</button>
+ <button class="btn btn-purple btn-sm" onclick="forceWifi160(parseInt(document.getElementById('w5Ch').value,10) >= 100 && parseInt(document.getElementById('w5Ch').value,10) <= 128 ? 100 : 36)">Ativar 160 MHz</button>
+ <button class="btn btn-primary btn-sm" onclick="saveWifiRadio('rai0')">Salvar 5G</button>
+ </div>
+ </div>
+ </div>
+ </div>
+
+ <!-- Advanced 802.11ax iwpriv Flags + Free Console -->
+ <div class="card" style="margin-bottom:12px;">
+ <div class="card-header">
+ <span class="card-title">Ajustes Finos 802.11ax / MTK Live (iwpriv set)</span>
+ <div class="row">
+ <select id="iwIface"><option value="rai0">rai0 (5 GHz)</option><option value="ra0">ra0 (2.4 GHz)</option></select>
+ </div>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <button class="btn btn-xs btn-purple" onclick="forceWifi160(36)">160 MHz (CH 36)</button>
+ <button class="btn btn-xs btn-purple" onclick="forceWifi160(100)">160 MHz (CH 100)</button>
+ <button class="btn btn-xs" onclick="iwprivBtn('VhtBw','1')">80 MHz (4×4)</button>
+ <button class="btn btn-xs" onclick="iwprivBtn('MuOfdma','1')">OFDMA ON</button>
+ <button class="btn btn-xs" onclick="iwprivBtn('MuOfdma','0')">OFDMA OFF</button>
+ <button class="btn btn-xs" onclick="iwprivBtn('ETxBfEnCond','1')">ETxBF ON</button>
+ <button class="btn btn-xs" onclick="iwprivBtn('ITxBfEn','1')">ITxBF ON</button>
+ <button class="btn btn-xs" onclick="iwprivBtn('TxBurst','1')">TxBurst ON</button>
+ <button class="btn btn-xs" onclick="iwprivBtn('twtsupport','1')">TWT ON</button>
+ <button class="btn btn-xs" onclick="iwprivBtn('CountryCode','US')">Reg US (Live)</button>
+ <button class="btn btn-xs" onclick="iwprivBtn('CountryCode','BR')">Reg BR (Live)</button>
+ </div>
+ <div class="row">
+ <input type="text" id="iwParam" autocomplete="off" placeholder="Clique ou digite um parâmetro MT7915 (ex.: VhtBw, TxPower, bsscolor, Channel)..." class="mono" style="flex:1;" />
+ <input type="text" id="iwVal" autocomplete="off" placeholder="Valor (sugestões)" class="mono" style="width:170px;" />
+ <button class="btn btn-primary btn-sm" onclick="iwprivCustom()">Executar iwpriv set</button>
+ </div>
+ </div>
+
+ <!-- Site Survey Spectrum Chart + Clients -->
+ <div class="grid grid-2">
+ <div class="card">
+ <div class="card-header">
+ <span class="card-title">Scanner de Espectro Wi-Fi (get_site_survey)</span>
+ <div class="row">
+ <button class="btn btn-xs btn-primary" onclick="runWifiSurvey('ra0')">Scan 2.4 GHz</button>
+ <button class="btn btn-xs btn-purple" onclick="runWifiSurvey('rai0')">Scan 5 GHz</button>
+ </div>
+ </div>
+ <div class="chart-box" style="height:175px;margin-bottom:8px;"><canvas id="wifiSurveyChart"></canvas></div>
+ <div class="table-wrap" style="max-height:220px;overflow-y:auto;">
+ <table>
+ <thead><tr><th>Ch</th><th>SSID</th><th>BSSID</th><th>Modo</th><th>Ext</th><th>Segurança</th><th>Sinal</th></tr></thead>
+ <tbody id="wifiSurveyTbody"><tr><td colspan="7">Clique em Scan 2.4 GHz ou 5 GHz.</td></tr></tbody>
+ </table>
+ </div>
+ </div>
+
+ <div class="card">
+ <div class="card-header"><span class="card-title">Clientes Wi-Fi Conectados & Estatísticas PHY</span></div>
+ <div class="table-wrap" style="margin-bottom:10px;max-height:200px;overflow-y:auto;">
+ <table>
+ <thead><tr><th>MAC</th><th>IP</th><th>Banda</th><th>Sinal</th><th>Taxa</th></tr></thead>
+ <tbody id="wifiClientsTbody"><tr><td colspan="5">Nenhum cliente ou clique em Ler Estado.</td></tr></tbody>
+ </table>
+ </div>
+ <div class="console" id="wifiRawStat" style="max-height:190px;">--</div>
+ </div>
+ </div>
+ </section>
+
+ <!-- ==================== TAB 4: MAPA ANATEL ==================== -->
+ <section class="tab-panel" id="tab-anatel">
+ <div class="card" style="margin-bottom:12px;">
+ <div class="card-header">
+ <span class="card-title">Base Anatel Licenciamento (Brasil) — Sync & Filtros</span>
+ <span class="mono" style="font-size:12px;" id="anatelStats">0 ERBs no SQLite</span>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <div class="field"><label>UF para Sync</label><select id="anatelSyncUf"><option value="">BRASIL TODO (~118k)</option></select></div>
+ <button class="btn btn-primary" onclick="syncAnatel()">⬇ Sincronizar Anatel</button>
+ <span class="mono" style="font-size:12px;color:var(--accent);" id="anatelSyncPhase"></span>
+ </div>
+ <div class="row">
+ <div class="field"><label>Operadora</label>
+ <select id="fltOp">
+ <option value="">Todas</option><option value="VIVO">Vivo</option>
+ <option value="CLARO">Claro</option><option value="TIM">TIM</option>
+ <option value="BRISANET">Brisanet</option><option value="ALGAR">Algar</option>
+ <option value="UNIFIQUE">Unifique</option>
+ </select>
+ </div>
+ <div class="field"><label>Tecnologia</label>
+ <select id="fltTech"><option value="">Todas</option><option value="NR">5G NR</option><option value="LTE">4G LTE</option><option value="WCDMA">3G</option><option value="GSM">2G</option></select>
+ </div>
+ <div class="field"><label>Banda (ex.: 78, B7, 3, 28)</label><input type="text" id="fltBand" placeholder="Ex.: B7 ou n78" /></div>
+ <div class="field"><label>Estação / Cidade</label><input type="text" id="fltSearch" placeholder="Nome ou nº estação" /></div>
+ <label style="margin-top:14px;"><input type="checkbox" id="fltMassive" />Só Massive MIMO</label>
+ <button class="btn btn-primary" style="margin-top:14px;" onclick="loadMapSites()">Filtrar</button>
+ <button class="btn" style="margin-top:14px;" onclick="centerOnAntenna()">Minha Antena</button>
+ </div>
+ </div>
+ <div class="grid grid-2" style="grid-template-columns: 2fr 1fr;">
+ <div class="card" style="padding:8px;">
+ <div id="anatelMap"></div>
+ <div style="font-size:11px;color:var(--muted);margin-top:6px;">Botão direito no mapa define a coordenada fixa da sua antena NX620v.</div>
+ </div>
+ <div class="card">
+ <div class="card-header"><span class="card-title">ERBs Mais Prováveis (Estimador)</span></div>
+ <div id="mapEstimateList" style="max-height:510px;overflow-y:auto;font-size:12px;"></div>
+ </div>
+ </div>
+ </section>
+
+ <!-- ==================== TAB 5: RÁDIO & LOCKS ==================== -->
+ <section class="tab-panel" id="tab-radio">
+ <div class="grid grid-2" style="margin-bottom:12px;">
+ <div class="card">
+ <div class="card-header"><span class="card-title">Lock 4G / 3G por Canal (AT+EMMCHLCK — Com ou Sem PCI)</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <div class="field"><label>RAT</label><select id="lckRat"><option value="7">4G LTE</option><option value="2">3G WCDMA</option><option value="0">2G GSM</option></select></div>
+ <div class="field"><label>EARFCN</label><input type="number" id="lckEarfcn" value="3425" class="mono" oninput="calcLiveChannel()" /></div>
+ <div class="field"><label>PCI (vazio=livre)</label><input type="number" id="lckPci" placeholder="Livre" class="mono" /></div>
+ <div class="field"><label>Modo</label><select id="lckMode"><option value="3">3 (Idle+Conn)</option><option value="0">0 (Idle)</option></select></div>
+ <div class="field"><label>RAT Pré</label><select id="lckRatMode"><option value="4g">4G Only</option><option value="4g5g">5G+4G</option><option value="auto">Auto</option><option value="3g">3G</option></select></div>
+ </div>
+ <div class="mono" style="font-size:11.5px;color:var(--accent);margin-bottom:8px;" id="calcLiveOut">EARFCN 3425 → B7 (2687.50 MHz)</div>
+ <div class="row">
+ <button class="btn btn-primary" onclick="applyEarfcnLock()">Aplicar Canal Lock</button>
+ <button class="btn btn-good" onclick="unlockAll('5g')">Destravar (→ 5G)</button>
+ <button class="btn" onclick="unlockAll('auto')">Destravar (→ Auto)</button>
+ <button class="btn" onclick="cycleRadio()">CFUN 4→1</button>
+ </div>
+ </div>
+
+ <div class="card">
+ <div class="card-header"><span class="card-title">5G SA Cell Lock & Modo RAT / 5G Option</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <div class="field"><label>NR-ARFCN</label><input type="number" id="lck5gArfcn" value="632000" class="mono" /></div>
+ <div class="field"><label>PCI 5G</label><input type="number" id="lck5gPci" value="100" class="mono" /></div>
+ <div class="field"><label>Banda</label><input type="number" id="lck5gBand" value="78" class="mono" style="width:65px;" /></div>
+ <div class="field"><label>SCS</label><select id="lck5gScs"><option value="30" selected>30</option><option value="15">15</option><option value="60">60</option></select></div>
+ <button class="btn btn-primary" style="margin-top:14px;" onclick="apply5gLock(true)">Lock 5G</button>
+ <button class="btn" style="margin-top:14px;" onclick="apply5gLock(false)">Off</button>
+ </div>
+ <hr style="border:0;border-top:1px solid var(--border);margin:8px 0;" />
+ <div class="row">
+ <div class="field"><label>RAT (AT+ERAT)</label>
+ <select id="selRat"><option value="5g">5G Only</option><option value="4g">4G Only</option><option value="4g5g">5G+4G</option><option value="auto">Auto</option><option value="3g">3G Only</option></select>
+ </div>
+ <label style="margin-top:14px;"><input type="checkbox" id="chkPersistWeb" />Web UI</label>
+ <button class="btn btn-primary" style="margin-top:14px;" onclick="applyRat()">Aplicar</button>
+ <div class="field"><label>5G SA/NSA</label>
+ <select id="sel5gOpt"><option value="both">SA+NSA (7)</option><option value="sa">SA (3)</option><option value="nsa">NSA (5)</option><option value="off">Off (1)</option></select>
+ </div>
+ <button class="btn" style="margin-top:14px;" onclick="apply5gOpt()">Aplicar</button>
+ </div>
+ </div>
+ </div>
+
+ <div class="card" style="margin-bottom:12px;">
+ <div class="card-header">
+ <span class="card-title">Band Lock por Bitmask (AT+EPBSEH)</span>
+ <div class="row">
+ <button class="btn btn-xs" onclick="selectAllBands(true)">Todas</button>
+ <button class="btn btn-xs" onclick="selectAllBands(false)">Limpar</button>
+ <button class="btn btn-primary btn-xs" onclick="applyBandLock()">Aplicar Bandas</button>
+ </div>
+ </div>
+ <div><b style="font-size:11.5px;">4G LTE:</b><div class="band-grid" id="lteBandChips"></div></div>
+ <div><b style="font-size:11.5px;">5G NR:</b><div class="band-grid" id="nrBandChips"></div></div>
+ <div><b style="font-size:11.5px;">3G WCDMA:</b><div class="band-grid" id="umtsBandChips"></div></div>
+ </div>
+
+ <div class="grid grid-2">
+ <div class="card">
+ <div class="card-header"><span class="card-title">Presets Salvos</span><button class="btn btn-xs btn-primary" onclick="saveCurrentAsPreset()">+ Salvar Atual</button></div>
+ <div id="presetsList" class="grid" style="gap:7px;"></div>
+ </div>
+ <div class="card">
+ <div class="card-header"><span class="card-title">Scanner de Bandas 4G & Operadoras</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <input type="text" id="scanBandsIn" value="1,3,7,28" class="mono" style="width:140px;" />
+ <input type="number" id="scanDwellIn" value="4.5" step="0.5" style="width:70px;" />
+ <button class="btn btn-primary btn-sm" onclick="runBandScan()">Varrer 4G</button>
+ <button class="btn btn-sm" onclick="runOperatorScan()">Operadoras</button>
+ </div>
+ <div class="console" id="scanOut">Pronto.</div>
+ </div>
+ </div>
+ </section>
+
+ <!-- ==================== TAB 6: ANTENA & MIMO ==================== -->
+ <section class="tab-panel" id="tab-mimo">
+ <div class="grid grid-2" style="margin-bottom:12px;">
+ <div class="card">
+ <div class="card-header"><span class="card-title">Alinhador de Antena — Cadeias RX (AT+QNWCFG)</span></div>
+ <div id="rxAlignerBox" class="mono" style="font-size:12px;">Aguardando...</div>
+ <div style="margin-top:10px;font-size:11.5px;color:var(--muted);" id="errcMeasBox">ERRC NR Meas: --</div>
+ </div>
+ <div class="card">
+ <div class="card-header"><span class="card-title">MIMO 4x4 ↔ 2x2 · Fast Dormancy · PLMN · IA APN</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <span style="min-width:105px;"><b>4G MIMO:</b></span>
+ <button class="btn btn-primary btn-xs" onclick="setMimo('4g','4x4')">4x4</button>
+ <button class="btn btn-xs" onclick="setMimo('4g','2x2')">2x2</button>
+ <span class="mono" style="font-size:11px;" id="stMimo4g">--</span>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <span style="min-width:105px;"><b>5G MIMO:</b></span>
+ <button class="btn btn-primary btn-xs" onclick="setMimo('5g','4x4')">4x4 (0)</button>
+ <button class="btn btn-xs" onclick="setMimo('5g','2x2')">2x2 (3)</button>
+ <span class="mono" style="font-size:11px;" id="stMimo5g">--</span>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <span style="min-width:105px;"><b>Fast Dormancy:</b></span>
+ <input type="text" id="inFdParam" value="0" class="mono" style="width:80px;" />
+ <button class="btn btn-xs" onclick="applyFastDormancy()">Aplicar</button>
+ <span class="mono" style="font-size:11px;" id="stFd">--</span>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <span style="min-width:105px;"><b>PLMN Manual:</b></span>
+ <input type="text" id="inPlmnManual" placeholder="72435" class="mono" style="width:90px;" />
+ <button class="btn btn-xs" onclick="applyPlmn('manual')">Forçar</button>
+ <button class="btn btn-xs" onclick="applyPlmn('auto')">Auto</button>
+ </div>
+ <hr style="border:0;border-top:1px solid var(--border);margin:8px 0;" />
+ <div class="row">
+ <input type="text" id="inIaApn" value="zap.vivo.com.br" class="mono" style="width:155px;" />
+ <select id="selIaPdp"><option value="1">IPv4 (1)</option><option value="3">IPv4v6 (3)</option></select>
+ <button class="btn btn-xs btn-primary" onclick="applyApnIa()">Salvar IA APN</button>
+ <button class="btn btn-xs" onclick="readApnIa()">Ler</button>
+ </div>
+ <div class="console" style="margin-top:8px;max-height:110px;" id="apnIaOut">--</div>
+ </div>
+ </div>
+
+ <!-- NEW: Antena Hardware Switch + Controle WAN (DEV2_LTE_WAN_CFG) + PDN/RRC -->
+ <div class="grid grid-2">
+ <div class="card neon-card neon-purple">
+ <div class="card-header">
+ <span class="card-title">Antena Física & Controle WAN (DEV2_LTE_WAN_CFG)</span>
+ <button class="btn btn-xs" onclick="loadSuitesOverview()">Ler</button>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <span><b>Chave Antena LTE/5G:</b></span>
+ <button class="btn btn-xs btn-primary" onclick="setWanOpt({antennaType:'0'})">Interna (0)</button>
+ <button class="btn btn-xs btn-purple" onclick="setWanOpt({antennaType:'1'})">Externa SMA (1)</button>
+ <span class="mono" style="font-size:11px;color:var(--accent);" id="stAntGpio">GPIO --</span>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <span><b>Dados Móveis:</b></span>
+ <button class="btn btn-xs btn-good" onclick="setWanOpt({dataSwitchStatus:'1'})">ON</button>
+ <button class="btn btn-xs btn-danger" onclick="setWanOpt({dataSwitchStatus:'0'})">OFF</button>
+ <span style="margin-left:8px;"><b>Roaming:</b></span>
+ <button class="btn btn-xs btn-good" onclick="setWanOpt({roamingEnabled:'1'})">ON</button>
+ <button class="btn btn-xs" onclick="setWanOpt({roamingEnabled:'0'})">OFF</button>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <span><b>IMS / VoLTE:</b></span>
+ <button class="btn btn-xs btn-good" onclick="setWanOpt({imsSwitch:'1'})">ON</button>
+ <button class="btn btn-xs" onclick="setWanOpt({imsSwitch:'0'})">OFF</button>
+ <span style="margin-left:8px;"><b>NAT:</b></span>
+ <button class="btn btn-xs" onclick="setWanOpt({NATEnabled:'1'})">ON</button>
+ <button class="btn btn-xs" onclick="setWanOpt({NATEnabled:'0'})">OFF</button>
+ <span style="margin-left:8px;"><b>Bridge:</b></span>
+ <button class="btn btn-xs btn-warn" onclick="confirmDanger('Ativar Bridge / IP Passthrough na WAN?', ()=>setWanOpt({bridgeModeSwitch:'1'}))">ON</button>
+ <button class="btn btn-xs" onclick="setWanOpt({bridgeModeSwitch:'0'})">OFF</button>
+ </div>
+ <div class="row" style="margin-bottom:6px;">
+ <span><b>EPS Mode (AT+CEMODE):</b></span>
+ <button class="btn btn-xs" onclick="setCemode(0)">0: PS-Only</button>
+ <button class="btn btn-xs" onclick="setCemode(1)">1: CS/PS Voice</button>
+ <button class="btn btn-xs" onclick="setCemode(2)">2: CS/PS Data</button>
+ </div>
+ <div class="mono" style="font-size:11px;color:var(--muted);" id="stWanFlags">Status WAN: clique em Ler</div>
+ </div>
+
+ <div class="card neon-card neon-sat">
+ <div class="card-header">
+ <span class="card-title">Sessões PDN · RRC (CSCON) · ubus modem_pdn</span>
+ <div class="row">
+ <span class="badge" id="rrcBadge">RRC --</span>
+ <button class="btn btn-xs" onclick="loadPdnStatus()">Ler PDN</button>
+ </div>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <input type="text" id="pdnApnIn" value="zap.vivo.com.br" class="mono" style="flex:1;" />
+ <select id="pdnIpType"><option value="1">IPv4 (1)</option><option value="2">IPv6 (2)</option><option value="3">Dual (3)</option></select>
+ <button class="btn btn-xs btn-good" onclick="runPdnAction('start')">Start PDN</button>
+ <button class="btn btn-xs btn-danger" onclick="runPdnAction('stop')">Stop</button>
+ <button class="btn btn-xs" onclick="runPdnAction('data_act')">MIPC Act</button>
+ <button class="btn btn-xs" onclick="runPdnAction('data_deact')">MIPC Deact</button>
+ </div>
+ <div class="console" style="max-height:155px;" id="pdnStatusOut">Clique em "Ler PDN" para inspecionar CSCON, CEMODE, CGDCONT, CGACT, CGPADDR e IMS.</div>
+ </div>
+ </div>
+ </section>
+
+ <!-- ==================== TAB 7: COOLER, TÉRMICA, LEDS & REDE ==================== -->
+ <section class="tab-panel" id="tab-hardware">
+ <!-- FAN / COOLER ENGINEERING CARD -->
+ <div class="card neon-card neon-blue" style="margin-bottom:12px;">
+ <div class="card-header">
+ <span class="card-title">Controle da Ventoinha (Cooler NX620v · /proc/tp_led FAN0/1/2)</span>
+ <span class="mono" style="font-size:12px;color:var(--accent);" id="fanFullStatus">--</span>
+ </div>
+ <div class="row" style="margin-bottom:10px;">
+ <button class="btn btn-sm" onclick="quickFan('manual',0)">OFF (0%)</button>
+ <button class="btn btn-sm" onclick="quickFan('manual',1)">LOW (35%)</button>
+ <button class="btn btn-sm" onclick="quickFan('manual',2)">MID (70%)</button>
+ <button class="btn btn-primary btn-sm" onclick="quickFan('manual',3)">TURBO (100%)</button>
+ <button class="btn btn-purple btn-sm" onclick="quickFan('curve',null)">Ativar Curva Customizada</button>
+ <button class="btn btn-sm" onclick="quickFan('factory',null)">Auto de Fábrica (thermal_engine)</button>
+ </div>
+ <div class="row">
+ <div class="field"><label>LOW ≥ (°C)</label><input type="number" id="fanLowT" value="55" class="mono" style="width:82px;" /></div>
+ <div class="field"><label>MID ≥ (°C)</label><input type="number" id="fanMidT" value="65" class="mono" style="width:82px;" /></div>
+ <div class="field"><label>TURBO ≥ (°C)</label><input type="number" id="fanTurboT" value="72" class="mono" style="width:82px;" /></div>
+ <div class="field"><label>Histerese (°C)</label><input type="number" id="fanHyst" value="3" step="0.5" class="mono" style="width:82px;" /></div>
+ <button class="btn btn-primary" style="margin-top:14px;" onclick="saveFanCurve()">Salvar & Aplicar Curva</button>
+ </div>
+ </div>
+
+ <div class="card neon-card neon-purple" style="margin-bottom:12px;">
+ <div class="card-header">
+ <div class="row" style="gap:8px;">
+ <span class="card-title">Privacidade, Telemetria Externa (TP-Link Cloud / CWMP / TR-369) & Auto-Upgrade</span>
+ <span class="badge" id="privStateBadge">--</span>
+ </div>
+ <div class="row">
+ <button class="btn btn-danger btn-sm" onclick="disableExternalTelemetry()">Desativar Telemetria & Auto-Upgrade</button>
+ <button class="btn btn-good btn-sm" onclick="revertExternalTelemetry()">Reverter para Padrão</button>
+ <button class="btn btn-xs" onclick="loadPrivacyStatus()">Ler Estado</button>
+ </div>
+ </div>
+ <div class="row" style="gap:6px;margin-bottom:6px;" id="privTr181Badges"></div>
+ <div class="row" style="gap:6px;" id="privDaemonsBadges"></div>
+ </div>
+
+ <div class="card" style="margin-bottom:12px;">
+ <div class="card-header"><span class="card-title">23 Sensores Térmicos (SoC, Modems 4G/5G, PAs, Wi-Fi 2.4/5G, PMIC)</span></div>
+ <div class="therm-grid" id="thermGrid"></div>
+ </div>
+
+ <div class="grid grid-2" style="margin-bottom:12px;">
+ <div class="card">
+ <div class="card-header"><span class="card-title">10 LEDs Programáveis (/sys/class/leds)</span><button class="btn btn-xs" onclick="loadLeds()">Ler</button></div>
+ <div id="ledsBox" style="max-height:290px;overflow-y:auto;"></div>
+ </div>
+ <div class="card">
+ <div class="card-header"><span class="card-title">mobiledog · Captura .pcap · HWNAT · Interfaces</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <b>mobiledog:</b>
+ <button class="btn btn-warn btn-xs" onclick="ctrlMobiledog('pause')">Pausar</button>
+ <button class="btn btn-good btn-xs" onclick="ctrlMobiledog('resume')">Retomar</button>
+ <button class="btn btn-danger btn-xs" onclick="confirmDanger('Parar mobiledog?', ()=>ctrlMobiledog('stop'))">Parar</button>
+ <button class="btn btn-xs" onclick="ctrlMobiledog('start')">Iniciar</button>
+ <button class="btn btn-xs" onclick="renewSsh()">Renovar SSH</button>
+ </div>
+ <hr style="border:0;border-top:1px solid var(--border);margin:8px 0;" />
+ <div class="row" style="margin-bottom:8px;">
+ <input type="text" id="pcapIface" value="ccmni2" class="mono" style="width:90px;" />
+ <input type="number" id="pcapDur" value="10" min="1" max="60" style="width:65px;" />
+ <input type="text" id="pcapBpf" placeholder="filtro BPF" class="mono" style="flex:1;" />
+ <button class="btn btn-primary btn-xs" onclick="downloadPcap()"> .pcap</button>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <button class="btn btn-xs" onclick="loadHwNet('hwnat-binded')">HWNAT Binded</button>
+ <button class="btn btn-xs" onclick="loadHwNet('hwnat-unbinded')">HWNAT Unbinded</button>
+ <button class="btn btn-xs" onclick="loadHwNet('ifaces')">ifconfig</button>
+ </div>
+ <div class="console" id="hwNetOut">--</div>
+ </div>
+ </div>
+
+ <!-- NEW: CPUFreq + Switch RTL8367S + HWNAT Toggle + Energia/Manutenção -->
+ <div class="grid grid-2" style="margin-bottom:12px;">
+ <div class="card neon-card neon-green">
+ <div class="card-header">
+ <span class="card-title">CPU Governor (MT6890) · HWNAT · Switch RTL8367S</span>
+ <button class="btn btn-xs btn-primary" onclick="loadSuitesOverview()">Atualizar Tudo</button>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <span><b>CPUFreq:</b> <span class="mono" id="stCpuFreq" style="color:var(--good);">-- MHz</span></span>
+ <button class="btn btn-xs btn-primary" onclick="setCpuGov('performance')">performance (2.0 GHz)</button>
+ <button class="btn btn-xs" onclick="setCpuGov('schedutil')">schedutil</button>
+ <button class="btn btn-xs" onclick="setCpuGov('ondemand')">ondemand</button>
+ <button class="btn btn-xs" onclick="setCpuGov('powersave')">powersave (500 MHz)</button>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <span><b>HWNAT Offload:</b> <span class="mono" id="stHwnat">--</span></span>
+ <button class="btn btn-xs btn-good" onclick="toggleHwnat(true)">ON</button>
+ <button class="btn btn-xs btn-warn" onclick="toggleHwnat(false)">OFF</button>
+ <span style="margin-left:8px;"><b>LEDs Switch ETH:</b></span>
+ <button class="btn btn-xs" onclick="setSwitchOpt({hw_led:1})">ON</button>
+ <button class="btn btn-xs" onclick="setSwitchOpt({hw_led:0})">OFF</button>
+ <span style="margin-left:8px;"><b>Mirror:</b></span>
+ <button class="btn btn-xs" onclick="setSwitchOpt({port_mirror:1})">ON</button>
+ <button class="btn btn-xs" onclick="setSwitchOpt({port_mirror:0})">OFF</button>
+ </div>
+ <div class="mono" style="font-size:11px;color:var(--muted);margin-bottom:8px;" id="stEthSwitch">Ethernet / Conntrack / WARP: --</div>
+ <hr style="border:0;border-top:1px solid var(--border);margin:8px 0;" />
+ <div class="row">
+ <b>Energia & Rádio:</b>
+ <button class="btn btn-xs btn-warn" onclick="runPowerAction('rf_cycle')">Ciclo RF (CFUN)</button>
+ <button class="btn btn-xs" onclick="runPowerAction('airplane_on')">Avião ON</button>
+ <button class="btn btn-xs btn-good" onclick="runPowerAction('airplane_off')">Avião OFF</button>
+ <button class="btn btn-xs" onclick="runPowerAction('clean_ubus')">Limpar ubus</button>
+ <button class="btn btn-xs btn-danger" onclick="confirmDanger('Reiniciar somente o baseband do modem (AT+CFUN=1,1)?', ()=>runPowerAction('modem_reboot'))">Reboot Modem</button>
+ <button class="btn btn-xs btn-danger" onclick="confirmDanger('REINICIAR o roteador NX620v agora? A conexão vai cair por ~60s.', ()=>runPowerAction('router_reboot'))">Reboot Roteador</button>
+ </div>
+ </div>
+
+ <div class="card">
+ <div class="card-header"><span class="card-title">Diagnóstico Local no Roteador (Sob Demanda)</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <select id="diagTool"><option value="ping">ping</option><option value="traceroute">traceroute</option><option value="nslookup">nslookup</option></select>
+ <input type="text" id="diagTarget" value="1.1.1.1" placeholder="IP ou host" class="mono" style="flex:1;" />
+ <input type="text" id="diagIface" placeholder="iface (vazio=auto)" class="mono" style="width:120px;" />
+ <button class="btn btn-primary btn-xs" onclick="runRouterDiag()">Executar</button>
+ </div>
+ <div class="console" style="max-height:175px;" id="diagOut">Executa ping/traceroute/nslookup de dentro do NX620v apenas quando você clicar.</div>
+ </div>
+ </div>
+
+ <!-- NEW: Clientes LAN (DHCP/ARP), Armazenamento/MTD A/B e Daemons -->
+ <div class="grid grid-2">
+ <div class="card">
+ <div class="card-header"><span class="card-title">Clientes LAN (DHCP + ARP) & Rotas</span></div>
+ <div class="table-wrap" style="max-height:180px;overflow-y:auto;margin-bottom:8px;">
+ <table>
+ <thead><tr><th>IP</th><th>MAC</th><th>Host / Dev</th><th>Status</th></tr></thead>
+ <tbody id="lanClientsTbody"><tr><td colspan="4">Clique em Atualizar Tudo acima.</td></tr></tbody>
+ </table>
+ </div>
+ <div class="console" style="max-height:120px;" id="routesOut">--</div>
+ </div>
+ <div class="card">
+ <div class="card-header"><span class="card-title">Armazenamento · Slots MTD A/B · Daemons</span></div>
+ <div class="row" style="gap:5px;margin-bottom:8px;" id="daemonsBadges"></div>
+ <div class="console" style="max-height:215px;" id="storageMtdOut">--</div>
+ </div>
+ </div>
+ </section>
+
+ <!-- ==================== TAB 8: SMS / VOZ / SIM / GNSS ==================== -->
+ <section class="tab-panel" id="tab-comms">
+ <div class="grid grid-2">
+ <div class="card">
+ <div class="card-header"><span class="card-title">SMS & USSD</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <button class="btn btn-xs" onclick="readSms(0)">Inbox</button>
+ <button class="btn btn-xs" onclick="readSms(1)">Outbox</button>
+ <input type="text" id="ussdCode" placeholder="*8486#" class="mono" style="width:105px;" />
+ <button class="btn btn-xs btn-primary" onclick="sendUssd()">USSD</button>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <input type="text" id="smsNum" placeholder="Número" class="mono" style="width:135px;" />
+ <input type="text" id="smsText" placeholder="Mensagem" style="flex:1;" />
+ <button class="btn btn-xs btn-primary" onclick="sendSms()">Enviar</button>
+ </div>
+ <div class="console" id="smsOut">--</div>
+ </div>
+ <div class="card">
+ <div class="card-header"><span class="card-title">SIM / USIM (APDU) · Voz / VoLTE · GNSS</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <button class="btn btn-xs btn-primary" onclick="loadSimInfo()">Ler SIM</button>
+ <input type="text" id="simEfId" value="6F7B" class="mono" style="width:72px;" />
+ <button class="btn btn-xs" onclick="readSimEf()">Ler EF</button>
+ <button class="btn btn-xs" onclick="testGnss()">GNSS</button>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <button class="btn btn-xs" onclick="voiceAct('status')">IMS/Voz</button>
+ <button class="btn btn-xs" onclick="voiceAct('ims_on')">IMS On</button>
+ <button class="btn btn-xs" onclick="voiceAct('ims_off')">IMS Off</button>
+ <input type="text" id="voiceNum" placeholder="Nº/DTMF" class="mono" style="width:100px;" />
+ <button class="btn btn-xs" onclick="voiceAct('dial')">Discar</button>
+ <button class="btn btn-xs btn-danger" onclick="voiceAct('hangup')">Desligar</button>
+ </div>
+ <div class="console" id="simVoiceOut">--</div>
+ </div>
+ </div>
+ </section>
+
+ <!-- ==================== TAB 9: ENGENHARIA ==================== -->
+ <section class="tab-panel" id="tab-eng">
+ <!-- ROOT SSH PTY TERMINAL (xterm.js + Paramiko) -->
+ <div class="card neon-card neon-purple" style="margin-bottom:12px;">
+ <div class="card-header">
+ <div class="row" style="gap:8px;">
+ <span class="card-title"><svg class="ico ico-sm"><use href="#i-term"/></svg>Terminal Root SSH (UID 0 · BusyBox ash · PTY)</span>
+ <span class="badge" id="termStateBadge">DESCONECTADO</span>
+ </div>
+ <div class="row">
+ <button class="btn btn-primary btn-xs" id="btnTermConnect" onclick="connectRootTerm()">Conectar</button>
+ <button class="btn btn-danger btn-xs" onclick="disconnectRootTerm()">Desconectar</button>
+ <button class="btn btn-xs" onclick="sendTermCtrlC()">Ctrl+C</button>
+ <button class="btn btn-xs" onclick="clearRootTerm()">Limpar</button>
+ <button class="btn btn-xs" onclick="toggleTermExpand()">Expandir</button>
+ </div>
+ </div>
+ <div class="term-shell" id="termShellWrap">
+ <div id="rootTerminal"></div>
+ </div>
+ </div>
+
+ <div class="grid grid-2" style="margin-bottom:12px;">
+ <div class="card">
+ <div class="card-header"><span class="card-title">Console AT Livre (mipc_wan_cli / mobile_cli)</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <input type="text" id="engAtCmd" autocomplete="off" value="AT+EMMCHLCK?" placeholder="Clique ou digite um comando AT..." class="mono" style="flex:1;" onkeydown="if(event.key==='Enter' && !window._acConsumedEnter)sendEngAt()" />
+ <label><input type="checkbox" id="engAtViaMobile" />atcid</label>
+ <button class="btn btn-primary btn-sm" onclick="sendEngAt()">Enviar</button>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <button class="btn btn-xs" onclick="quickAt('AT+ECELL')">ECELL</button>
+ <button class="btn btn-xs" onclick="quickAt('AT+EPBSEH?')">EPBSEH?</button>
+ <button class="btn btn-xs" onclick="quickAt('AT+ERAT?')">ERAT?</button>
+ <button class="btn btn-xs" onclick="quickAt('AT+E5GOPT?')">E5GOPT?</button>
+ <button class="btn btn-xs" onclick="quickAt('AT+ETHERMAL')">ETHERMAL</button>
+ <button class="btn btn-xs" onclick="quickAt('AT+CLAC')">CLAC</button>
+ </div>
+ <div class="console" id="engAtOut">Pronto.</div>
+ </div>
+ <div class="card">
+ <div class="card-header"><span class="card-title">TR-181 (/cgi_gdpr?9) & AT+ESBP</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <input type="text" id="trOid" autocomplete="off" value="DEV2_WIFI_RADIO" placeholder="Clique ou digite um OID TR-181..." class="mono" style="flex:1;" />
+ <select id="trOp"><option value="gl">gl</option><option value="go">go</option><option value="so">so</option></select>
+ <button class="btn btn-primary btn-sm" onclick="sendTr181()">Executar</button>
+ </div>
+ <textarea id="trData" class="mono" rows="2" style="width:100%;margin-bottom:8px;">{"stack": "0,0,0,0,0,0"}</textarea>
+ <div class="row" style="margin-bottom:8px;">
+ <input type="text" id="esbpName" autocomplete="off" value="SBP_NR_SA_RX_DOWNGRADE" placeholder="Clique ou digite uma flag SBP..." class="mono" style="flex:1;" />
+ <input type="text" id="esbpVal" autocomplete="off" placeholder="valor" class="mono" style="width:90px;" />
+ <button class="btn btn-xs" onclick="runEsbp('get')">ESBP Get</button>
+ <button class="btn btn-xs btn-danger" onclick="confirmDanger('Escrever parâmetro SBP na NVRAM?', ()=>runEsbp('set'))">ESBP Set</button>
+ </div>
+ <div class="console" id="trOut">--</div>
+ </div>
+ </div>
+ <!-- NEW: Launcher de Suites CLI (mipc_wan_cli / mobile_cli / ubus) + Logs Kernel/Sistema -->
+ <div class="grid grid-2" style="margin-bottom:12px;">
+ <div class="card neon-card neon-sat">
+ <div class="card-header"><span class="card-title">Launcher Completo de Suites (Modem · RF · Wi-Fi · HWNAT · SoC Root)</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <select id="suiteCliName" style="width:170px;">
+ <option value="mipc_wan_cli">mipc_wan_cli (44)</option>
+ <option value="mobile_cli">mobile_cli (74)</option>
+ <option value="ubus">ubus (RPC)</option>
+ <option value="iwpriv">iwpriv (MT7915)</option>
+ <option value="hwnat">hwnat (PPE/FOE)</option>
+ <option value="shell">shell (SoC / Root)</option>
+ <option value="ethtool">ethtool (ETH)</option>
+ <option value="tc">tc (QoS)</option>
+ <option value="iptables">iptables (FW)</option>
+ <option value="thermal_intf">thermal_intf</option>
+ <option value="nvram_test">nvram_test [NVRAM]</option>
+ </select>
+ <input type="text" id="suiteCliArgs" autocomplete="off" placeholder="Clique ou digite qualquer comando da suíte (inclui [PERIGO]/[NVRAM])..." class="mono" style="flex:1;" onkeydown="if(event.key==='Enter' && !window._acConsumedEnter)runSuiteCli()" />
+ <button class="btn btn-primary btn-sm" onclick="runSuiteCli()">Rodar</button>
+ </div>
+ <div class="console" id="suiteCliOut">Selecione uma suíte e clique no campo para ver todos os comandos com descrição e avisos de risco.</div>
+ </div>
+ <div class="card">
+ <div class="card-header"><span class="card-title">Logs do Kernel & Sistema (dmesg · logread · ubus log)</span></div>
+ <div class="row" style="margin-bottom:8px;">
+ <select id="logSource"><option value="dmesg">dmesg (Kernel)</option><option value="logread">logread (Syslog)</option><option value="ubus_log">ubus log</option></select>
+ <input type="text" id="logFilter" autocomplete="off" placeholder="Filtro regex (ex.: mt7915|dfs|ccmni|thermal)" class="mono" style="flex:1;" />
+ <button class="btn btn-primary btn-xs" onclick="loadRouterLogs()">Ler Logs</button>
+ </div>
+ <div class="console" id="routerLogsOut">--</div>
+ </div>
+ </div>
+
+ <div class="card">
+ <div class="card-header"><span class="card-title">Stream ubus Ao Vivo (ril.unsol.*)</span><button class="btn btn-xs" onclick="document.getElementById('ubusLog').textContent=''">Limpar</button></div>
+ <div class="console" id="ubusLog">Aguardando eventos ubus...</div>
+ </div>
+ </section>
+ </main>
+ </div>
+</div>
+
+<!-- MODALS -->
+<div class="modal-backdrop" id="settingsModal">
+ <div class="modal">
+ <div class="card-header"><span class="card-title">Configurações do Roteador & Antena</span><button class="btn btn-xs" onclick="closeModal('settingsModal')">&times;</button></div>
+ <div class="grid" style="gap:10px;">
+ <div class="field"><label>IP do Roteador</label><input type="text" id="cfgHost" class="mono" /></div>
+ <div class="field"><label>Senha Admin / SSH</label><input type="password" id="cfgAdminPass" placeholder="(manter atual)" /></div>
+ <div class="row">
+ <div class="field" style="flex:1;"><label>Latitude Antena</label><input type="text" id="cfgLat" class="mono" /></div>
+ <div class="field" style="flex:1;"><label>Longitude Antena</label><input type="text" id="cfgLon" class="mono" /></div>
+ </div>
+ <div class="row">
+ <div class="field" style="flex:1;"><label>Polling (seg)</label><input type="number" id="cfgPoll" step="0.5" min="1" max="15" /></div>
+ <div class="field" style="flex:1;"><label>PIN UI (vazio=livre)</label><input type="password" id="cfgPin" placeholder="opcional" /></div>
+ </div>
+ <div class="row" style="justify-content:flex-end;"><button class="btn" onclick="closeModal('settingsModal')">Cancelar</button><button class="btn btn-primary" onclick="saveSettings()">Salvar</button></div>
+ </div>
+ </div>
+</div>
+
+<div class="modal-backdrop" id="confirmModal">
+ <div class="modal">
+ <div class="card-header"><span class="card-title">Confirmar Ação Crítica</span></div>
+ <p id="confirmText" style="margin:6px 0 14px;"></p>
+ <div class="row" style="justify-content:flex-end;"><button class="btn" onclick="closeModal('confirmModal')">Cancelar</button><button class="btn btn-danger" id="confirmOkBtn">Confirmar</button></div>
+ </div>
+</div>
+
+<div class="modal-backdrop" id="pinModal">
+ <div class="modal">
+ <div class="card-header"><span class="card-title">Acesso Protegido por PIN</span></div>
+ <div class="field" style="margin-bottom:12px;"><label>Digite o PIN</label><input type="password" id="pinInput" onkeydown="if(event.key==='Enter')submitPin()" /></div>
+ <button class="btn btn-primary" onclick="submitPin()">Desbloquear</button>
+ </div>
+</div>
+
+<div class="toast-box" id="toastBox"></div>
+<script src="/static/catalogs.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1024 @@
+"""
+Servidor FastAPI da NX620v Efira Web Suite.
+- WebSocket /ws/telemetry em tempo real (polling configurável + ubus listen push)
+- REST API cobrindo 100% dos controles do catálogo NX620v / RG500L-EU / BBA 3.0
+- Modo Starlink D2D Turbo Attach + histórico de passagens
+- Anatel Licenciamento (sync oficial + mapa + estimador de ERB servidora)
+- Gravação de sessões em SQLite + exportação CSV/JSONL + captura tcpdump .pcap
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import json
+import re
+import time
+from collections import deque
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Deque, Dict, List, Optional, Set
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .anatel_service import BR_UFS, AnatelService
+from .config import DEFAULT_ADMIN_PASS, DEFAULT_HOST, DEFAULT_UI_PIN
+from .db import AppDatabase
+from .fan_service import FanService
+from .modem_service import ModemService
+from .rf_calc import (
+    SUPPORTED_LTE_BANDS,
+    SUPPORTED_NR_BANDS,
+    SUPPORTED_UMTS_BANDS,
+    earfcn_to_info,
+    nrarfcn_to_bands,
+)
+from .ssh_session import PersistentSSHBridge, UbusListenerThread
+from .starlink_service import StarlinkHunterService
+from .system_suites import SystemSuitesService
+from .terminal_service import handle_terminal_websocket
+from .tplink_api import TPLinkGDPRClient
+from .wifi_service import WifiEngineeringService
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = ROOT_DIR / "static"
+DATA_DIR = ROOT_DIR / "data"
+
+db = AppDatabase(DATA_DIR / "nx620v_suite.db")
+_cfg = db.get_settings()
+
+_init_host = _cfg.get("router_host") or DEFAULT_HOST
+_init_pass = _cfg.get("admin_pass") or DEFAULT_ADMIN_PASS
+
+api_client = TPLinkGDPRClient(
+    host=_init_host,
+    password=_init_pass,
+    username="admin",
+)
+ssh_bridge = PersistentSSHBridge(
+    host=_init_host,
+    user="admin",
+    password=_init_pass,
+    api=api_client,
+)
+modem_svc = ModemService(ssh_bridge, api_client)
+fan_svc = FanService(ssh_bridge, db)
+wifi_svc = WifiEngineeringService(ssh_bridge, api_client, db)
+sys_svc = SystemSuitesService(ssh_bridge, api_client, db)
+starlink_svc = StarlinkHunterService(modem_svc, db)
+anatel_svc = AnatelService(db)
+
+
+class RuntimeState:
+    def __init__(self) -> None:
+        self.ws_clients: Set[WebSocket] = set()
+        self.last_telemetry: Dict[str, Any] = {}
+        self.ubus_events: Deque[Dict[str, Any]] = deque(maxlen=150)
+        self.recording_session_id: Optional[int] = None
+        self.poll_interval: float = float(_cfg.get("poll_interval_sec", "2.0") or 2.0)
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.poll_task: Optional[asyncio.Task] = None
+
+
+state = RuntimeState()
+
+
+def _on_ubus_event(topic: str, raw_line: str) -> None:
+    evt = {"ts": time.time(), "topic": topic, "raw": raw_line}
+    state.ubus_events.append(evt)
+    starlink_svc.on_ubus_event(topic, raw_line)
+    if state.loop and state.ws_clients:
+        asyncio.run_coroutine_threadsafe(_broadcast({"type": "ubus", "event": evt}), state.loop)
+
+
+ubus_listener = UbusListenerThread(ssh_bridge, _on_ubus_event)
+
+
+async def _broadcast(msg: Dict[str, Any]) -> None:
+    dead: List[WebSocket] = []
+    payload = json.dumps(msg, ensure_ascii=False)
+    for ws in list(state.ws_clients):
+        try:
+            await ws.send_text(payload)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        state.ws_clients.discard(ws)
+
+
+async def _telemetry_loop() -> None:
+    tick = 0
+    while True:
+        try:
+            # Em modo Starlink ativo, força polling rápido de 1s
+            interval = 1.0 if starlink_svc.active else max(1.0, min(15.0, state.poll_interval))
+            include_extra = (tick % 2 == 0) or (not starlink_svc.active)
+            tel = await asyncio.to_thread(modem_svc.collect_telemetry, False, include_extra)
+            fan_st = await asyncio.to_thread(
+                fan_svc.evaluate_telemetry,
+                tel.get("thermals") or {},
+                tel.pop("_fan_tpled_raw", ""),
+                tel.pop("_fan_rpm_raw", ""),
+            )
+            tel["fan"] = fan_st
+            dev_up = (tel.get("web") or {}).get("device", {}).get("upTime")
+            up_int = int(dev_up) if str(dev_up or "").isdigit() else None
+            tel["wifi_160_guard"] = await asyncio.to_thread(wifi_svc.check_and_enforce_160mhz, up_int)
+            sl_status = await asyncio.to_thread(starlink_svc.process_telemetry, tel)
+            tel["starlink"] = sl_status
+            tel["recording_session_id"] = state.recording_session_id
+            tel["ubus_running"] = ubus_listener.running
+
+            # Estimativa de torre Anatel se antena configurada e não estiver no satélite
+            s_cfg = db.get_settings()
+            lat_s, lon_s = s_cfg.get("antenna_lat", ""), s_cfg.get("antenna_lon", "")
+            serving = tel.get("serving")
+            if lat_s and lon_s and serving and not sl_status.get("satellite_detected"):
+                try:
+                    est = await asyncio.to_thread(
+                        anatel_svc.estimate_serving_tower,
+                        float(lat_s),
+                        float(lon_s),
+                        serving.get("operator") or "",
+                        serving.get("rat_name") or "",
+                        serving.get("band") or "",
+                    )
+                    tel["estimated_towers"] = est[:5]
+                except Exception:
+                    tel["estimated_towers"] = []
+
+            state.last_telemetry = tel
+
+            # Gravação de sessão no SQLite
+            if state.recording_session_id is not None:
+                therms = tel.get("thermals") or {}
+                pa_temp = max(
+                    [v for k, v in therms.items() if k in ("nrpa_ntc", "ltepa_ntc", "md_5g", "md_4g") and v is not None],
+                    default=None,
+                )
+                await asyncio.to_thread(
+                    db.add_sample,
+                    state.recording_session_id,
+                    {
+                        "ts": tel["ts"],
+                        "rat": serving.get("rat_name") if serving else tel.get("rat_active_name"),
+                        "band": serving.get("band") if serving else None,
+                        "arfcn": serving.get("arfcn") if serving else None,
+                        "pci": serving.get("pci") if serving else None,
+                        "plmn": serving.get("plmn") if serving else None,
+                        "cell_id": serving.get("cell_id") if serving else None,
+                        "rsrp": serving.get("rsrp") if serving else None,
+                        "rsrq": serving.get("rsrq") if serving else None,
+                        "sinr": serving.get("sinr") if serving else None,
+                        "temp_soc": therms.get("soc_max"),
+                        "temp_pa": pa_temp,
+                        "raw": {"lock": tel.get("lock"), "ipv4": tel.get("ipv4"), "reg_4g": tel.get("reg_4g")},
+                    },
+                )
+
+            if state.ws_clients:
+                await _broadcast({"type": "telemetry", "data": tel})
+            tick += 1
+            await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            err_payload = {"type": "error", "ts": time.time(), "message": str(exc)}
+            if state.ws_clients:
+                await _broadcast(err_payload)
+            await asyncio.sleep(3.0)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    state.loop = asyncio.get_running_loop()
+    ubus_listener.start()
+    state.poll_task = asyncio.create_task(_telemetry_loop())
+    try:
+        yield
+    finally:
+        if state.poll_task:
+            state.poll_task.cancel()
+        ubus_listener.stop()
+        ssh_bridge.close()
+
+
+app = FastAPI(title="nx620v-suite Web NOC", version="3.0.0", lifespan=lifespan)
+
+
+# --- Autenticação PIN opcional ---
+
+def check_pin(x_ui_pin: Optional[str] = Header(default=None), pin: Optional[str] = Query(default=None)) -> None:
+    expected = db.get_settings().get("ui_pin", "").strip()
+    if not expected:
+        return
+    provided = (x_ui_pin or pin or "").strip()
+    if provided != expected:
+        raise HTTPException(status_code=401, detail="PIN incorreto ou ausente.")
+
+
+# --- Schemas ---
+
+class SettingsUpdate(BaseModel):
+    router_host: Optional[str] = None
+    admin_pass: Optional[str] = None
+    user_pass: Optional[str] = None
+    antenna_lat: Optional[str] = None
+    antenna_lon: Optional[str] = None
+    poll_interval_sec: Optional[float] = None
+    ui_pin: Optional[str] = None
+
+
+class EarfcnLockReq(BaseModel):
+    earfcn: int
+    pci: Optional[int] = None
+    rat: int = 7
+    mode: int = 3
+    rat_mode: Optional[str] = "4g"
+    cycle: bool = True
+
+
+class Nr5gLockReq(BaseModel):
+    enable: bool = True
+    nrarfcn: Optional[int] = None
+    pci: Optional[int] = None
+    band: Optional[int] = None
+    scs: int = 30
+
+
+class BandLockReq(BaseModel):
+    lte: Optional[List[int]] = None
+    nr: Optional[List[int]] = None
+    umts: Optional[List[int]] = None
+    cycle: bool = True
+
+
+class RatReq(BaseModel):
+    mode: str
+    persist_web: bool = False
+    cycle: bool = True
+
+
+class UnlockReq(BaseModel):
+    target_rat: Optional[str] = None
+    restore_bands: bool = True
+
+
+class MimoReq(BaseModel):
+    tech: str  # "4g" or "5g"
+    mode: str  # "4x4" or "2x2"
+
+
+class StarlinkActivateReq(BaseModel):
+    earfcn: int = 3425
+    plmn: str = "72435"
+    apn: str = "zap.vivo.com.br"
+    ipv4_only: bool = True
+    force_plmn: bool = False
+    fast_pdn: bool = True
+    pause_mobiledog: bool = True
+    keepalive: bool = True
+
+
+class PresetReq(BaseModel):
+    name: str
+    description: str = ""
+    config: Dict[str, Any]
+
+
+class LedReq(BaseModel):
+    name: str
+    brightness: Optional[int] = None
+    trigger: Optional[str] = None
+
+
+class AtReq(BaseModel):
+    cmd: str
+    via_mobile_cli: bool = False
+
+
+class Tr181Req(BaseModel):
+    oid: str
+    operation: str = "go"
+    data: Dict[str, Any] = {}
+
+
+class EsbpReq(BaseModel):
+    action: str = "get"
+    name: str
+    value: Optional[str] = None
+
+
+class PlmnReq(BaseModel):
+    mode: str = "auto"
+    plmn: str = ""
+    rat: int = 7
+
+
+class SmsSendReq(BaseModel):
+    number: str
+    text: str
+
+
+class VoiceReq(BaseModel):
+    action: str
+    param: str = ""
+
+
+class ApnIaReq(BaseModel):
+    apn: str
+    pdp_type: int = 1
+    roaming_type: int = 1
+
+
+class AnatelSyncReq(BaseModel):
+    ufs: Optional[List[str]] = None
+
+
+class FanConfigReq(BaseModel):
+    mode: str  # manual | curve | factory
+    manual_gear: Optional[int] = None
+    temp_low: Optional[float] = None
+    temp_mid: Optional[float] = None
+    temp_turbo: Optional[float] = None
+    hysteresis: Optional[float] = None
+
+
+class WifiRadioUpdateReq(BaseModel):
+    stack: str
+    updates: Dict[str, Any]
+
+
+class WifiIwprivReq(BaseModel):
+    iface: str
+    param: str
+    value: str
+
+
+class WifiForce160Req(BaseModel):
+    channel: int = 36
+    enable_guard: bool = True
+
+
+class WifiGuard160Req(BaseModel):
+    enabled: bool
+    channel: Optional[int] = None
+
+
+class CpuGovReq(BaseModel):
+    governor: str
+
+
+class HwnatToggleReq(BaseModel):
+    enabled: bool
+
+
+class SwitchOptReq(BaseModel):
+    hw_led: Optional[int] = None
+    port_mirror: Optional[int] = None
+
+
+class WanCfgUpdateReq(BaseModel):
+    updates: Dict[str, Any]
+
+
+class PdnActionReq(BaseModel):
+    action: str
+    apn: str = "zap.vivo.com.br"
+    ip_type: int = 1
+
+
+class SuiteCliReq(BaseModel):
+    suite: str
+    args: str = ""
+
+
+class RouterDiagReq(BaseModel):
+    tool: str
+    target: str
+    iface: str = ""
+    count: int = 4
+
+
+class PowerActionReq(BaseModel):
+    action: str
+
+
+# --- Endpoints Principais ---
+
+@app.get("/api/auth/check")
+async def auth_check(x_ui_pin: Optional[str] = Header(default=None)):
+    expected = db.get_settings().get("ui_pin", "").strip()
+    return {"pin_required": bool(expected), "authorized": (not expected) or ((x_ui_pin or "").strip() == expected)}
+
+
+@app.get("/api/bootstrap", dependencies=[Depends(check_pin)])
+async def get_bootstrap():
+    s = db.get_settings()
+    safe_s = {k: ("••••" if k in ("admin_pass", "user_pass", "ui_pin") and v else v) for k, v in s.items()}
+    return {
+        "settings": safe_s,
+        "supported_bands": {"umts": SUPPORTED_UMTS_BANDS, "lte": SUPPORTED_LTE_BANDS, "nr": SUPPORTED_NR_BANDS},
+        "ufs": BR_UFS,
+        "presets": db.list_presets(),
+        "starlink": starlink_svc.get_status(),
+        "fan": fan_svc.get_status(),
+        "wifi_160_guard": wifi_svc.get_guard_status(),
+        "starlink_passes": db.list_starlink_passes(50),
+        "anatel": db.get_anatel_status(),
+        "anatel_sync": anatel_svc.sync_state,
+        "sessions": db.list_sessions(),
+        "recording_session_id": state.recording_session_id,
+        "telemetry": state.last_telemetry,
+    }
+
+
+@app.post("/api/settings", dependencies=[Depends(check_pin)])
+async def update_settings(req: SettingsUpdate):
+    updates = {k: v for k, v in req.model_dump().items() if v is not None and v != "••••"}
+    saved = db.set_settings(updates)
+    if "poll_interval_sec" in updates:
+        state.poll_interval = max(1.0, min(15.0, float(updates["poll_interval_sec"])))
+    if "router_host" in updates or "admin_pass" in updates:
+        host = saved.get("router_host") or DEFAULT_HOST
+        pwd = saved.get("admin_pass") or DEFAULT_ADMIN_PASS
+        api_client.configure(host, pwd, "admin")
+        ssh_bridge.configure(host, pwd, "admin")
+    return {"ok": True}
+
+
+@app.get("/api/telemetry", dependencies=[Depends(check_pin)])
+async def get_telemetry_now(fresh: bool = False):
+    if fresh or not state.last_telemetry:
+        tel = await asyncio.to_thread(modem_svc.collect_telemetry, True, True)
+        tel["fan"] = await asyncio.to_thread(
+            fan_svc.evaluate_telemetry,
+            tel.get("thermals") or {},
+            tel.pop("_fan_tpled_raw", ""),
+            tel.pop("_fan_rpm_raw", ""),
+        )
+        tel["starlink"] = await asyncio.to_thread(starlink_svc.process_telemetry, tel)
+        state.last_telemetry = tel
+    return state.last_telemetry
+
+
+@app.websocket("/ws/telemetry")
+async def ws_telemetry(ws: WebSocket, pin: Optional[str] = Query(default=None)):
+    expected = db.get_settings().get("ui_pin", "").strip()
+    if expected and (pin or "").strip() != expected:
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    state.ws_clients.add(ws)
+    try:
+        if state.last_telemetry:
+            await ws.send_text(json.dumps({"type": "telemetry", "data": state.last_telemetry}, ensure_ascii=False))
+        for evt in list(state.ubus_events)[-20:]:
+            await ws.send_text(json.dumps({"type": "ubus", "event": evt}, ensure_ascii=False))
+        while True:
+            msg = await ws.receive_text()
+            if msg == "ping":
+                await ws.send_text('{"type":"pong"}')
+    except WebSocketDisconnect:
+        pass
+    finally:
+        state.ws_clients.discard(ws)
+
+
+@app.websocket("/ws/terminal")
+async def ws_terminal(
+    ws: WebSocket,
+    pin: Optional[str] = Query(default=None),
+    cols: int = Query(default=120),
+    rows: int = Query(default=30),
+):
+    expected = (db.get_settings().get("ui_pin") or DEFAULT_UI_PIN).strip()
+    if expected and (pin or "").strip() != expected:
+        await ws.close(code=4401)
+        return
+    cfg = db.get_settings()
+    host = cfg.get("router_host") or DEFAULT_HOST
+    pwd = cfg.get("admin_pass") or DEFAULT_ADMIN_PASS
+    await handle_terminal_websocket(
+        ws=ws,
+        host=host,
+        user="admin",
+        password=pwd,
+        api=api_client,
+        cols=cols,
+        rows=rows,
+    )
+
+
+# --- Starlink D2D ---
+
+@app.post("/api/starlink/activate", dependencies=[Depends(check_pin)])
+async def starlink_activate(req: StarlinkActivateReq):
+    return await asyncio.to_thread(starlink_svc.activate, req.model_dump())
+
+
+@app.post("/api/starlink/restore", dependencies=[Depends(check_pin)])
+async def starlink_restore(target_rat: str = Query(default="5g")):
+    return await asyncio.to_thread(starlink_svc.restore_normal, target_rat)
+
+
+@app.get("/api/starlink/status", dependencies=[Depends(check_pin)])
+async def starlink_status():
+    return {"status": starlink_svc.get_status(), "passes": db.list_starlink_passes(100)}
+
+
+@app.post("/api/starlink/trigger-pdn", dependencies=[Depends(check_pin)])
+async def starlink_trigger_pdn(apn: str = Query(default="zap.vivo.com.br")):
+    out = await asyncio.to_thread(modem_svc.fast_trigger_pdn, apn)
+    return {"output": out}
+
+
+# --- Rádio & Locks ---
+
+@app.post("/api/radio/lock-earfcn", dependencies=[Depends(check_pin)])
+async def lock_earfcn(req: EarfcnLockReq):
+    return await asyncio.to_thread(modem_svc.lock_earfcn, req.earfcn, req.pci, req.rat, req.mode, req.rat_mode, req.cycle)
+
+
+@app.post("/api/radio/lock-5g", dependencies=[Depends(check_pin)])
+async def lock_5g(req: Nr5gLockReq):
+    if req.enable:
+        await asyncio.to_thread(ssh_bridge.at, "AT+EMMCHLCK=0")
+    return await asyncio.to_thread(api_client.set_5g_cell_lock, req.enable, req.nrarfcn, req.pci, req.band, req.scs)
+
+
+@app.post("/api/radio/lock-bands", dependencies=[Depends(check_pin)])
+async def lock_bands(req: BandLockReq):
+    return await asyncio.to_thread(modem_svc.lock_bands, req.lte, req.nr, req.umts, req.cycle)
+
+
+@app.post("/api/radio/unlock", dependencies=[Depends(check_pin)])
+async def unlock_radio(req: UnlockReq):
+    return await asyncio.to_thread(modem_svc.unlock_all, req.target_rat, req.restore_bands, True)
+
+
+@app.post("/api/radio/rat", dependencies=[Depends(check_pin)])
+async def set_rat(req: RatReq):
+    return await asyncio.to_thread(modem_svc.set_rat, req.mode, req.persist_web, req.cycle)
+
+
+@app.post("/api/radio/5g-opt", dependencies=[Depends(check_pin)])
+async def set_5g_opt(opt: str = Query(...)):
+    return {"resp": await asyncio.to_thread(modem_svc.set_5g_opt, opt)}
+
+
+@app.post("/api/radio/epratl", dependencies=[Depends(check_pin)])
+async def set_epratl(enable: bool = Query(...), rat: Optional[int] = Query(default=None)):
+    return {"resp": await asyncio.to_thread(modem_svc.set_epratl, enable, rat)}
+
+
+@app.post("/api/radio/mimo", dependencies=[Depends(check_pin)])
+async def set_mimo(req: MimoReq):
+    return await asyncio.to_thread(modem_svc.set_mimo, req.tech, req.mode)
+
+
+@app.post("/api/radio/fast-dormancy", dependencies=[Depends(check_pin)])
+async def set_fd(param: str = Query(...)):
+    return await asyncio.to_thread(modem_svc.set_fast_dormancy, param)
+
+
+@app.post("/api/radio/plmn", dependencies=[Depends(check_pin)])
+async def set_plmn(req: PlmnReq):
+    return {"resp": await asyncio.to_thread(modem_svc.set_plmn_selection, req.mode, req.plmn, req.rat)}
+
+
+@app.post("/api/radio/cycle", dependencies=[Depends(check_pin)])
+async def cycle_radio():
+    return {"resp": await asyncio.to_thread(ssh_bridge.at_batch, ["AT+CFUN=4", "AT+CFUN=1"], {0: 1.5})}
+
+
+@app.post("/api/radio/scan-bands", dependencies=[Depends(check_pin)])
+async def scan_bands(bands: str = Query(default="1,3,7,28"), dwell: float = Query(default=4.5)):
+    b_list = [int(x) for x in re.findall(r"\d+", bands)]
+    res = await asyncio.to_thread(modem_svc.scan_lte_bands, b_list, max(2.0, min(12.0, dwell)))
+    return {"results": res}
+
+
+@app.get("/api/radio/scan-operators", dependencies=[Depends(check_pin)])
+async def scan_operators():
+    return {"raw": await asyncio.to_thread(modem_svc.scan_operators)}
+
+
+@app.get("/api/radio/apn-ia", dependencies=[Depends(check_pin)])
+async def get_apn_ia():
+    return {"raw": await asyncio.to_thread(modem_svc.get_apn_ia)}
+
+
+@app.post("/api/radio/apn-ia", dependencies=[Depends(check_pin)])
+async def set_apn_ia(req: ApnIaReq):
+    return {"raw": await asyncio.to_thread(modem_svc.set_apn_ia, req.apn, req.pdp_type, req.roaming_type)}
+
+
+@app.get("/api/rf/calc")
+async def rf_calc(channel: int = Query(...)):
+    lte = earfcn_to_info(channel)
+    nr_freq, nr_bands = nrarfcn_to_bands(channel)
+    return {
+        "channel": channel,
+        "lte": {"band": lte[0].band, "name": lte[0].name, "duplex": lte[0].duplex, "freq_mhz": lte[1]} if lte else None,
+        "nr": {"freq_mhz": nr_freq, "bands": nr_bands} if nr_freq is not None else None,
+    }
+
+
+# --- Presets ---
+
+@app.get("/api/presets", dependencies=[Depends(check_pin)])
+async def list_presets():
+    return {"presets": db.list_presets()}
+
+
+@app.post("/api/presets", dependencies=[Depends(check_pin)])
+async def save_preset(req: PresetReq):
+    pid = db.save_preset(req.name, req.description, req.config)
+    return {"id": pid, "presets": db.list_presets()}
+
+
+@app.delete("/api/presets/{preset_id}", dependencies=[Depends(check_pin)])
+async def delete_preset(preset_id: int):
+    db.delete_preset(preset_id)
+    return {"presets": db.list_presets()}
+
+
+@app.post("/api/presets/{preset_id}/apply", dependencies=[Depends(check_pin)])
+async def apply_preset(preset_id: int):
+    preset = next((p for p in db.list_presets() if p["id"] == preset_id), None)
+    if not preset:
+        raise HTTPException(404, "Preset não encontrado")
+    cfg = preset["config"]
+    ptype = cfg.get("type")
+    if ptype == "earfcn":
+        if cfg.get("lte_bands"):
+            await asyncio.to_thread(modem_svc.lock_bands, cfg["lte_bands"], None, None, False)
+        return await asyncio.to_thread(
+            modem_svc.lock_earfcn, int(cfg["earfcn"]), cfg.get("pci"), 7, int(cfg.get("mode", 3)), cfg.get("rat", "4g"), True
+        )
+    if ptype == "bands":
+        await asyncio.to_thread(modem_svc.unlock_all, cfg.get("rat"), False, False)
+        return await asyncio.to_thread(modem_svc.lock_bands, cfg.get("lte"), cfg.get("nr"), cfg.get("umts"), True)
+    if ptype == "unlock":
+        return await asyncio.to_thread(modem_svc.unlock_all, cfg.get("rat", "5g"), True, True)
+    raise HTTPException(400, f"Tipo de preset desconhecido: {ptype}")
+
+
+# --- Cooler / Ventoinha ---
+
+@app.get("/api/fan/status", dependencies=[Depends(check_pin)])
+async def fan_status():
+    return fan_svc.get_status()
+
+
+@app.post("/api/fan/config", dependencies=[Depends(check_pin)])
+async def fan_config(req: FanConfigReq):
+    return await asyncio.to_thread(
+        fan_svc.set_mode,
+        req.mode,
+        req.manual_gear,
+        req.temp_low,
+        req.temp_mid,
+        req.temp_turbo,
+        req.hysteresis,
+    )
+
+
+# --- Wi-Fi 6 Engenharia ---
+
+@app.get("/api/wifi/state", dependencies=[Depends(check_pin)])
+async def wifi_state():
+    return await asyncio.to_thread(wifi_svc.get_full_state)
+
+
+@app.post("/api/wifi/radio", dependencies=[Depends(check_pin)])
+async def wifi_update_radio(req: WifiRadioUpdateReq):
+    return await asyncio.to_thread(wifi_svc.update_radio_tr181, req.stack, req.updates)
+
+
+@app.post("/api/wifi/iwpriv", dependencies=[Depends(check_pin)])
+async def wifi_iwpriv_set(req: WifiIwprivReq):
+    return await asyncio.to_thread(wifi_svc.iwpriv_set, req.iface, req.param, req.value)
+
+
+@app.post("/api/wifi/survey", dependencies=[Depends(check_pin)])
+async def wifi_survey(iface: str = Query(default="ra0")):
+    return await asyncio.to_thread(wifi_svc.site_survey, iface)
+
+
+@app.post("/api/wifi/force-160", dependencies=[Depends(check_pin)])
+async def wifi_force_160(req: WifiForce160Req):
+    return await asyncio.to_thread(wifi_svc.apply_160mhz_live, req.channel, req.enable_guard, "manual")
+
+
+@app.post("/api/wifi/guard-160", dependencies=[Depends(check_pin)])
+async def wifi_guard_160(req: WifiGuard160Req):
+    return await asyncio.to_thread(wifi_svc.set_160_guard, req.enabled, req.channel)
+
+
+# --- Hardware, LEDs, Mobiledog, Rede, Captura .pcap ---
+
+@app.get("/api/hw/leds", dependencies=[Depends(check_pin)])
+async def get_leds():
+    return {"leds": await asyncio.to_thread(modem_svc.get_leds)}
+
+
+@app.post("/api/hw/leds", dependencies=[Depends(check_pin)])
+async def set_led(req: LedReq):
+    return await asyncio.to_thread(modem_svc.set_led, req.name, req.brightness, req.trigger)
+
+
+@app.post("/api/hw/mobiledog", dependencies=[Depends(check_pin)])
+async def ctrl_mobiledog(action: str = Query(...)):
+    return await asyncio.to_thread(modem_svc.control_mobiledog, action)
+
+
+@app.get("/api/hw/hwnat", dependencies=[Depends(check_pin)])
+async def get_hwnat(view: str = Query(default="binded")):
+    return {"raw": await asyncio.to_thread(modem_svc.get_hwnat, view)}
+
+
+@app.get("/api/hw/interfaces", dependencies=[Depends(check_pin)])
+async def get_ifaces():
+    return {"raw": await asyncio.to_thread(modem_svc.get_network_interfaces)}
+
+
+@app.get("/api/hw/wifi", dependencies=[Depends(check_pin)])
+async def get_wifi():
+    return await asyncio.to_thread(api_client.get_wifi_summary)
+
+
+@app.post("/api/hw/ssh-renew", dependencies=[Depends(check_pin)])
+async def renew_ssh(restart: bool = Query(default=False)):
+    return await asyncio.to_thread(api_client.ensure_ssh_enabled, 7200, restart)
+
+
+@app.get("/api/hw/pcap", dependencies=[Depends(check_pin)])
+async def download_pcap(interface: str = Query(default="ccmni2"), duration: int = Query(default=10), bpf: str = Query(default="")):
+    data = await asyncio.to_thread(ssh_bridge.capture_pcap, interface, duration, bpf)
+    fname = f"nx620v_{interface}_{int(time.time())}.pcap"
+    return Response(content=data, media_type="application/vnd.tcpdump.pcap", headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+# --- Suítes Completas de Sistema, Rede, Switch RTL8367S, CPUFreq, PDN, CLI & Diagnóstico ---
+
+@app.get("/api/suites/overview", dependencies=[Depends(check_pin)])
+async def suites_overview():
+    return await asyncio.to_thread(sys_svc.get_full_overview)
+
+
+@app.post("/api/suites/cpu-governor", dependencies=[Depends(check_pin)])
+async def suites_cpu_governor(req: CpuGovReq):
+    try:
+        return await asyncio.to_thread(sys_svc.set_cpu_governor, req.governor)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/suites/hwnat", dependencies=[Depends(check_pin)])
+async def suites_hwnat_toggle(req: HwnatToggleReq):
+    return await asyncio.to_thread(sys_svc.set_hwnat_enabled, req.enabled)
+
+
+@app.post("/api/suites/switch", dependencies=[Depends(check_pin)])
+async def suites_switch_opt(req: SwitchOptReq):
+    try:
+        return await asyncio.to_thread(sys_svc.set_switch_option, req.hw_led, req.port_mirror)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/suites/wan-cfg", dependencies=[Depends(check_pin)])
+async def suites_wan_cfg(req: WanCfgUpdateReq):
+    try:
+        return await asyncio.to_thread(sys_svc.update_wan_cfg, req.updates)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/suites/pdn", dependencies=[Depends(check_pin)])
+async def suites_pdn_status():
+    return await asyncio.to_thread(sys_svc.get_pdn_rrc_status)
+
+
+@app.post("/api/suites/pdn", dependencies=[Depends(check_pin)])
+async def suites_pdn_action(req: PdnActionReq):
+    try:
+        return await asyncio.to_thread(sys_svc.pdn_action, req.action, req.apn, req.ip_type)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/suites/cemode", dependencies=[Depends(check_pin)])
+async def suites_cemode(mode: int = Query(...)):
+    try:
+        return await asyncio.to_thread(sys_svc.set_cemode, mode)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/suites/cli", dependencies=[Depends(check_pin)])
+async def suites_cli(req: SuiteCliReq):
+    try:
+        return await asyncio.to_thread(sys_svc.run_suite_cli, req.suite, req.args)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/suites/diag", dependencies=[Depends(check_pin)])
+async def suites_diag(req: RouterDiagReq):
+    try:
+        return await asyncio.to_thread(sys_svc.run_router_diag, req.tool, req.target, req.iface, req.count)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/suites/logs", dependencies=[Depends(check_pin)])
+async def suites_logs(source: str = Query(default="dmesg"), lines: int = Query(default=80), filt: str = Query(default="")):
+    try:
+        return await asyncio.to_thread(sys_svc.get_logs, source, lines, filt)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/suites/power", dependencies=[Depends(check_pin)])
+async def suites_power(req: PowerActionReq):
+    try:
+        return await asyncio.to_thread(sys_svc.power_action, req.action)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/suites/privacy", dependencies=[Depends(check_pin)])
+async def suites_privacy_status():
+    return await asyncio.to_thread(sys_svc.get_privacy_status)
+
+
+@app.post("/api/suites/privacy/disable", dependencies=[Depends(check_pin)])
+async def suites_privacy_disable():
+    return await asyncio.to_thread(sys_svc.disable_external_telemetry)
+
+
+@app.post("/api/suites/privacy/revert", dependencies=[Depends(check_pin)])
+async def suites_privacy_revert():
+    return await asyncio.to_thread(sys_svc.revert_external_telemetry)
+
+
+# --- SMS, USSD, Voz, SIM, GNSS ---
+
+@app.get("/api/sim/info", dependencies=[Depends(check_pin)])
+async def sim_info():
+    return await asyncio.to_thread(modem_svc.get_sim_info)
+
+
+@app.get("/api/sim/ef", dependencies=[Depends(check_pin)])
+async def sim_ef(file_id: str = Query(default="6F7B")):
+    return {"file_id": file_id, "raw": await asyncio.to_thread(modem_svc.read_sim_ef, file_id)}
+
+
+@app.get("/api/sms/list", dependencies=[Depends(check_pin)])
+async def sms_list(box: int = Query(default=0)):
+    return {"box": box, "raw": await asyncio.to_thread(modem_svc.sms_list, box)}
+
+
+@app.post("/api/sms/send", dependencies=[Depends(check_pin)])
+async def sms_send(req: SmsSendReq):
+    return {"raw": await asyncio.to_thread(modem_svc.sms_send, req.number, req.text)}
+
+
+@app.post("/api/ussd/send", dependencies=[Depends(check_pin)])
+async def ussd_send(code: str = Query(...)):
+    return {"raw": await asyncio.to_thread(modem_svc.send_ussd, code)}
+
+
+@app.post("/api/voice", dependencies=[Depends(check_pin)])
+async def voice_ctrl(req: VoiceReq):
+    return {"raw": await asyncio.to_thread(modem_svc.voice_action, req.action, req.param)}
+
+
+@app.get("/api/gnss/test", dependencies=[Depends(check_pin)])
+async def gnss_test():
+    return {"raw": await asyncio.to_thread(modem_svc.test_gnss)}
+
+
+# --- Engenharia (AT, ESBP, TR-181, ubus) ---
+
+@app.post("/api/eng/at", dependencies=[Depends(check_pin)])
+async def eng_at(req: AtReq):
+    if req.via_mobile_cli:
+        out = await asyncio.to_thread(modem_svc.send_at_via_atcid, req.cmd)
+    else:
+        out = await asyncio.to_thread(ssh_bridge.at, req.cmd, 20.0)
+    return {"cmd": req.cmd, "output": out}
+
+
+@app.post("/api/eng/esbp", dependencies=[Depends(check_pin)])
+async def eng_esbp(req: EsbpReq):
+    return {"output": await asyncio.to_thread(modem_svc.set_esbp, req.action, req.name, req.value)}
+
+
+@app.post("/api/eng/tr181", dependencies=[Depends(check_pin)])
+async def eng_tr181(req: Tr181Req):
+    return await asyncio.to_thread(api_client.dm, req.oid, req.operation, req.data)
+
+
+@app.get("/api/eng/ubus", dependencies=[Depends(check_pin)])
+async def eng_ubus():
+    return {"running": ubus_listener.running, "events": list(state.ubus_events)}
+
+
+# --- Gravação de Sessões & Exportação ---
+
+@app.post("/api/sessions/start", dependencies=[Depends(check_pin)])
+async def session_start(name: str = Query(default="Sessão RF")):
+    if state.recording_session_id is not None:
+        db.stop_session(state.recording_session_id)
+    sid = db.start_session(name)
+    state.recording_session_id = sid
+    return {"session_id": sid, "sessions": db.list_sessions()}
+
+
+@app.post("/api/sessions/stop", dependencies=[Depends(check_pin)])
+async def session_stop():
+    if state.recording_session_id is not None:
+        db.stop_session(state.recording_session_id)
+        state.recording_session_id = None
+    return {"recording_session_id": None, "sessions": db.list_sessions()}
+
+
+@app.get("/api/sessions", dependencies=[Depends(check_pin)])
+async def sessions_list():
+    return {"recording_session_id": state.recording_session_id, "sessions": db.list_sessions()}
+
+
+@app.get("/api/sessions/{session_id}/export", dependencies=[Depends(check_pin)])
+async def session_export(session_id: int, fmt: str = Query(default="csv")):
+    rows = db.get_session_samples(session_id)
+    if fmt == "jsonl":
+        body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
+        return PlainTextResponse(body, headers={"Content-Disposition": f'attachment; filename="session_{session_id}.jsonl"'})
+    buf = io.StringIO()
+    cols = ["ts", "rat", "band", "arfcn", "pci", "plmn", "cell_id", "rsrp", "rsrq", "sinr", "temp_soc", "temp_pa"]
+    w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+    w.writeheader()
+    w.writerows(rows)
+    return PlainTextResponse(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="session_{session_id}.csv"'})
+
+
+# --- Anatel Licenciamento & Mapa ---
+
+@app.get("/api/anatel/status", dependencies=[Depends(check_pin)])
+async def anatel_status():
+    return {"db": db.get_anatel_status(), "sync": anatel_svc.sync_state}
+
+
+@app.post("/api/anatel/sync", dependencies=[Depends(check_pin)])
+async def anatel_sync(req: AnatelSyncReq):
+    return anatel_svc.start_sync_async(req.ufs)
+
+
+@app.get("/api/anatel/sites", dependencies=[Depends(check_pin)])
+async def anatel_sites(
+    south: Optional[float] = None,
+    north: Optional[float] = None,
+    west: Optional[float] = None,
+    east: Optional[float] = None,
+    uf: Optional[str] = None,
+    operator: Optional[str] = None,
+    tech: Optional[str] = None,
+    band: Optional[str] = None,
+    massive_mimo: bool = False,
+    search: Optional[str] = None,
+    limit: int = 800,
+):
+    sites = await asyncio.to_thread(
+        db.query_anatel_sites, south, north, west, east, uf, operator, tech, band, massive_mimo, search, min(2000, limit)
+    )
+    return {"count": len(sites), "sites": sites}
+
+
+@app.get("/api/anatel/estimate", dependencies=[Depends(check_pin)])
+async def anatel_estimate(
+    lat: float = Query(...),
+    lon: float = Query(...),
+    operator: str = Query(default=""),
+    tech: str = Query(default=""),
+    band: str = Query(default=""),
+    radius_km: float = Query(default=15.0),
+):
+    return {"towers": await asyncio.to_thread(anatel_svc.estimate_serving_tower, lat, lon, operator, tech, band, radius_km)}
+
+
+# --- Arquivos Estáticos / SPA ---
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/")
+async def index():
+    return FileResponse(STATIC_DIR / "index.html")

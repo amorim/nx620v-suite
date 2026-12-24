@@ -1,0 +1,107 @@
+# nx620v-suite
+
+Ferramentas em Python e interface web local para controle de rádio, telemetria, Wi-Fi 6, refrigeração e acesso root no roteador **TP-Link NX620v** (plataforma MediaTek MT6890/T750 + módulo Quectel RG500L-EU + dois rádios MediaTek MT7915).
+
+O firmware original (BBA 3.0) esconde ou limita boa parte do que o hardware entrega: o cell lock 4G pela interface web exige PCI obrigatório, o Wi-Fi 5 GHz fica travado em 80 MHz apesar do MT7915 suportar 160 MHz, a ventoinha interna só dispara em temperaturas altas e o baseband não expõe telemetria fina de cadeias RX, CA, AMBR ou eventos `ubus`. Este projeto junta o que foi levantado na bancada em duas frentes: uma **CLI sem dependências externas** (`cli/`) e um **painel web local** (`web/`) com terminal root embutido.
+
+## O que funciona hoje
+
+- **Lock 4G por EARFCN sem PCI**: trava a portadora direto no baseband via `AT+EMMCHLCK=1,7,0,<EARFCN>,,3`, contornando a validação da Web UI (`DEV2_LTE_4G_CELL_LOCK`). Também suporta lock 3G por UARFCN, 5G SA via TR-181 e máscaras de banda `AT+EPBSEH`.
+- **Starlink Direct-to-Cell (EARFCN 3425 / PLMN 72435)**: fluxo pensado para passagens curtas de satélite — pausa o `mobiledog`, ajusta o Initial Attach APN para IPv4-only, monitora `ubus` (`ril.unsol.nw.data`) para acionar `modem_pdn start` imediatamente no registro e registra cada passagem em SQLite.
+- **Wi-Fi 6 (dois MT7915 dedicados)**: leitura e gravação persistente via TR-181 (`DEV2_WIFI_RADIO`), ajustes ao vivo via `iwpriv set` (potência 1–100%, OFDMA, beamforming, TWT, BSS color, país), scanner de espectro (`get_site_survey`) e **ativação de 160 MHz em 5 GHz** (`VhtBw=2`, 2×2 a 2402 Mbps) com **watchdog de auto-reenforço** (detecta queda para 80 MHz após reboot ou radar e reaplica automaticamente respeitando o CAC DFS).
+- **Controle da ventoinha (cooler)**: controle manual nas 4 marchas reais (`/lib/fan_speed` / `/proc/tp_led`), curva térmica automática com histerese baseada no pico dos 24 sensores (SoC, modems 4G/5G, PAs, Wi-Fi 2.4/5G) e retorno em um clique para o `thermal_engine` de fábrica.
+- **Privacidade e bloqueio de atualizações automáticas**: desativa em um clique TR-069/CWMP (`DEV2_MANAGEMENT_SERVER`), checagem e upgrade forçado (`FW_CHECK`, `FW_AUTO_UPGRADE`, `FW_FORCE_UPGRADE`), `DEV2_BULKDATA` e pausa (`SIGSTOP`) os daemons `cwmp`, `obuspa`, `cloud-brd`, `cloud_client`, `cloud_https` e `qoeStatisticsHandler` — salvando snapshot local para reverter tudo com um botão ao lado.
+- **Acesso root e menu completo de engenharia**: terminal root embutido (`xterm.js` + Paramiko), governor de CPU (`500–2000 MHz`), switch Realtek RTL8367S, HWNAT offload, chaveamento de antena interna/externa (`/proc/tp_lte_ant_switch`), sessões PDN/RRC, captura `.pcap` (`tcpdump`), e **autocompletar exaustivo** cobrindo todos os 235+ comandos `AT+CLAC` + `ql_ril_service` + `atcid`, todos os 44 comandos `mipc_wan_cli`, todos os 74 comandos `mobile_cli`, `ubus`, `iwpriv`, `hwnat`, `ethtool`, `tc`, `iptables`, `nvram_test` e `shell` SoC/root (incluindo comandos destrutivos/NVRAM marcados com `[PERIGO]`).
+- **Mapa Anatel Licenciamento**: sincronização local em SQLite das ERBs oficiais por UF ou Brasil inteiro (usando o dataset publicado pelo projeto `amorim/efira`), filtros por operadora/tecnologia/banda/Massive MIMO e estimativa da estação servidora.
+
+## Hardware de referência
+
+- **Roteador**: TP-Link NX620v v1.0 (firmware testado na série `1.3.0`, spec `BRBSN`)
+- **SoC / Linux**: MediaTek MT6890 (T750), ARMv8 4-core até 2.0 GHz, kernel `4.19.205 aarch64`, 642 MB RAM
+- **Modem**: Quectel RG500L-EU (baseband MTK T750)
+- **Wi-Fi**: 2× MediaTek MT7915 dedicados em PCIe (`ra0` 2.4 GHz + `rai0` 5 GHz, `DBDC_MODE=0`)
+- **Ethernet**: Switch Realtek RTL8367S + PHY 2.5G RTL8221
+
+## Estrutura do repositório
+
+```text
+nx620v-suite/
+├── cli/                # Suíte CLI Python (stdlib pura, sem dependências externas)
+├── web/                # Backend FastAPI + frontend estático 100% offline (Chart.js, Leaflet, xterm.js)
+├── docs/               # Documentação organizada em Diátaxis
+├── .env.example        # Modelo de configuração local (credenciais nunca vão pro Git)
+└── LICENSE             # GNU GPL-3.0
+```
+
+## Instalação rápida
+
+### 1. Configurar credenciais locais
+
+Copie `.env.example` para `.env` na raiz do repositório e preencha o IP e a senha de administrador (`/superadmin` / SSH) do seu roteador:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+```env
+NX620V_HOST=192.168.1.1
+NX620V_ADMIN_PASS=sua_senha_admin
+NX620V_PORT=8620
+NX620V_UI_PIN=
+```
+
+Nenhuma senha fica gravada no código-fonte. O arquivo `.env` e a pasta `web/data/` (SQLite local) estão no `.gitignore`.
+
+### 2. Subir a interface Web NOC
+
+```powershell
+uv venv .venv --python 3.12
+uv pip install --python .\.venv\Scripts\python.exe -r web\requirements.txt
+.\.venv\Scripts\python.exe web\run.py
+```
+
+Abra `http://127.0.0.1:8620` no navegador. A interface funciona sem internet (Chart.js, Leaflet e xterm.js já ficam servidos localmente em `web/static/vendor/`).
+
+### 3. Usar a CLI direto no terminal
+
+A CLI usa apenas a biblioteca padrão do Python 3.10+:
+
+```powershell
+python cli/nx620v_suite.py status
+python cli/nx620v_suite.py lock-earfcn 3425
+python cli/nx620v_suite.py unlock --rat 5g
+```
+
+## Documentação
+
+A documentação completa fica em [`docs/`](docs/index.md), dividida no modelo **Diátaxis**:
+
+- **Tutoriais**: [Primeiros passos](docs/tutorials/primeiros-passos.md)
+- **Guias práticos (How-to)**:
+  - [Travar EARFCN 4G sem PCI](docs/how-to/earfcn-lock-sem-pci.md)
+  - [Configurar Starlink D2D com Turbo Attach](docs/how-to/starlink-d2d-turbo-attach.md)
+  - [Ativar 160 MHz no Wi-Fi 5 GHz (MT7915)](docs/how-to/wifi-160mhz-mt7915.md)
+  - [Controlar a ventoinha e criar curva térmica](docs/how-to/controle-ventoinha.md)
+  - [Desativar telemetria externa e atualizações automáticas](docs/how-to/desativar-telemetria-e-updates.md)
+  - [Acesso root via SSH e terminal web](docs/how-to/acesso-root-ssh-terminal.md)
+- **Referência**:
+  - [Catálogo de suítes e comandos embarcados](docs/reference/suites-e-comandos.md)
+  - [Endpoints HTTP e WebSocket da Web NOC](docs/reference/api-http-endpoints.md)
+  - [Mapa de hardware, `/proc`, `/sys`, sensores e MTD](docs/reference/hardware-proc-sysfs.md)
+- **Explicação técnica**:
+  - [Arquitetura do NX620v e descobertas de engenharia reversa](docs/explanation/arquitetura-e-engenharia-reversa.md)
+  - [Protocolo TR-181 (`/cgi_gdpr?9`) e caminho até o baseband](docs/explanation/protocolo-tr181-e-baseband.md)
+
+## Aviso legal e isenção de responsabilidade
+
+Este projeto é distribuído para fins de estudo, pesquisa técnica e uso em bancada sob responsabilidade integral de quem o executa. Por expor comandos de baixo nível — incluindo escrita em NVRAM (`AT+EMMCHLCK`, `AT+EPBSEH`, `AT+ESBP`, `AT+ECFGSET`, `nvram_test`), acesso root direto (`devmem`, controle manual de ventoinha/CPU), bypass de 160 MHz em faixas DFS e modos de diagnóstico RF (`AT+ERFTX`, `ATE`) — o uso incorreto pode causar **dano físico permanente ao hardware (como queima do PA sem carga de 50 Ohm ou sobreaquecimento), *brick* irreversível, perda de garantia, interferência prejudicial em terceiros ou infrações regulatórias** perante a Anatel ou autoridades equivalentes.
+
+O software é fornecido **"no estado em que se encontra" (AS IS)**, sem garantias de qualquer natureza. O autor não se responsabiliza por danos ao equipamento, efeitos de exposição a radiofrequência, interferências, multas, fiscalizações ou quaisquer consequências diretas ou indiretas decorrentes do uso desta ferramenta. Não há vínculo com TP-Link, MediaTek, Quectel, Realtek, Anatel, SpaceX/Starlink ou operadoras.
+
+Leia o termo completo em **[DISCLAIMER.md](DISCLAIMER.md)** antes de utilizar o projeto.
+
+> **Lembrete técnico crítico**: nunca leia `/proc/rtl8367s/reset` pelo terminal root — um simples `cat` nesse nó reinicia o switch Ethernet e pode derrubar ou reiniciar o roteador.
+
+## Licença
+
+Distribuído sob licença **GNU GPL-3.0**. Veja [LICENSE](LICENSE).
