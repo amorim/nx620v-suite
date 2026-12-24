@@ -135,7 +135,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         category: 'Tab',
         run: () => {
           setEngMode(true);
-          setActiveTab('eng');
+          setActiveTab('eng', true);
         },
       },
       {
@@ -220,13 +220,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     : t('topbar.lockFree');
 
   const throt = telemetry?.throttling;
-  const throtState = throt?.state || 'normal';
+  const throtState = !throt || throt.state === 'unknown' || !throt.total_devices ? 'unknown' : throt.state || 'normal';
   const throtLabel =
     throtState === 'throttling'
       ? `${t('topbar.throtActive')} ${throt?.active_count}/${throt?.total_devices}`
       : throtState === 'warning'
         ? t('topbar.throtWarn')
-        : t('topbar.throtOk');
+        : throtState === 'unknown'
+          ? t('topbar.throtUnknown')
+          : t('topbar.throtOk');
 
   const wsLabel =
     wsStatus === 'live'

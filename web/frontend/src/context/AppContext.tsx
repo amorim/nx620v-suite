@@ -38,7 +38,7 @@ export interface ConfirmRequest {
 
 interface AppContextValue {
   activeTab: NavTab;
-  setActiveTab: (tab: NavTab) => void;
+  setActiveTab: (tab: NavTab, force?: boolean) => void;
   engMode: boolean;
   setEngMode: (v: boolean) => void;
   themePref: ThemePref;
@@ -144,9 +144,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const intentionalCloseRef = useRef(false);
+  const backoffMsRef = useRef(1500);
   const wasSatRef = useRef(false);
   const satAudioRef = useRef(satAudio);
   satAudioRef.current = satAudio;
+  const engModeRef = useRef(engMode);
+  engModeRef.current = engMode;
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const notify = useCallback((message: string, severity: AlertColor = 'info') => {
     setSnackbar({ open: true, message, severity });
@@ -163,17 +170,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const closeConfirm = useCallback(() => setConfirmReq(null), []);
 
   const setActiveTab = useCallback(
-    (tab: NavTab) => {
-      if (tab === 'eng' && !engMode) {
-        notify(t('toast.engHint'), 'warning');
+    (tab: NavTab, force = false) => {
+      if (tab === 'eng' && !force && !engModeRef.current) {
+        notify(tRef.current('toast.engHint'), 'warning');
         return;
       }
       setActiveTabState(tab);
     },
-    [engMode, notify, t]
+    [notify]
   );
 
   const setEngMode = useCallback((v: boolean) => {
+    engModeRef.current = v;
     setEngModeState(v);
     if (!v) {
       setActiveTabState((prev) => (prev === 'eng' ? 'live' : prev));
@@ -200,7 +208,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!wasSatRef.current) {
           wasSatRef.current = true;
           if (satAudioRef.current) playSatelliteChime();
-          notify(t('toast.satDetected'), 'success');
+          notify(tRef.current('toast.satDetected'), 'success');
         }
       } else {
         wasSatRef.current = false;
@@ -218,13 +226,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const next = [...arr, val];
           return next.length > HIST_MAX ? next.slice(-HIST_MAX) : next;
         };
+        const rsrpVal = srv?.rsrp != null && srv.rsrp < 0 ? srv.rsrp : null;
         return {
           labels: push(prev.labels, lbl),
-          rsrp: push(prev.rsrp, srv?.rsrp ?? null),
+          rsrp: push(prev.rsrp, rsrpVal),
           sinr: push(prev.sinr, srv?.sinr ?? null),
           soc: push(prev.soc, th.soc_max ?? null),
-          pa5: push(prev.pa5, th.nrpa_ntc ?? th.md_5g ?? null),
-          pa4: push(prev.pa4, th.ltepa_ntc ?? th.md_4g ?? null),
+          pa5: push(prev.pa5, th.nrpa_ntc ?? null),
+          pa4: push(prev.pa4, th.ltepa_ntc ?? null),
           w5: push(prev.w5, th.wifi_5g ?? null),
           w2Util: push(prev.w2Util, wl2.util_pct ?? null),
           w5Util: push(prev.w5Util, wl5.util_pct ?? null),
@@ -232,16 +241,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
     },
-    [notify, t]
+    [notify]
   );
 
   const connectWs = useCallback(() => {
-    if (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN) {
-      wsRef.current.close();
-    }
+    if (!mountedRef.current) return;
     if (reconnectTimerRef.current) {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
+    }
+    if (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN) {
+      intentionalCloseRef.current = true;
+      wsRef.current.close();
     }
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const pin = getUiPin();
@@ -249,8 +260,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setWsStatus('connecting');
     const ws = new WebSocket(url);
     wsRef.current = ws;
+    intentionalCloseRef.current = false;
 
-    ws.onopen = () => setWsStatus('live');
+    ws.onopen = () => {
+      backoffMsRef.current = 1500;
+      setWsStatus('live');
+    };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
@@ -265,15 +280,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // ignore malformed packet
       }
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
+      if (!mountedRef.current || intentionalCloseRef.current || wsRef.current !== ws) {
+        return;
+      }
+      if (ev.code === 4401) {
+        setWsStatus('error');
+        setPinOpen(true);
+        notify(tRef.current('toast.pinRequired'), 'warning');
+        return;
+      }
       setWsStatus('reconnecting');
-      reconnectTimerRef.current = window.setTimeout(connectWs, 3000);
+      const delay = backoffMsRef.current;
+      backoffMsRef.current = Math.min(15000, Math.round(delay * 1.8));
+      reconnectTimerRef.current = window.setTimeout(connectWs, delay);
     };
-  }, [ingestTelemetry]);
+  }, [ingestTelemetry, notify]);
 
   const reloadBootstrap = useCallback(async () => {
     try {
       const data = await apiFetch<BootstrapData>('/api/bootstrap');
+      if (!mountedRef.current) return;
       setBootstrap(data);
       setPresets(data.presets || []);
       setSessions(data.sessions || []);
@@ -285,6 +312,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const lon = data.settings?.antenna_lon;
       if (lat && lon && !Number.isNaN(Number(lat)) && !Number.isNaN(Number(lon))) {
         setAntennaCoords([parseFloat(lat), parseFloat(lon)]);
+      } else {
+        setAntennaCoords(null);
       }
       if (data.telemetry?.ts) {
         ingestTelemetry(data.telemetry);
@@ -298,10 +327,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [connectWs, ingestTelemetry, notify]);
 
   useEffect(() => {
+    mountedRef.current = true;
     registerPinRequiredHandler(() => setPinOpen(true));
     reloadBootstrap();
     return () => {
-      if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      mountedRef.current = false;
+      intentionalCloseRef.current = true;
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       wsRef.current?.close();
     };
   }, [reloadBootstrap]);

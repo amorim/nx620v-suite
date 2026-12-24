@@ -38,9 +38,8 @@ Blocos contíguos válidos de 160 MHz em 5 GHz:
 Para confirmar no driver que entrou em 160 MHz:
 
 ```sh
-dmesg -c >/dev/null
 iwpriv rai0 show devinfo
-dmesg | grep -E 'ch\t|cen_ch|vht_bw|bw\t' | head -n 12
+dmesg | tail -n 120 | grep -E 'ch\t|cen_ch|vht_bw|bw\t' | tail -n 12
 ```
 
 A saída esperada inclui `vht_bw : (2,2)`, `cen_ch : 50` (ou `114`) e `bw : 20/40/80/160C`.

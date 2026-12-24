@@ -1,5 +1,5 @@
 """
-Controlador SSH + AT (via mipc_wan_cli --at_cmd) para o modem Quectel RG500L-EU
+Controlador SSH + AT (via /usr/sbin/mobile_cli send_at_cmd) para o modem Quectel RG500L-EU
 (MediaTek T750) dentro do TP-Link NX620v.
 
 Zero dependências externas: usa o cliente OpenSSH do sistema (ssh -4 -T) com
@@ -12,9 +12,11 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from rf_calc import (
@@ -29,6 +31,8 @@ from rf_calc import (
 )
 from tplink_api import TPLinkGDPRClient
 
+KNOWN_HOSTS_PATH = Path(__file__).with_name("known_hosts")
+
 
 RAT_CODES: Dict[str, int] = {
     "2g": 0,
@@ -41,19 +45,45 @@ RAT_CODES: Dict[str, int] = {
     "auto": 22,
 }
 
-RAT_NAMES: Dict[int, str] = {
+# RATs reportados em +ERAT (1º campo) e +ECELL (campo 0)
+ACTIVE_RAT_NAMES: Dict[int, str] = {
     0: "2G (GSM)",
-    1: "3G (WCDMA)",
+    1: "2G (GPRS)",
     2: "3G (WCDMA)",
-    3: "4G (LTE)",
-    5: "4G+3G",
+    3: "2G (EDGE)",
+    4: "3G (HSDPA)",
+    5: "3G (HSUPA)",
+    6: "3G (HSPA)",
     7: "4G (LTE)",
+    8: "4G (LTE-A)",
+    10: "5G NR (5GC)",
     11: "5G (NR)",
-    15: "5G Only (NR)",
-    19: "5G+4G (NR+LTE)",
-    22: "5G+4G+3G (Auto)",
+    12: "5G (NR)",
+    13: "5G NSA (EN-DC)",
     255: "Sem serviço / Buscando",
 }
+
+# Preferências de RAT reportadas no 3º campo de AT+ERAT?
+ERAT_PREF_NAMES: Dict[int, str] = {
+    0: "2G Only",
+    1: "3G Only",
+    2: "3G+2G",
+    3: "4G Only",
+    4: "4G+2G",
+    5: "4G+3G",
+    6: "4G+3G+2G",
+    15: "5G Only (NR)",
+    16: "5G+2G",
+    17: "5G+3G",
+    18: "5G+3G+2G",
+    19: "5G+4G (NR+LTE)",
+    20: "5G+4G+2G",
+    21: "5G+4G+3G (Auto 21)",
+    22: "5G+4G+3G+2G (Auto)",
+}
+
+# Alias de compatibilidade
+RAT_NAMES = ACTIVE_RAT_NAMES
 
 E5GOPT_CODES: Dict[str, int] = {
     "off": 1,
@@ -93,7 +123,7 @@ class ModemATError(RuntimeError):
 
 
 class RG500LModem:
-    """Controlador AT via SSH -> mipc_wan_cli --at_cmd."""
+    """Controlador AT via SSH -> /usr/sbin/mobile_cli send_at_cmd (seguro para 5G SA)."""
 
     def __init__(
         self,
@@ -111,23 +141,24 @@ class RG500LModem:
         self.api_client = api_client
         self.timeout = timeout
 
-    def _run_ssh_script(self, script_lines: Sequence[str], retry_enable_ssh: bool = True) -> str:
+    def _run_ssh_script(self, script_lines: Sequence[str], retry_stage: int = 0) -> str:
         script = "\n".join(script_lines) + "\nexit\n"
         askpass_path = None
+        secret_path = None
         try:
             if os.name == "nt":
+                # Grava senha em arquivo UTF-8 separado e usa wrapper .cmd chamando Python (evita bugs de charset/escaping no cmd.exe)
+                sfd, secret_path = tempfile.mkstemp(prefix="nx620v_sec_", suffix=".txt")
+                with os.fdopen(sfd, "w", encoding="utf-8") as sf:
+                    sf.write(self.ssh_password)
                 fd, askpass_path = tempfile.mkstemp(prefix="nx620v_ap_", suffix=".cmd")
-                with os.fdopen(fd, "w", encoding="ascii") as f:
-                    # Escapa caracteres especiais de batch
-                    escaped = (
-                        self.ssh_password.replace("^", "^^")
-                        .replace("&", "^&")
-                        .replace("|", "^|")
-                        .replace("<", "^<")
-                        .replace(">", "^>")
-                        .replace("%", "%%")
+                py_exe = sys.executable.replace('"', '""')
+                sec_esc = secret_path.replace('"', '""')
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(
+                        "@echo off\r\n"
+                        f'"{py_exe}" -c "import sys; sys.stdout.write(open(sys.argv[1], encoding=\'utf-8\').read() + \'\\n\')" "{sec_esc}"\r\n'
                     )
-                    f.write(f"@echo {escaped}\r\n")
             else:
                 fd, askpass_path = tempfile.mkstemp(prefix="nx620v_ap_", suffix=".sh")
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -139,17 +170,28 @@ class RG500LModem:
             env["SSH_ASKPASS_REQUIRE"] = "force"
             env["DISPLAY"] = "none"
 
-            null_dev = "NUL" if os.name == "nt" else "/dev/null"
+            strict_env = os.environ.get("NX620V_SSH_STRICT_HOST_KEY", "1").strip().lower()
+            strict_tofu = strict_env not in ("0", "false", "no", "off")
+            if strict_tofu:
+                KNOWN_HOSTS_PATH.touch(exist_ok=True)
+                host_key_opts = [
+                    "-o", "StrictHostKeyChecking=accept-new",
+                    "-o", f"UserKnownHostsFile={KNOWN_HOSTS_PATH}",
+                ]
+            else:
+                null_dev = "NUL" if os.name == "nt" else "/dev/null"
+                host_key_opts = [
+                    "-o", "StrictHostKeyChecking=no",
+                    "-o", f"UserKnownHostsFile={null_dev}",
+                ]
+
             cmd = [
                 "ssh",
                 "-4",
                 "-T",
                 "-p",
                 str(self.ssh_port),
-                "-o",
-                "StrictHostKeyChecking=no",
-                "-o",
-                f"UserKnownHostsFile={null_dev}",
+                *host_key_opts,
                 "-o",
                 "ConnectTimeout=6",
                 "-o",
@@ -166,26 +208,42 @@ class RG500LModem:
             )
             stdout = proc.stdout.decode("utf-8", errors="replace")
             stderr = proc.stderr.decode("utf-8", errors="replace")
+            low_err = stderr.lower()
 
-            if (
-                proc.returncode != 0
-                and retry_enable_ssh
-                and self.api_client is not None
-                and ("refused" in stderr.lower() or "banner exchange" in stderr.lower() or "timed out" in stderr.lower())
-            ):
-                self.api_client.ensure_ssh_enabled(lifetime=7200, force_restart=True)
-                time.sleep(0.8)
-                return self._run_ssh_script(script_lines, retry_enable_ssh=False)
+            # Nunca reinicia Dropbear em erro de autenticação ou host key mismatch
+            is_auth_or_hostkey = (
+                "permission denied" in low_err
+                or "host key verification failed" in low_err
+                or "remote host identification has changed" in low_err
+            )
+            is_conn_err = (
+                "refused" in low_err
+                or "banner exchange" in low_err
+                or "timed out" in low_err
+                or "connection reset" in low_err
+            )
+            if proc.returncode != 0 and not is_auth_or_hostkey and is_conn_err and self.api_client is not None:
+                if retry_stage == 0:
+                    # 1ª tentativa: apenas habilita SSH sem derrubar Dropbear ativo
+                    self.api_client.ensure_ssh_enabled(lifetime=7200, force_restart=False)
+                    time.sleep(0.5)
+                    return self._run_ssh_script(script_lines, retry_stage=1)
+                if retry_stage == 1:
+                    # 2ª tentativa: força reinício do Dropbear
+                    self.api_client.ensure_ssh_enabled(lifetime=7200, force_restart=True)
+                    time.sleep(0.8)
+                    return self._run_ssh_script(script_lines, retry_stage=2)
 
             if proc.returncode != 0 and not stdout.strip():
                 raise ModemATError(f"Erro SSH (rc={proc.returncode}): {stderr.strip()}")
             return stdout
         finally:
-            if askpass_path and os.path.exists(askpass_path):
-                try:
-                    os.remove(askpass_path)
-                except OSError:
-                    pass
+            for p in (askpass_path, secret_path):
+                if p and os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
 
     @staticmethod
     def _clean_at_output(chunk: str) -> str:
@@ -235,19 +293,44 @@ class RG500LModem:
         fields = tokens[1:]
         entries: List[CellEntry] = []
         stride = 15
+
+        def _int_or_none(tok: str) -> Optional[int]:
+            t = tok.strip()
+            if not t:
+                return None
+            if t.lstrip("-").isdigit():
+                return int(t)
+            return None
+
+        invalid_cids = {"", "0", "0000000", "00000000", "00FFFFFFF", "FFFFFFF", "FFFFFFFF", "FFFFFFFFF"}
+        invalid_tacs = {"", "0", "FFFF", "FFFFFF", "FFFFFFF"}
+        first_rat: Optional[int] = None
+
         for i in range(count):
             chunk = fields[i * stride : (i + 1) * stride]
             if len(chunk) < 15:
                 break
-            rat = int(chunk[0]) if chunk[0].lstrip("-").isdigit() else -1
+            rat = _int_or_none(chunk[0])
+            if rat is None:
+                rat = -1
+            if i == 0:
+                first_rat = rat
             cid = chunk[1].strip('"')
             tac = chunk[2].strip('"')
-            mcc = chunk[3]
-            mnc = chunk[4]
-            pci = int(chunk[5]) if chunk[5].lstrip("-").isdigit() else None
-            arfcn = int(chunk[14]) if chunk[14].lstrip("-").isdigit() else None
+            mcc = chunk[3].strip('"')
+            mnc = chunk[4].strip('"')
+            pci = _int_or_none(chunk[5])
+            if pci is not None and (pci < 0 or pci == 65535):
+                pci = None
+            arfcn = _int_or_none(chunk[14])
+            if arfcn is not None and arfcn < 0:
+                arfcn = None
 
-            is_serving = (i == 0) or (cid not in ("", "00FFFFFFF", "FFFFFFF"))
+            cid_valid = cid.upper() not in invalid_cids
+            tac_valid = tac.upper() not in invalid_tacs
+            is_serving = (i == 0) or (
+                first_rat is not None and rat != first_rat and cid_valid and tac_valid
+            )
 
             rsrp_dbm: Optional[float] = None
             rsrq_db: Optional[float] = None
@@ -255,36 +338,63 @@ class RG500LModem:
             band_label = "-"
             freq_mhz: Optional[float] = None
 
-            if rat == 7:  # 4G LTE
-                if chunk[8].lstrip("-").isdigit() and int(chunk[8]) != 255:
-                    rsrp_dbm = round(int(chunk[8]) / 4.0, 1)
-                elif chunk[6].lstrip("-").isdigit() and int(chunk[6]) != 255:
-                    rsrp_dbm = float(-140 + int(chunk[6]))
-                if chunk[9].lstrip("-").isdigit() and int(chunk[9]) != 255:
-                    rsrq_db = round(int(chunk[9]) / 4.0, 1)
-                if chunk[11].lstrip("-").isdigit() and int(chunk[11]) != 255:
-                    sinr_db = float(int(chunk[11]))
+            if rat in (7, 8, 13):  # 4G LTE / EN-DC
+                v6 = _int_or_none(chunk[6])
+                v8 = _int_or_none(chunk[8])
+                v9 = _int_or_none(chunk[9])
+                v11 = _int_or_none(chunk[11])
+                all_zero = (v8 == 0 and v9 == 0 and v11 == 0)
+
+                if v8 is not None and v8 not in (255, 32767) and not all_zero:
+                    cand = round(v8 / 4.0, 1)
+                    if -145.0 <= cand < 0.0:
+                        rsrp_dbm = cand
+                if rsrp_dbm is None and v6 is not None and 0 < v6 <= 97:
+                    rsrp_dbm = float(-140 + v6)
+
+                if v9 is not None and v9 not in (255, 32767) and not all_zero:
+                    cand_q = round(v9 / 4.0, 1)
+                    if -40.0 <= cand_q < 0.0:
+                        rsrq_db = cand_q
+
+                if v11 is not None and v11 not in (255, 32767) and not all_zero:
+                    if -30 <= v11 <= 50:
+                        sinr_db = float(v11)
+
                 if arfcn is not None:
                     info = earfcn_to_info(arfcn)
                     if info:
                         band_label = f"B{info[0].band}"
                         freq_mhz = info[1]
-            elif rat == 11:  # 5G NR
-                if chunk[6].lstrip("-").isdigit() and int(chunk[6]) != 255:
-                    rsrp_dbm = float(-156 + int(chunk[6]))
-                if chunk[7].lstrip("-").isdigit() and int(chunk[7]) != 255:
-                    rsrq_db = round(-43.0 + int(chunk[7]) * 0.5, 1)
-                if chunk[11].lstrip("-").isdigit() and int(chunk[11]) != 255:
-                    sinr_db = round(-23.0 + int(chunk[11]) * 0.5, 1)
+            elif rat in (10, 11, 12):  # 5G NR
+                v6 = _int_or_none(chunk[6])
+                v7 = _int_or_none(chunk[7])
+                v11 = _int_or_none(chunk[11])
+                if v6 is not None and 1 <= v6 <= 126:
+                    rsrp_dbm = float(-156 + v6)
+                if v7 is not None and 1 <= v7 <= 126:
+                    rsrq_db = round(-43.0 + v7 * 0.5, 1)
+                if v11 is not None and 1 <= v11 <= 127:
+                    sinr_db = round(-23.0 + v11 * 0.5, 1)
                 if arfcn is not None:
                     freq_mhz, bands = nrarfcn_to_bands(arfcn)
                     band_label = "/".join(b.split()[0] for b in bands) if bands else "NR"
+            elif rat in (2, 4, 5, 6):  # 3G UMTS
+                v6 = _int_or_none(chunk[6])
+                if v6 is not None and v6 not in (0, 255, 32767) and -125 <= v6 < 0:
+                    rsrp_dbm = float(v6)
+                band_label = "3G"
+            elif rat in (0, 1, 3):  # 2G GSM
+                v6 = _int_or_none(chunk[6])
+                if v6 is not None and 0 < v6 <= 63:
+                    rsrp_dbm = float(-110 + v6)
+                band_label = "2G"
 
             entries.append(
                 CellEntry(
                     is_serving=is_serving,
                     rat=rat,
-                    rat_name=RAT_NAMES.get(rat, f"RAT({rat})"),
+                    rat_name=ACTIVE_RAT_NAMES.get(rat, f"RAT({rat})"),
                     cell_id=cid,
                     tac=tac,
                     mcc=mcc,
@@ -310,6 +420,7 @@ class RG500LModem:
             "AT+EPBSEH?",
             "AT+E5GOPT?",
             "AT+CEREG?",
+            "AT+C5GREG?",
             "AT+CSQ",
             "AT+COPS?",
             "AT+ECELL",
@@ -317,7 +428,7 @@ class RG500LModem:
         ]
         res = self.at_batch(cmds)
         epbseh = decode_epbseh_response(res[3]) if "+EPBSEH:" in res[3] else {}
-        cells = self.parse_ecell(res[8])
+        cells = self.parse_ecell(res[9])
 
         rat_active = None
         rat_pref = None
@@ -335,20 +446,21 @@ class RG500LModem:
             "ati": res[0],
             "erat_raw": res[1],
             "rat_active": rat_active,
-            "rat_active_name": RAT_NAMES.get(rat_active, str(rat_active)) if rat_active is not None else "?",
+            "rat_active_name": ACTIVE_RAT_NAMES.get(rat_active, f"RAT({rat_active})") if rat_active is not None else "?",
             "rat_pref": rat_pref,
-            "rat_pref_name": RAT_NAMES.get(rat_pref, str(rat_pref)) if rat_pref is not None else "?",
+            "rat_pref_name": ERAT_PREF_NAMES.get(rat_pref, str(rat_pref)) if rat_pref is not None else "?",
             "emmchlck": res[2],
             "epbseh_raw": res[3],
             "bands": epbseh,
             "e5gopt": e5g_val,
             "e5gopt_name": E5GOPT_NAMES.get(e5g_val, str(e5g_val)) if e5g_val is not None else "?",
             "cereg": res[5],
-            "csq": res[6],
-            "cops": res[7],
-            "ecell_raw": res[8],
+            "c5greg": res[6],
+            "csq": res[7],
+            "cops": res[8],
+            "ecell_raw": res[9],
             "cells": cells,
-            "cgpaddr": res[9],
+            "cgpaddr": res[10],
         }
 
     # --- Operações de Lock e Rádio ---
@@ -379,6 +491,15 @@ class RG500LModem:
         - pci=None -> trava SOMENTE no EARFCN sem travar PCI (,,)
         - mode=3 -> idle + conectado (mode=0 -> só idle)
         """
+        if int(rat) not in (0, 2, 7):
+            raise ValueError(f"RAT inválido para AT+EMMCHLCK: {rat}")
+        if int(mode) not in (0, 3):
+            raise ValueError(f"Modo inválido para AT+EMMCHLCK: {mode}")
+        if not (0 <= int(earfcn) <= 262143):
+            raise ValueError(f"EARFCN/ARFCN fora de faixa: {earfcn}")
+        if pci is not None and not (0 <= int(pci) <= 1007):
+            raise ValueError(f"PCI/PSC inválido: {pci}")
+
         if pci is None:
             lock_cmd = f"AT+EMMCHLCK=1,{rat},0,{earfcn},,{mode}"
         else:
@@ -468,11 +589,16 @@ class RG500LModem:
         """
         Varre uma lista de bandas 4G LTE isolando uma por vez via AT+EPBSEH,
         lê todas as células servidoras e vizinhas via AT+ECELL e restaura
-        a configuração anterior de bandas ao final.
+        a configuração anterior de bandas, RAT e lock ao final.
         """
-        orig_epbseh = self.at("AT+EPBSEH?")
+        if not bands:
+            raise ValueError("Informe ao menos uma banda LTE para varrer.")
+        safe_dwell = max(2.0, min(15.0, float(dwell)))
+        orig_epbseh, orig_lock, orig_erat = self.at_batch(["AT+EPBSEH?", "AT+EMMCHLCK?", "AT+ERAT?"])
         orig_decoded = decode_epbseh_response(orig_epbseh)
-        orig_lock = self.at("AT+EMMCHLCK?")
+        m_erat = re.search(r"\+ERAT:\s*\d+,\d+,(\d+)", orig_erat)
+        orig_rat_pref = int(m_erat.group(1)) if m_erat else None
+
         results: Dict[int, List[CellEntry]] = {}
         try:
             self.at_batch(["AT+EMMCHLCK=0", "AT+ERAT=3"])
@@ -488,16 +614,18 @@ class RG500LModem:
                         "AT+CFUN=1",
                         "AT+ECELL",
                     ],
-                    sleep_after={1: 1.0, 2: dwell},
+                    sleep_after={1: 1.0, 2: safe_dwell},
                 )
                 results[b] = self.parse_ecell(outs[3])
         finally:
-            # Restaura bandas originais
+            # Restaura bandas, RAT e lock originais
             g_hex = orig_decoded.get("gsm_hex") or DEFAULT_EPBSEH_GSM
             u_hex = orig_decoded.get("umts_hex") or DEFAULT_EPBSEH_UMTS
             l_hex = orig_decoded.get("lte_hex") or DEFAULT_EPBSEH_LTE
             n_hex = orig_decoded.get("nr_hex") or DEFAULT_EPBSEH_NR
             restore_cmds = [f'AT+EPBSEH="{g_hex}","{u_hex}","{l_hex}","{n_hex}"']
+            if orig_rat_pref is not None:
+                restore_cmds.append(f"AT+ERAT={orig_rat_pref}")
             m_lck = re.search(r"\+EMMCHLCK:\s*(1,[^\r\n]+)", orig_lock)
             if m_lck:
                 restore_cmds.append(f"AT+EMMCHLCK={m_lck.group(1).strip()}")

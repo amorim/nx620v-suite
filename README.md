@@ -8,10 +8,10 @@ O firmware original (BBA 3.0) esconde ou limita boa parte do que o hardware entr
 
 - **Lock 4G por EARFCN sem PCI**: trava a portadora direto no baseband via `AT+EMMCHLCK=1,7,0,<EARFCN>,,3`, contornando a validação da Web UI (`DEV2_LTE_4G_CELL_LOCK`). Também suporta lock 3G por UARFCN, 5G SA via TR-181 e máscaras de banda `AT+EPBSEH`.
 - **Starlink Direct-to-Cell (EARFCN 3425 / PLMN 72435)**: fluxo pensado para passagens curtas de satélite — pausa o `mobiledog`, ajusta o Initial Attach APN para IPv4-only, monitora `ubus` (`ril.unsol.nw.data`) para acionar `modem_pdn start` imediatamente no registro e registra cada passagem em SQLite.
-- **Wi-Fi 6 (dois MT7915 dedicados)**: leitura e gravação persistente via TR-181 (`DEV2_WIFI_RADIO`), ajustes ao vivo via `iwpriv set` (potência 1–100%, OFDMA, beamforming, TWT, BSS color, país), scanner de espectro (`get_site_survey`) e **ativação de 160 MHz em 5 GHz** (`VhtBw=2`, 2×2 a 2402 Mbps) com **watchdog de auto-reenforço** (detecta queda para 80 MHz após reboot ou radar e reaplica automaticamente respeitando o CAC DFS).
-- **Controle da ventoinha (cooler)**: controle manual nas 4 marchas reais (`/lib/fan_speed` / `/proc/tp_led`), curva térmica automática com histerese baseada no pico dos 24 sensores (SoC, modems 4G/5G, PAs, Wi-Fi 2.4/5G) e retorno em um clique para o `thermal_engine` de fábrica.
+- **Wi-Fi 6 (dois MT7915 dedicados)**: leitura via `DEV2_WIFI_RADIO` e gravação persistente via `DEV2_ADT_WIFI_COMMON` (SSID, senha, segurança, canal, largura, potência, país), ajustes ao vivo via `iwpriv set` (potência 1–100%, OFDMA, beamforming, TWT, BSS color, país), scanner de espectro (`get_site_survey`) e **ativação de 160 MHz em 5 GHz** (`VhtBw=2`, 2×2 a 2402 Mbps) com **watchdog de auto-reenforço** (detecta queda para 80 MHz após reboot ou radar e reaplica automaticamente respeitando o CAC DFS).
+- **Controle da ventoinha (cooler)**: controle manual nas 4 marchas reais (`/lib/fan_speed` / `/proc/tp_led`), curva térmica automática com histerese baseada no pico dos 24 sensores (SoC, modems 4G/5G, PAs, Wi-Fi 2.4/5G), override térmico de emergência (≥ 92 °C) e retorno automático ao `thermal_engine` de fábrica no shutdown.
 - **Privacidade e bloqueio de atualizações automáticas**: desativa em um clique TR-069/CWMP (`DEV2_MANAGEMENT_SERVER`), checagem e upgrade forçado (`FW_CHECK`, `FW_AUTO_UPGRADE`, `FW_FORCE_UPGRADE`), `DEV2_BULKDATA` e pausa (`SIGSTOP`) os daemons `cwmp`, `obuspa`, `cloud-brd`, `cloud_client`, `cloud_https` e `qoeStatisticsHandler` — salvando snapshot local para reverter tudo com um botão ao lado.
-- **Acesso root e menu completo de engenharia**: terminal root embutido (`xterm.js` + Paramiko), governor de CPU (`500–2000 MHz`), switch Realtek RTL8367S, HWNAT offload, chaveamento de antena interna/externa (`/proc/tp_lte_ant_switch`), sessões PDN/RRC, captura `.pcap` (`tcpdump`), e **autocompletar exaustivo** cobrindo todos os 235+ comandos `AT+CLAC` + `ql_ril_service` + `atcid`, todos os 44 comandos `mipc_wan_cli`, todos os 74 comandos `mobile_cli`, `ubus`, `iwpriv`, `hwnat`, `ethtool`, `tc`, `iptables`, `nvram_test` e `shell` SoC/root (incluindo comandos destrutivos/NVRAM marcados com `[PERIGO]`).
+- **Acesso root e menu completo de engenharia**: terminal root embutido (`xterm.js` + Paramiko, BusyBox `ash` sem PTY), governor de CPU (`500–2000 MHz`), switch Realtek RTL8367S, HWNAT offload, chaveamento de antena interna/externa (`/proc/tp_lte_ant_switch`), sessões PDN/RRC, captura `.pcap` (`tcpdump`), e **autocompletar exaustivo** cobrindo todos os 300+ comandos `AT+CLAC` + `ql_ril_service` + `atcid`, todos os 44 comandos `mipc_wan_cli`, todos os 74 comandos `mobile_cli`, `ubus`, `iwpriv`, `hwnat`, `ethtool`, `tc`, `iptables`, `nvram_test` e `shell` SoC/root (incluindo comandos destrutivos/NVRAM marcados com `[PERIGO]`).
 - **Mapa Anatel Licenciamento**: sincronização local em SQLite das ERBs oficiais por UF ou Brasil inteiro (usando o dataset publicado pelo projeto `amorim/efira`), filtros por operadora/tecnologia/banda/Massive MIMO e estimativa da estação servidora.
 
 ## Hardware de referência
@@ -27,8 +27,9 @@ O firmware original (BBA 3.0) esconde ou limita boa parte do que o hardware entr
 ```text
 nx620v-suite/
 ├── cli/                # Suíte CLI Python (stdlib pura, sem dependências externas)
-├── web/                # Backend FastAPI + frontend estático 100% offline (Chart.js, Leaflet, xterm.js)
+├── web/                # Backend FastAPI + frontend React/TypeScript/MUI M3 (bundle estático em web/static/)
 ├── docs/               # Documentação organizada em Diátaxis
+├── iniciar-suite.bat   # Atalho Windows para subir o servidor e abrir o navegador
 ├── CHANGELOG.md        # Histórico detalhado de alterações por commit
 ├── .env.example        # Modelo de configuração local (credenciais nunca vão pro Git)
 └── LICENSE             # GNU GPL-3.0
@@ -48,10 +49,12 @@ Copy-Item .env.example .env
 NX620V_HOST=192.168.1.1
 NX620V_ADMIN_PASS=sua_senha_admin
 NX620V_PORT=8620
+NX620V_BIND=127.0.0.1
 NX620V_UI_PIN=
+NX620V_SSH_STRICT_HOST_KEY=1
 ```
 
-Nenhuma senha fica gravada no código-fonte. O arquivo `.env` e a pasta `web/data/` (SQLite local) estão no `.gitignore`.
+Nenhuma senha fica gravada no código-fonte. O arquivo `.env` e a pasta `web/data/` (SQLite local e `known_hosts` TOFU) estão no `.gitignore`. Por segurança, o servidor escuta apenas em `127.0.0.1` por padrão; para acessar pela LAN, defina `NX620V_BIND=0.0.0.0` **junto com** `NX620V_UI_PIN`.
 
 ### 2. Subir a interface Web NOC
 
@@ -61,7 +64,7 @@ uv pip install --python .\.venv\Scripts\python.exe -r web\requirements.txt
 .\.venv\Scripts\python.exe web\run.py
 ```
 
-Abra `http://127.0.0.1:8620` no navegador. A interface funciona sem internet (Chart.js, Leaflet e xterm.js já ficam servidos localmente em `web/static/vendor/`).
+Ou no Windows execute diretamente `iniciar-suite.bat`. Abra `http://127.0.0.1:8620` no navegador. A interface compilada em `web/static/` funciona 100% offline (apenas o mapa Leaflet baixa tiles do OpenStreetMap e o sync Anatel baixa o catálogo sob demanda). Para desenvolver o frontend (`web/frontend/`), execute `npm install && npm run build`.
 
 ### 3. Usar a CLI direto no terminal
 

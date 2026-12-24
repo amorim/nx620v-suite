@@ -1,13 +1,13 @@
 # Referência da API HTTP e WebSockets
 
-O servidor FastAPI (`web/run.py`) escuta por padrão em `http://0.0.0.0:8620`. Se `NX620V_UI_PIN` estiver configurado, envie o header `X-UI-Pin: <pin>` nas requisições HTTP e `?pin=<pin>` nas conexões WebSocket.
+O servidor FastAPI (`web/run.py`) escuta por padrão em `http://127.0.0.1:8620` (configurável via `NX620V_BIND` e `NX620V_PORT`). Se `NX620V_UI_PIN` estiver configurado, envie o header `X-UI-Pin: <pin>` nas requisições HTTP e `?pin=<pin>` nas conexões WebSocket.
 
 ## WebSockets
 
 | Rota | Protocolo | Descrição |
 |---|---|---|
-| `WS /ws/telemetry` | JSON (`{"type":"telemetry","data":{...}}` / `{"type":"ubus","event":{...}}`) | Stream contínuo de telemetria (1s em modo Starlink, configurável fora dele) + eventos `ubus listen`. |
-| `WS /ws/terminal?cols=120&rows=30` | JSON (`input`, `resize`, `output`, `ready`, `error`, `closed`) | Terminal root SSH PTY real (`xterm-256color`) via Paramiko. |
+| `WS /ws/telemetry` | JSON (`{"type":"telemetry","data":{...}}` / `{"type":"ubus","event":{...}}`) | Stream contínuo de telemetria (2s em modo Starlink, 2–15s configurável fora dele; passivo a cada 5s sem UI) + eventos `ubus listen`. |
+| `WS /ws/terminal?cols=120&rows=30` | JSON (`input`, `resize`, `output`, `ready`, `error`, `closed`) | Terminal root SSH interativo (BusyBox `ash`, sem PTY para contornar wrapper Dropbear) via Paramiko. |
 
 ## Core e Configuração
 
@@ -46,8 +46,8 @@ O servidor FastAPI (`web/run.py`) escuta por padrão em `http://0.0.0.0:8620`. S
 | Método e Rota | Descrição |
 |---|---|
 | `GET /api/wifi/state` | Rádios TR-181 (`ra0`/`rai0`), `iwpriv stat`, clientes associados e `driver_5g` (`devinfo` real para detectar 160 MHz). |
-| `POST /api/wifi/radio` | Salva `DEV2_WIFI_RADIO` (aplica bypass 160 MHz automático quando `operatingChannelBandwidth="160MHz"`). |
-| `POST /api/wifi/ssid` | Altera SSID, senha, modo de segurança (`WPA2`/`WPA3`/`None`), ocultar SSID e isolamento de clientes em `ra0`/`rai0`. |
+| `POST /api/wifi/radio` | Salva `DEV2_ADT_WIFI_COMMON` (aplica bypass 160 MHz automático quando `operatingChannelBandwidth="160MHz"`). |
+| `POST /api/wifi/ssid` | Altera SSID, senha, modo de segurança (`WPA2`/`WPA3`/`None`), ocultar SSID e isolamento de clientes em `ra0`/`rai0` via `DEV2_ADT_WIFI_COMMON`. |
 | `POST /api/wifi/iwpriv` | Executa `iwpriv <iface> set <param>=<value>`. |
 | `POST /api/wifi/survey?iface=ra0` | Executa `SiteSurvey` e retorna redes + contagem por canal. |
 | `POST /api/wifi/force-160` | Ativa 160 MHz no `rai0` (`HtBw=1`, `VhtBw=2`, `Channel`) e liga o auto-reenforço (`wifi_160_enforce`). |
@@ -78,7 +78,9 @@ O servidor FastAPI (`web/run.py`) escuta por padrão em `http://0.0.0.0:8620`. S
 | `POST /api/suites/power` | `rf_cycle`, `airplane_on`, `airplane_off`, `clean_ubus`, `modem_reboot`, `router_reboot`. |
 | `GET/POST /api/hw/leds` | Lê e altera brilho/trigger dos 10 LEDs. |
 | `POST /api/hw/mobiledog` | `pause`, `resume`, `stop`, `start`. |
-| `GET /api/hw/hwnat` / `GET /api/hw/interfaces` / `GET /api/hw/pcap` | Entradas FOE HWNAT, `ifconfig` e captura `tcpdump` (`.pcap`). |
-| `GET /api/sim/info` / `GET /api/sim/ef` / `GET/POST /api/sms/*` / `POST /api/ussd/send` / `POST /api/voice` / `GET /api/gnss/test` | SIM/EF APDU, SMS, USSD, IMS/Voz e teste GNSS. |
-| `POST /api/eng/at` / `POST /api/eng/esbp` / `POST /api/eng/tr181` / `GET /api/eng/ubus` | Console AT livre, `AT+ESBP`, explorador TR-181 e buffer `ubus`. |
-| `GET/POST /api/presets/*` / `/api/sessions/*` / `/api/anatel/*` | Presets salvos, gravação/exportação CSV/JSONL e mapa Anatel SQLite. |
+| `GET /api/hw/wifi` | Resumo rápido dos rádios Wi-Fi (`DEV2_WIFI_RADIO` sincronizado com `DEV2_ADT_WIFI_COMMON`). |
+| `POST /api/hw/ssh-renew?restart=false` | Renova/habilita Dropbear SSH via `DEV2_SSH_CFG` (`sessionLifeTime=7200`). |
+| `GET /api/hw/hwnat` / `GET /api/hw/interfaces` / `GET /api/hw/pcap` | Entradas FOE HWNAT, `ifconfig` e captura `tcpdump` (`.pcap`, com validação BPF e `-c max_packets`). |
+| `GET /api/sim/info` / `GET /api/sim/ef` / `GET/POST /api/sms/*` / `POST /api/ussd/send` / `POST /api/voice` / `GET /api/gnss/test` | SIM/EF (`AT+CRSM`), SMS, USSD, IMS/Voz (incl. DTMF) e teste GNSS. |
+| `POST /api/eng/at` / `POST /api/eng/esbp` / `POST /api/eng/tr181` / `GET /api/eng/ubus` | Console AT livre (`mobile_cli send_at_cmd`), `AT+ESBP`, explorador TR-181 e buffer `ubus`. |
+| `GET/POST/DELETE /api/presets/*` / `GET/POST/DELETE /api/sessions/*` / `/api/anatel/*` | Presets salvos, gravação/exclusão/exportação CSV/JSONL (incl. `dl_kbps`/`ul_kbps`) e mapa Anatel SQLite. |

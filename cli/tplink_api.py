@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
-import random
 import re
+import secrets
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -172,8 +174,9 @@ class _AES128:
             out.extend(pt)
             prev = blk
         pad_len = out[-1]
-        if 1 <= pad_len <= 16 and all(b == pad_len for b in out[-pad_len:]):
-            out = out[:-pad_len]
+        if not (1 <= pad_len <= 16) or any(b != pad_len for b in out[-pad_len:]):
+            raise ValueError("Padding PKCS#7 inválido na resposta AES.")
+        out = out[:-pad_len]
         return out.decode("utf-8", errors="replace")
 
 
@@ -197,17 +200,31 @@ def _tplink_rsa_nopad_512(text: str, nn_hex: str, ee_hex: str) -> str:
     return "".join(out_hex)
 
 
+_ZERO_STACK_OIDS = {
+    "DEV2_DEV_INFO",
+    "DEV2_SSH_CFG",
+    "DEV2_MANAGEMENT_SERVER",
+    "FW_CHECK",
+    "FW_AUTO_UPGRADE",
+    "FW_FORCE_UPGRADE",
+    "DEV2_BULKDATA",
+}
+
+
 class TPLinkAPIError(RuntimeError):
     pass
 
 
 class TPLinkGDPRClient:
-    """Cliente autenticado para o NX620v via /cgi_gdpr?9."""
+    """Cliente autenticado para o NX620v via /cgi_gdpr?9 (thread-safe)."""
 
     def __init__(self, host: str = "192.168.1.1", timeout: float = 10.0):
         self.host = host
         self.base = f"http://{host}"
         self.timeout = timeout
+        self._lock = threading.RLock()
+        self._password: str = ""
+        self._username: str = "admin"
         self.cookie: str = ""
         self.token: str = ""
         self.nn: str = ""
@@ -225,9 +242,9 @@ class TPLinkGDPRClient:
         method: str = "GET",
         body: Optional[str] = None,
         extra_headers: Optional[Dict[str, str]] = None,
-    ) -> tuple[int, dict, str]:
+    ) -> tuple[int, dict, List[str], str]:
         url = f"{self.base}{path}"
-        headers = {"Referer": self._referer}
+        headers = {"Referer": self._referer, "Connection": "close"}
         if self.cookie:
             headers["Cookie"] = self.cookie
         if self.token:
@@ -241,16 +258,17 @@ class TPLinkGDPRClient:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 resp_headers = dict(resp.headers.items())
+                set_cookies = resp.headers.get_all("Set-Cookie") or []
                 text = resp.read().decode("utf-8", errors="replace")
-                return resp.status, resp_headers, text
+                return resp.status, resp_headers, set_cookies, text
         except urllib.error.HTTPError as exc:
             text = exc.read().decode("utf-8", errors="replace")
-            return exc.code, dict(exc.headers.items()), text
+            set_cookies = exc.headers.get_all("Set-Cookie") if exc.headers else []
+            return exc.code, dict(exc.headers.items()) if exc.headers else {}, set_cookies or [], text
 
     def _gen_aes_key_iv(self) -> None:
-        ms = int(time.time() * 1000)
-        k = f"{ms}{int(random.random() * 1_000_000_000)}"[:16].ljust(16, "0")
-        v = f"{ms}{int(random.random() * 1_000_000_000)}"[:16].ljust(16, "0")
+        k = "".join(str(secrets.randbelow(10)) for _ in range(16))
+        v = "".join(str(secrets.randbelow(10)) for _ in range(16))
         self.aes_key = k
         self.aes_iv = v
         self._aes = _AES128(k.encode("ascii"))
@@ -273,86 +291,139 @@ class TPLinkGDPRClient:
             return ""
         try:
             return self._aes.decrypt_cbc_b64(raw, self.aes_iv.encode("ascii"))
-        except Exception:
-            return raw
+        except Exception as exc:
+            if raw.startswith("{") or raw.startswith("["):
+                return raw
+            raise TPLinkAPIError(f"Falha ao descriptografar resposta TP-Link: {exc}") from exc
 
     def login(self, password: str, username: str = "admin") -> None:
         """
         Autentica no roteador.
         Use username='admin' para /superadmin ou username='user' para /.
         """
-        page = "/superadmin" if username == "admin" else "/"
-        self._referer = f"{self.base}{page}"
-        self.cookie = ""
-        self.token = ""
+        with self._lock:
+            self._password = password
+            self._username = username
+            page = "/superadmin" if username == "admin" else "/"
+            self._referer = f"{self.base}{page}"
+            self.cookie = ""
+            self.token = ""
 
-        # Inicializa contexto (especialmente importante para /superadmin)
-        self._http(page, method="GET")
+            # Inicializa contexto (especialmente importante para /superadmin)
+            self._http(page, method="GET")
 
-        status, _, parm_txt = self._http("/cgi/getGDPRParm", method="POST", body="")
-        if status != 200:
-            raise TPLinkAPIError(f"getGDPRParm falhou (HTTP {status})")
+            status, _, _, parm_txt = self._http("/cgi/getGDPRParm", method="POST", body="")
+            if status != 200:
+                raise TPLinkAPIError(f"getGDPRParm falhou (HTTP {status})")
 
-        m_nn = re.search(r'var\s+nn="([^"]+)"', parm_txt)
-        m_ee = re.search(r'var\s+ee="([^"]+)"', parm_txt)
-        m_seq = re.search(r'var\s+seq="([^"]+)"', parm_txt)
-        if not (m_nn and m_ee and m_seq):
-            raise TPLinkAPIError(f"Parâmetros GDPR ausentes: {parm_txt[:200]}")
+            m_nn = re.search(r'var\s+nn\s*=\s*"([^"]+)"', parm_txt)
+            m_ee = re.search(r'var\s+ee\s*=\s*"([^"]+)"', parm_txt)
+            m_seq = re.search(r'var\s+seq\s*=\s*"([^"]+)"', parm_txt)
+            if not (m_nn and m_ee and m_seq):
+                raise TPLinkAPIError(f"Parâmetros GDPR ausentes: {parm_txt[:200]}")
 
-        self.nn = m_nn.group(1)
-        self.ee = m_ee.group(1)
-        self.seq = int(m_seq.group(1))
-        self.pwd_hash = hashlib.md5(f"{username}{password}".encode("utf-8")).hexdigest()
-        self._gen_aes_key_iv()
+            self.nn = m_nn.group(1)
+            self.ee = m_ee.group(1)
+            self.seq = int(m_seq.group(1))
+            self.pwd_hash = hashlib.md5(f"{username}{password}".encode("utf-8")).hexdigest()
+            self._gen_aes_key_iv()
 
-        login_obj = {
-            "data": {
-                "UserName": base64.b64encode(username.encode("utf-8")).decode("ascii"),
-                "Passwd": base64.b64encode(password.encode("utf-8")).decode("ascii"),
-                "Action": "1",
-                "stack": "0,0,0,0,0,0",
-                "pstack": "0,0,0,0,0,0",
-            },
-            "operation": "cgi",
-            "oid": "/cgi/login",
-        }
-        body = self._encrypt_payload(json.dumps(login_obj, separators=(",", ":")), is_login=True)
-        status, headers, resp_raw = self._http("/cgi_gdpr?9", method="POST", body=body)
-        set_cookie = headers.get("Set-Cookie") or headers.get("set-cookie") or ""
-        if status != 200 or "JSESSIONID=" not in set_cookie or "deleted" in set_cookie:
-            dec = self._decrypt_response(resp_raw)
-            raise TPLinkAPIError(f"Falha no login ({username}): HTTP {status}, resp={dec!r}")
+            login_obj = {
+                "data": {
+                    "UserName": base64.b64encode(username.encode("utf-8")).decode("ascii"),
+                    "Passwd": base64.b64encode(password.encode("utf-8")).decode("ascii"),
+                    "Action": "1",
+                    "stack": "0,0,0,0,0,0",
+                    "pstack": "0,0,0,0,0,0",
+                },
+                "operation": "cgi",
+                "oid": "/cgi/login",
+            }
+            body = self._encrypt_payload(json.dumps(login_obj, separators=(",", ":")), is_login=True)
+            status, headers, set_cookies, resp_raw = self._http("/cgi_gdpr?9", method="POST", body=body)
+            jsession = ""
+            for sc in set_cookies:
+                if "JSESSIONID=" in sc and "deleted" not in sc:
+                    jsession = sc.split(";", 1)[0].strip()
+                    break
+            if not jsession:
+                fallback = headers.get("Set-Cookie") or headers.get("set-cookie") or ""
+                if "JSESSIONID=" in fallback and "deleted" not in fallback:
+                    jsession = fallback.split(";", 1)[0].strip()
+            if status != 200 or not jsession:
+                try:
+                    dec = self._decrypt_response(resp_raw)
+                except Exception:
+                    dec = resp_raw[:200]
+                raise TPLinkAPIError(f"Falha no login ({username}): HTTP {status}, resp={dec!r}")
 
-        self.cookie = set_cookie.split(";", 1)[0]
+            self.cookie = jsession
 
-        _, _, home_html = self._http(page, method="GET")
-        m_tok = re.search(r'var\s+token\s*=\s*"([^"]+)"', home_html)
-        if not m_tok:
-            raise TPLinkAPIError("Não foi possível extrair TokenID após login.")
-        self.token = m_tok.group(1)
-        self._referer = f"{self.base}/"
+            _, _, _, home_html = self._http(page, method="GET")
+            m_tok = re.search(r'var\s+token\s*=\s*"([^"]+)"', home_html)
+            if not m_tok:
+                raise TPLinkAPIError("Não foi possível extrair TokenID após login.")
+            self.token = m_tok.group(1)
+            self._referer = f"{self.base}/"
 
     def dm(self, oid: str, operation: str = "go", data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        payload_data: Dict[str, Any] = {"stack": "1,0,0,0,0,0", "pstack": "0,0,0,0,0,0"}
-        if data:
-            for k, v in data.items():
-                payload_data[k] = str(v) if isinstance(v, (int, float)) else v
-        req_obj = {"data": payload_data, "operation": operation, "oid": oid}
-        body = self._encrypt_payload(json.dumps(req_obj, separators=(",", ":")) + "\r\n", is_login=False)
-        status, _, raw = self._http("/cgi_gdpr?9", method="POST", body=body)
-        if status != 200:
-            raise TPLinkAPIError(f"DM {oid} ({operation}) falhou: HTTP {status}")
-        dec = self._decrypt_response(raw)
-        try:
-            return json.loads(dec)
-        except json.JSONDecodeError as exc:
-            raise TPLinkAPIError(f"Resposta inválida de {oid}: {dec[:300]}") from exc
+        with self._lock:
+            is_read = operation.lower() in ("go", "gl")
+            default_stack = "0,0,0,0,0,0" if (operation.lower() == "gl" or oid in _ZERO_STACK_OIDS) else "1,0,0,0,0,0"
+            payload_data: Dict[str, Any] = {"stack": default_stack, "pstack": "0,0,0,0,0,0"}
+            if data:
+                for k, v in data.items():
+                    if isinstance(v, bool):
+                        payload_data[k] = "1" if v else "0"
+                    elif isinstance(v, (int, float)):
+                        payload_data[k] = str(v)
+                    else:
+                        payload_data[k] = v
+            req_obj = {"data": payload_data, "operation": operation, "oid": oid}
+            max_attempts = 2 if is_read else 1
+            for attempt in range(max_attempts):
+                body = self._encrypt_payload(json.dumps(req_obj, separators=(",", ":")) + "\r\n", is_login=False)
+                try:
+                    status, _, _, raw = self._http("/cgi_gdpr?9", method="POST", body=body)
+                except (http.client.RemoteDisconnected, urllib.error.URLError, OSError) as exc:
+                    if attempt + 1 < max_attempts and self._password:
+                        self.login(self._password, self._username)
+                        continue
+                    raise TPLinkAPIError(f"Erro HTTP em DM {oid} ({operation}): {exc}") from exc
+
+                if status in (401, 403, 406) and self._password and attempt == 0:
+                    self.login(self._password, self._username)
+                    if not is_read:
+                        # Para escrita rejeitada por sessão expirada ANTES de executar, tenta uma vez após relogin
+                        body = self._encrypt_payload(json.dumps(req_obj, separators=(",", ":")) + "\r\n", is_login=False)
+                        status, _, _, raw = self._http("/cgi_gdpr?9", method="POST", body=body)
+                    else:
+                        continue
+                if status != 200:
+                    raise TPLinkAPIError(f"DM {oid} ({operation}) falhou: HTTP {status}")
+                dec = self._decrypt_response(raw)
+                try:
+                    return json.loads(dec)
+                except json.JSONDecodeError as exc:
+                    if attempt + 1 < max_attempts and self._password:
+                        self.login(self._password, self._username)
+                        continue
+                    raise TPLinkAPIError(f"Resposta inválida de {oid}: {dec[:300]}") from exc
+            raise TPLinkAPIError(f"Falha inesperada em DM {oid}")
 
     # --- Helpers de alto nível ---
 
     def ensure_ssh_enabled(self, lifetime: int = 7200, force_restart: bool = False) -> Dict[str, Any]:
         """Habilita (ou reinicia) o SSH local (porta 22) via DEV2_SSH_CFG (requer login admin)."""
-        if force_restart:
+        safe_life = max(0, min(7200, int(lifetime)))
+        if not force_restart:
+            try:
+                cur = self.dm("DEV2_SSH_CFG", "go", {"stack": "0,0,0,0,0,0"}).get("data", {})
+                if str(cur.get("localEnabled")) == "1":
+                    return {"success": True, "already_enabled": True, "data": cur}
+            except Exception:
+                pass
+        else:
             self.dm("DEV2_SSH_CFG", "so", {"stack": "0,0,0,0,0,0", "localEnabled": "0"})
             time.sleep(0.4)
         return self.dm(
@@ -361,7 +432,7 @@ class TPLinkGDPRClient:
             {
                 "stack": "0,0,0,0,0,0",
                 "localEnabled": "1",
-                "sessionLifeTime": str(lifetime),
+                "sessionLifeTime": str(safe_life),
             },
         )
 
@@ -383,7 +454,15 @@ class TPLinkGDPRClient:
 
     def get_serving_cells(self) -> List[Dict[str, Any]]:
         cells = self.dm("DEV2_LTE_SERVING_CELL_INFO", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
-        return [c for c in cells if c.get("cellConnectionStatus") == "1" or c.get("PCI")]
+        out: List[Dict[str, Any]] = []
+        for c in cells:
+            if c.get("cellConnectionStatus") == "1":
+                out.append(c)
+                continue
+            pci_raw = str(c.get("PCI", "")).strip()
+            if pci_raw.isdigit() and int(pci_raw) >= 0:
+                out.append(c)
+        return out
 
     def get_web_locks(self) -> Dict[str, Any]:
         return {
