@@ -186,10 +186,18 @@ class PersistentSSHBridge:
                 self.last_error = str(exc)
                 if self.api is not None:
                     try:
-                        self.api.ensure_ssh_enabled(lifetime=7200, force_restart=True)
-                        time.sleep(0.8)
-                        self._spawn()
-                        return
+                        # Primeiro apenas ativa SSH se estiver desativado (pós-reboot) sem derrubar Dropbear
+                        self.api.ensure_ssh_enabled(lifetime=7200, force_restart=False)
+                        time.sleep(0.6)
+                        try:
+                            self._spawn()
+                            return
+                        except SSHError:
+                            # Fallback: reinicia Dropbear somente se continuar recusando
+                            self.api.ensure_ssh_enabled(lifetime=7200, force_restart=True)
+                            time.sleep(0.9)
+                            self._spawn()
+                            return
                     except Exception as exc2:
                         self.last_error = f"{exc} | auto-enable SSH: {exc2}"
                 raise SSHError(self.last_error)
@@ -255,7 +263,8 @@ class PersistentSSHBridge:
         parts: List[str] = []
         for idx, cmd in enumerate(commands):
             q = "'" + cmd.replace("'", "'\"'\"'") + "'"
-            parts.append(f'echo "__ATB_{idx}__"; mipc_wan_cli --at_cmd {q}; echo "__ATE_{idx}__"')
+            # Usa mobile_cli send_at_cmd em vez de mipc_wan_cli --at_cmd (mipc_wan_cli abre/fecha ttyCMIPC6 e fecha ccmni2/5G!)
+            parts.append(f'echo "__ATB_{idx}__"; /usr/sbin/mobile_cli send_at_cmd {q}; echo "__ATE_{idx}__"')
             if sleep_after and idx in sleep_after:
                 parts.append(f"sleep {sleep_after[idx]}")
         raw = self.run_shell("\n".join(parts), timeout=timeout)
@@ -353,6 +362,10 @@ class UbusListenerThread:
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            # Aguarda a ponte SSH principal estar conectada para não disputar handshake/rate-limit no boot
+            if not self.bridge.connected:
+                time.sleep(2.5)
+                continue
             askpass = None
             try:
                 askpass = _create_askpass_file(self.bridge.password)
@@ -371,7 +384,9 @@ class UbusListenerThread:
                 self._proc = proc
                 assert proc.stdin is not None and proc.stdout is not None
                 topics_str = " ".join(self.TOPICS)
-                proc.stdin.write(f"killall ubus 2>/dev/null; ubus listen {topics_str}\n".encode("utf-8"))
+                # NUNCA usar `killall ubus` (mata chamadas ubus call modem_pdn do firmware e derruba o 5G!)
+                # `exec ubus listen` garante que apenas este listener encerra junto com a sessão SSH.
+                proc.stdin.write(f"exec ubus listen {topics_str}\n".encode("utf-8"))
                 proc.stdin.flush()
                 self.running = True
 

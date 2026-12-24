@@ -114,10 +114,25 @@ async def _telemetry_loop() -> None:
     tick = 0
     while True:
         try:
-            # Em modo Starlink ativo, força polling rápido de 1s
-            interval = 1.0 if starlink_svc.active else max(1.0, min(15.0, state.poll_interval))
-            include_extra = (tick % 2 == 0) or (not starlink_svc.active)
-            tel = await asyncio.to_thread(modem_svc.collect_telemetry, False, include_extra)
+            now = time.time()
+            has_ui = bool(state.ws_clients) or (state.recording_session_id is not None) or starlink_svc.active
+            # Sem UI conectada: apenas polling passivo (/proc + /sys + fan/guards) a cada 5s, ZERO acesso AT/MIPC!
+            if not has_ui:
+                interval = 5.0
+                include_at = False
+                include_extra = False
+            elif starlink_svc.active:
+                interval = 2.0
+                include_at = True
+                include_extra = False
+            else:
+                interval = max(2.0, min(15.0, state.poll_interval))
+                # AT leve no máximo a cada 15s (evita saturar ttyCMIPC6 / atcid e derrubar 5G!)
+                include_at = (now - modem_svc._last_at_ts) >= 15.0
+                # RF extra (QNWCFG/MIMO/ESBP) no máximo a cada 60s e nunca no 1º tick de boot
+                include_extra = (tick > 0) and ((now - modem_svc._last_extra_ts) >= 60.0)
+
+            tel = await asyncio.to_thread(modem_svc.collect_telemetry, False, include_extra, include_at)
             dev_up = (tel.get("web") or {}).get("device", {}).get("upTime")
             up_int = int(dev_up) if str(dev_up or "").isdigit() else None
             fan_st = await asyncio.to_thread(
@@ -472,15 +487,24 @@ async def update_settings(req: SettingsUpdate):
 @app.get("/api/telemetry", dependencies=[Depends(check_pin)])
 async def get_telemetry_now(fresh: bool = False):
     if fresh or not state.last_telemetry:
-        tel = await asyncio.to_thread(modem_svc.collect_telemetry, True, True)
-        tel["fan"] = await asyncio.to_thread(
-            fan_svc.evaluate_telemetry,
-            tel.get("thermals") or {},
-            tel.pop("_fan_tpled_raw", ""),
-            tel.pop("_fan_rpm_raw", ""),
-        )
-        tel["starlink"] = await asyncio.to_thread(starlink_svc.process_telemetry, tel)
-        state.last_telemetry = tel
+        try:
+            tel = await asyncio.to_thread(modem_svc.collect_telemetry, True, fresh, True)
+            dev_up = (tel.get("web") or {}).get("device", {}).get("upTime")
+            up_int = int(dev_up) if str(dev_up or "").isdigit() else None
+            tel["fan"] = await asyncio.to_thread(
+                fan_svc.evaluate_telemetry,
+                tel.get("thermals") or {},
+                tel.pop("_fan_tpled_raw", ""),
+                tel.pop("_fan_rpm_raw", ""),
+                up_int,
+            )
+            tel["wifi_160_guard"] = wifi_svc.get_guard_status()
+            tel["boot_reapply"] = sys_svc.get_boot_reapply_status()
+            tel["boot_all"] = _get_boot_all_status()
+            tel["starlink"] = await asyncio.to_thread(starlink_svc.process_telemetry, tel)
+            state.last_telemetry = tel
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Roteador indisponível ou reconectando: {exc}")
     return state.last_telemetry
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import random
 import re
@@ -190,7 +191,7 @@ class TPLinkGDPRClient:
 
     def _http(self, path: str, method: str = "GET", body: Optional[str] = None) -> tuple[int, dict, str]:
         url = f"{self.base}{path}"
-        headers = {"Referer": self._referer}
+        headers = {"Referer": self._referer, "Connection": "close"}
         if self.cookie:
             headers["Cookie"] = self.cookie
         if self.token:
@@ -282,8 +283,23 @@ class TPLinkGDPRClient:
                 for k, v in data.items():
                     pdata[k] = str(v) if isinstance(v, (int, float)) else v
             req = {"data": pdata, "operation": operation, "oid": oid}
-            st, _, raw = self._http("/cgi_gdpr?9", "POST", self._encrypt(json.dumps(req, separators=(",", ":")) + "\r\n", is_login=False))
+            try:
+                st, _, raw = self._http(
+                    "/cgi_gdpr?9",
+                    "POST",
+                    self._encrypt(json.dumps(req, separators=(",", ":")) + "\r\n", is_login=False),
+                )
+            except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError) as exc:
+                self.cookie = ""
+                self.token = ""
+                if _retry:
+                    time.sleep(0.3)
+                    self.login()
+                    return self.dm(oid, operation, data, _retry=False)
+                raise TPLinkAPIError(f"Conexão perdida em {oid}: {exc}")
             if st in (401, 403, 406) and _retry:
+                self.cookie = ""
+                self.token = ""
                 self.login()
                 return self.dm(oid, operation, data, _retry=False)
             if st != 200:
@@ -293,11 +309,20 @@ class TPLinkGDPRClient:
                 return json.loads(dec)
             except json.JSONDecodeError:
                 if _retry:
+                    self.cookie = ""
+                    self.token = ""
                     self.login()
                     return self.dm(oid, operation, data, _retry=False)
                 raise TPLinkAPIError(f"Resposta inválida de {oid}: {dec[:200]}")
 
     def ensure_ssh_enabled(self, lifetime: int = 7200, force_restart: bool = False) -> Dict[str, Any]:
+        if not force_restart:
+            try:
+                cur = self.dm("DEV2_SSH_CFG", "go", {"stack": "0,0,0,0,0,0"}).get("data", {})
+                if cur.get("localEnabled") == "1":
+                    return {"success": True, "already_enabled": True}
+            except Exception:
+                pass
         if force_restart:
             self.dm("DEV2_SSH_CFG", "so", {"stack": "0,0,0,0,0,0", "localEnabled": "0"})
             time.sleep(0.4)

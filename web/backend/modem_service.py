@@ -139,84 +139,178 @@ class ModemService:
         self.ssh = ssh
         self.api = api
         self._last_web_ts = 0.0
+        self._last_at_ts = 0.0
+        self._last_extra_ts = 0.0
         self._cached_web: Dict[str, Any] = {}
+        self._cached_at: Dict[str, Any] = {
+            "rat_active": None,
+            "rat_pref": None,
+            "e5g_opt": None,
+            "reg_4g": None,
+            "reg_5g": None,
+            "cereg_raw": "",
+            "c5greg_raw": "",
+            "csq_raw": "",
+            "cops_raw": "",
+            "lock": {"enabled": False, "raw": ""},
+            "bands": {},
+            "cells": [],
+        }
+        self._cached_extra_rf: Dict[str, Any] = {}
         self._prev_cpu: Optional[tuple[int, int]] = None
         self._prev_net: Optional[tuple[float, int, int]] = None
 
-    # --- Telemetria unificada rápida (1 única chamada SSH!) ---
+    # --- Telemetria unificada segura (passiva /proc+/sys + AT espaçado de baixa contenção) ---
 
-    def collect_telemetry(self, include_web: bool = False, include_extra_rf: bool = True) -> Dict[str, Any]:
+    def collect_telemetry(
+        self,
+        include_web: bool = False,
+        include_extra_rf: bool = False,
+        include_at: bool = True,
+    ) -> Dict[str, Any]:
         ts = time.time()
+        # Leitura passiva 100% Linux/sysfs (ZERO acesso ao barramento MIPC/atcid do modem!)
         shell_parts = [
-            'echo "__B_ERAT__"; mipc_wan_cli --at_cmd "AT+ERAT?"',
-            'echo "__B_LCK__"; mipc_wan_cli --at_cmd "AT+EMMCHLCK?"',
-            'echo "__B_CEREG__"; mipc_wan_cli --at_cmd "AT+CEREG?"',
-            'echo "__B_C5G__"; mipc_wan_cli --at_cmd "AT+C5GREG?"',
-            'echo "__B_CSQ__"; mipc_wan_cli --at_cmd "AT+CSQ"',
-            'echo "__B_COPS__"; mipc_wan_cli --at_cmd "AT+COPS?"',
-            'echo "__B_ECELL__"; mipc_wan_cli --at_cmd "AT+ECELL"',
-            'echo "__B_EPBSEH__"; mipc_wan_cli --at_cmd "AT+EPBSEH?"',
-            'echo "__B_5GOPT__"; mipc_wan_cli --at_cmd "AT+E5GOPT?"',
-            'echo "__B_IP__"; /sbin/ifconfig ccmni2 2>/dev/null | grep -E "inet |inet6 "',
+            'echo "__B_IP__"; for c in ccmni0 ccmni1 ccmni2 ccmni3 ccmni4 ccmni5; do out=$(/sbin/ifconfig $c 2>/dev/null | grep -E "inet |inet6 "); [ -n "$out" ] && echo "IF=$c" && echo "$out"; done',
             'echo "__B_MDOG__"; pidof mobiledog 2>/dev/null || true',
             'echo "__B_THERM__"; for z in /sys/class/thermal/thermal_zone*; do echo "$(basename $z):$(cat $z/type 2>/dev/null):$(cat $z/temp 2>/dev/null)"; done',
-            'echo "__B_SYS__"; head -n 1 /proc/stat; grep -E "^(MemTotal|MemFree|MemAvailable|Buffers|Cached):" /proc/meminfo; grep "ccmni2:" /proc/net/dev 2>/dev/null || true; echo "CPU_KHZ:$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null)"; echo "CPU_GOV:$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)"; echo "CT_CNT:$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)"; echo "CT_MAX:$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null)"',
-            'echo "__B_PORTS__"; for p in eth0 eth1 ra0 rai0 ccmni2; do echo "$p:$(cat /sys/class/net/$p/operstate 2>/dev/null):$(cat /sys/class/net/$p/carrier 2>/dev/null)"; done',
+            'echo "__B_SYS__"; head -n 1 /proc/stat; grep -E "^(MemTotal|MemFree|MemAvailable|Buffers|Cached):" /proc/meminfo; grep -E "ccmni[0-5]:" /proc/net/dev 2>/dev/null || true; echo "CPU_KHZ:$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null)"; echo "CPU_GOV:$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)"; echo "CT_CNT:$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)"; echo "CT_MAX:$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null)"',
+            'echo "__B_PORTS__"; for p in eth0 eth1 ra0 rai0 ccmni2 ccmni3; do echo "$p:$(cat /sys/class/net/$p/operstate 2>/dev/null):$(cat /sys/class/net/$p/carrier 2>/dev/null)"; done',
             'echo "__B_FAN__"; grep "^FAN" /proc/tp_led 2>/dev/null || true',
             'echo "__B_FANRPM__"; cat /proc/fan-speed/*/speed 2>/dev/null || true',
             'echo "__B_WSTAT0__"; /usr/sbin/iwpriv ra0 stat 2>/dev/null | grep -E "CurrentTemperature|Channel Utilization|PER=" || true',
             'echo "__B_WSTAT1__"; /usr/sbin/iwpriv rai0 stat 2>/dev/null | grep -E "CurrentTemperature|Channel Utilization|PER=" || true',
         ]
+        # Consultas AT leves via mobile_cli send_at_cmd (NUNCA usar mipc_wan_cli --at_cmd: abre/fecha ttyCMIPC6 e derruba ccmni2/5G!)
+        if include_at:
+            shell_parts.extend(
+                [
+                    'echo "__B_ERAT__"; /usr/sbin/mobile_cli send_at_cmd "AT+ERAT?"',
+                    'echo "__B_LCK__"; /usr/sbin/mobile_cli send_at_cmd "AT+EMMCHLCK?"',
+                    'echo "__B_CEREG__"; /usr/sbin/mobile_cli send_at_cmd "AT+CEREG?"',
+                    'echo "__B_C5G__"; /usr/sbin/mobile_cli send_at_cmd "AT+C5GREG?"',
+                    'echo "__B_ECELL__"; /usr/sbin/mobile_cli send_at_cmd "AT+ECELL"',
+                    'echo "__B_EPBSEH__"; /usr/sbin/mobile_cli send_at_cmd "AT+EPBSEH?"',
+                ]
+            )
         if include_extra_rf:
             shell_parts.extend(
                 [
-                    'echo "__B_LRSRP__"; mipc_wan_cli --at_cmd \'AT+QNWCFG="lte_rsrp"\'',
-                    'echo "__B_LSINR__"; mipc_wan_cli --at_cmd \'AT+QNWCFG="lte_sinr"\'',
-                    'echo "__B_NRSRP__"; mipc_wan_cli --at_cmd \'AT+QNWCFG="nr5g_ssb_rsrp"\'',
-                    'echo "__B_NSINR__"; mipc_wan_cli --at_cmd \'AT+QNWCFG="nr5g_ssb_sinr"\'',
-                    'echo "__B_LAMBR__"; mipc_wan_cli --at_cmd \'AT+QNWCFG="lte_ambr"\'',
-                    'echo "__B_NAMBR__"; mipc_wan_cli --at_cmd \'AT+QNWCFG="nr5g_ambr"\'',
-                    'echo "__B_LTPUT__"; mipc_wan_cli --at_cmd \'AT+QNWCFG="lte_throughput_info"\'',
-                    'echo "__B_NTPUT__"; mipc_wan_cli --at_cmd \'AT+QNWCFG="nr5g_throughput_info"\'',
-                    'echo "__B_ERRC__"; mipc_wan_cli --at_cmd \'AT+QNWCFG="errc_nr_meas"\'',
+                    'echo "__B_5GOPT__"; /usr/sbin/mobile_cli send_at_cmd "AT+E5GOPT?"',
+                    'echo "__B_CSQ__"; /usr/sbin/mobile_cli send_at_cmd "AT+CSQ"',
+                    'echo "__B_COPS__"; /usr/sbin/mobile_cli send_at_cmd "AT+COPS?"',
+                    'echo "__B_LRSRP__"; /usr/sbin/mobile_cli send_at_cmd \'AT+QNWCFG="lte_rsrp"\'',
+                    'echo "__B_LSINR__"; /usr/sbin/mobile_cli send_at_cmd \'AT+QNWCFG="lte_sinr"\'',
+                    'echo "__B_NRSRP__"; /usr/sbin/mobile_cli send_at_cmd \'AT+QNWCFG="nr5g_ssb_rsrp"\'',
+                    'echo "__B_NSINR__"; /usr/sbin/mobile_cli send_at_cmd \'AT+QNWCFG="nr5g_ssb_sinr"\'',
+                    'echo "__B_LAMBR__"; /usr/sbin/mobile_cli send_at_cmd \'AT+QNWCFG="lte_ambr"\'',
+                    'echo "__B_NAMBR__"; /usr/sbin/mobile_cli send_at_cmd \'AT+QNWCFG="nr5g_ambr"\'',
+                    'echo "__B_LTPUT__"; /usr/sbin/mobile_cli send_at_cmd \'AT+QNWCFG="lte_throughput_info"\'',
+                    'echo "__B_NTPUT__"; /usr/sbin/mobile_cli send_at_cmd \'AT+QNWCFG="nr5g_throughput_info"\'',
+                    'echo "__B_ERRC__"; /usr/sbin/mobile_cli send_at_cmd \'AT+QNWCFG="errc_nr_meas"\'',
                     'echo "__B_CA__"; /usr/sbin/mobile_cli get_modem_ca_band_info 2>/dev/null || true',
-                    'echo "__B_MIMO4__"; mipc_wan_cli --at_cmd \'AT+EGMC=0,"rx_mimo_set"\'',
-                    'echo "__B_MIMO5__"; mipc_wan_cli --at_cmd \'AT+ESBP=8,"SBP_NR_SA_RX_DOWNGRADE"\'',
-                    'echo "__B_EFD__"; mipc_wan_cli --at_cmd "AT+EFD?"',
-                    'echo "__B_EPRATL__"; mipc_wan_cli --at_cmd "AT+EPRATL?"',
-                    'echo "__B_CSCON__"; mipc_wan_cli --at_cmd "AT+CSCON?"',
+                    'echo "__B_MIMO4__"; /usr/sbin/mobile_cli send_at_cmd \'AT+EGMC=0,"rx_mimo_set"\'',
+                    'echo "__B_MIMO5__"; /usr/sbin/mobile_cli send_at_cmd \'AT+ESBP=8,"SBP_NR_SA_RX_DOWNGRADE"\'',
+                    'echo "__B_EFD__"; /usr/sbin/mobile_cli send_at_cmd "AT+EFD?"',
+                    'echo "__B_EPRATL__"; /usr/sbin/mobile_cli send_at_cmd "AT+EPRATL?"',
+                    'echo "__B_CSCON__"; /usr/sbin/mobile_cli send_at_cmd "AT+CSCON?"',
                 ]
             )
         shell_parts.append('echo "__B_END__"')
-        raw = self.ssh.run_shell("\n".join(shell_parts), timeout=20.0)
+        raw = self.ssh.run_shell("\n".join(shell_parts), timeout=25.0)
 
         def sec(name: str, clean_at: bool = True) -> str:
             m = re.search(rf"__B_{name}__\s*(.*?)(?=__B_[A-Z0-9_]+__|$)", raw, re.S)
             val = m.group(1) if m else ""
             return self.ssh.clean_at(val) if clean_at else val.strip()
 
-        erat_raw = sec("ERAT")
-        rat_active = rat_pref = None
-        m_rat = re.search(r"\+ERAT:\s*(\d+),(\d+),(\d+)", erat_raw)
-        if m_rat:
-            rat_active, rat_pref = int(m_rat.group(1)), int(m_rat.group(3))
-
-        cereg_raw = sec("CEREG")
-        c5g_raw = sec("C5G")
-        csq_raw = sec("CSQ")
-        cops_raw = sec("COPS")
-        lck_raw = sec("LCK")
-        ecell_raw = sec("ECELL")
-        epbseh_raw = sec("EPBSEH")
-        e5g_raw = sec("5GOPT")
         ip_raw = sec("IP", clean_at=False)
         mdog_raw = sec("MDOG", clean_at=False)
         therm_raw = sec("THERM", clean_at=False)
 
-        cells = parse_ecell(ecell_raw)
-        bands = decode_epbseh_response(epbseh_raw)
+        if include_at:
+            self._last_at_ts = ts
+            erat_raw = sec("ERAT")
+            m_rat = re.search(r"\+ERAT:\s*(\d+),(\d+),(\d+)", erat_raw)
+            if m_rat:
+                self._cached_at["rat_active"] = int(m_rat.group(1))
+                self._cached_at["rat_pref"] = int(m_rat.group(3))
 
-        # Parse IPv4/IPv6 de ccmni2
+            cereg_raw = sec("CEREG")
+            c5g_raw = sec("C5G")
+            lck_raw = sec("LCK")
+            ecell_raw = sec("ECELL")
+            epbseh_raw = sec("EPBSEH")
+
+            self._cached_at["cereg_raw"] = cereg_raw
+            self._cached_at["c5greg_raw"] = c5g_raw
+            m_r4 = re.search(r"\+CEREG:\s*\d+,(\d+)", cereg_raw)
+            if m_r4:
+                self._cached_at["reg_4g"] = int(m_r4.group(1))
+            m_r5 = re.search(r"\+C5GREG:\s*\d+,(\d+)", c5g_raw)
+            if m_r5:
+                self._cached_at["reg_5g"] = int(m_r5.group(1))
+
+            lock_state: Dict[str, Any] = {"enabled": False, "raw": lck_raw.splitlines()[0] if lck_raw else ""}
+            m_lck = re.search(r"\+EMMCHLCK:\s*1,(\d+),(\d+),(\d+),(\d*),(\d+)", lck_raw)
+            if m_lck:
+                lock_state = {
+                    "enabled": True,
+                    "rat": int(m_lck.group(1)),
+                    "gsm1900": int(m_lck.group(2)),
+                    "earfcn": int(m_lck.group(3)),
+                    "pci": int(m_lck.group(4)) if m_lck.group(4).isdigit() else None,
+                    "mode": int(m_lck.group(5)),
+                    "raw": m_lck.group(0),
+                }
+            self._cached_at["lock"] = lock_state
+            parsed_cells = parse_ecell(ecell_raw)
+            if parsed_cells or ecell_raw:
+                self._cached_at["cells"] = parsed_cells
+            parsed_bands = decode_epbseh_response(epbseh_raw)
+            if parsed_bands:
+                self._cached_at["bands"] = parsed_bands
+
+        if include_extra_rf:
+            self._last_extra_ts = ts
+            e5g_raw = sec("5GOPT")
+            m_5g = re.search(r"\+E5GOPT:\s*(\d+)", e5g_raw)
+            if m_5g:
+                self._cached_at["e5g_opt"] = int(m_5g.group(1))
+            self._cached_at["csq_raw"] = sec("CSQ")
+            self._cached_at["cops_raw"] = sec("COPS")
+            self._cached_extra_rf = {
+                "lte_rsrp_chains": sec("LRSRP"),
+                "lte_sinr_chains": sec("LSINR"),
+                "nr_ssb_rsrp_chains": sec("NRSRP"),
+                "nr_ssb_sinr_chains": sec("NSINR"),
+                "lte_ambr": sec("LAMBR"),
+                "nr_ambr": sec("NAMBR"),
+                "lte_throughput": sec("LTPUT"),
+                "nr_throughput": sec("NTPUT"),
+                "errc_nr_meas": sec("ERRC"),
+                "ca_band_info": sec("CA", clean_at=False),
+                "lte_mimo": sec("MIMO4"),
+                "nr_mimo_downgrade": sec("MIMO5"),
+                "fast_dormancy": sec("EFD"),
+                "epratl": sec("EPRATL"),
+                "rrc_state": sec("CSCON"),
+            }
+
+        rat_active = self._cached_at["rat_active"]
+        rat_pref = self._cached_at["rat_pref"]
+        e5g_opt = self._cached_at["e5g_opt"]
+        reg_4g = self._cached_at["reg_4g"]
+        reg_5g = self._cached_at["reg_5g"]
+        cereg_raw = self._cached_at["cereg_raw"]
+        c5g_raw = self._cached_at["c5greg_raw"]
+        csq_raw = self._cached_at["csq_raw"]
+        cops_raw = self._cached_at["cops_raw"]
+        lock_state = self._cached_at["lock"]
+        bands = self._cached_at["bands"]
+        cells = list(self._cached_at["cells"])
+
+        # Parse IPv4/IPv6 de qualquer interface ccmni ativa (ccmni0..ccmni5)
         m_v4 = re.search(r"inet addr:([0-9.]+)", ip_raw)
         ipv4 = m_v4.group(1) if m_v4 else ""
         ipv6s = re.findall(r"inet6 addr:\s*([0-9a-fA-F:]+)/", ip_raw)
@@ -233,7 +327,7 @@ class ModemService:
                     c_val = round(int(tval) / 1000.0, 1)
                     thermals[ztype] = None if c_val < -50 else c_val
 
-        # Parse CPU %, RAM % e Mbps WAN de __B_SYS__
+        # Parse CPU %, RAM % e Mbps WAN somando interfaces ccmni0..5
         sys_raw = sec("SYS", clean_at=False)
         cpu_pct: Optional[float] = None
         cpu_mhz: Optional[int] = None
@@ -278,10 +372,11 @@ class ModemService:
                 mem_buf_kb = int(ln.split()[1])
             elif ln.startswith("Cached:"):
                 mem_cache_kb = int(ln.split()[1])
-            elif "ccmni2:" in ln:
-                after = ln.split("ccmni2:", 1)[1].split()
-                if len(after) >= 9:
-                    rx_bytes, tx_bytes = int(after[0]), int(after[8])
+            elif re.search(r"ccmni[0-5]:", ln):
+                after = ln.split(":", 1)[1].split()
+                if len(after) >= 9 and after[0].isdigit() and after[8].isdigit():
+                    rx_bytes += int(after[0])
+                    tx_bytes += int(after[8])
 
         avail = mem_avail_kb if mem_avail_kb > 0 else (mem_free_kb + mem_buf_kb + mem_cache_kb)
         mem_used_kb = max(0, mem_total_kb - avail)
@@ -338,53 +433,7 @@ class ModemService:
         fan_tpled_raw = sec("FAN", clean_at=False)
         fan_rpm_raw = sec("FANRPM", clean_at=False)
 
-        # Parse EMMCHLCK
-        lock_state: Dict[str, Any] = {"enabled": False, "raw": lck_raw.splitlines()[0] if lck_raw else ""}
-        m_lck = re.search(r"\+EMMCHLCK:\s*1,(\d+),(\d+),(\d+),(\d*),(\d+)", lck_raw)
-        if m_lck:
-            lock_state = {
-                "enabled": True,
-                "rat": int(m_lck.group(1)),
-                "gsm1900": int(m_lck.group(2)),
-                "earfcn": int(m_lck.group(3)),
-                "pci": int(m_lck.group(4)) if m_lck.group(4).isdigit() else None,
-                "mode": int(m_lck.group(5)),
-                "raw": m_lck.group(0),
-            }
-
-        # Parse registro
-        reg_4g = None
-        m_r4 = re.search(r"\+CEREG:\s*\d+,(\d+)", cereg_raw)
-        if m_r4:
-            reg_4g = int(m_r4.group(1))
-        reg_5g = None
-        m_r5 = re.search(r"\+C5GREG:\s*\d+,(\d+)", c5g_raw)
-        if m_r5:
-            reg_5g = int(m_r5.group(1))
-
-        # Parse 5G opt
-        m_5g = re.search(r"\+E5GOPT:\s*(\d+)", e5g_raw)
-        e5g_opt = int(m_5g.group(1)) if m_5g else None
-
-        extra_rf: Dict[str, Any] = {}
-        if include_extra_rf:
-            extra_rf = {
-                "lte_rsrp_chains": sec("LRSRP"),
-                "lte_sinr_chains": sec("LSINR"),
-                "nr_ssb_rsrp_chains": sec("NRSRP"),
-                "nr_ssb_sinr_chains": sec("NSINR"),
-                "lte_ambr": sec("LAMBR"),
-                "nr_ambr": sec("NAMBR"),
-                "lte_throughput": sec("LTPUT"),
-                "nr_throughput": sec("NTPUT"),
-                "errc_nr_meas": sec("ERRC"),
-                "ca_band_info": sec("CA", clean_at=False),
-                "lte_mimo": sec("MIMO4"),
-                "nr_mimo_downgrade": sec("MIMO5"),
-                "fast_dormancy": sec("EFD"),
-                "epratl": sec("EPRATL"),
-                "rrc_state": sec("CSCON"),
-            }
+        extra_rf = dict(self._cached_extra_rf)
 
         # Snapshot da API web (atualiza a cada ~8s ou quando solicitado)
         if include_web or (ts - self._last_web_ts > 8.0):
@@ -393,6 +442,51 @@ class ModemService:
                 self._last_web_ts = ts
             except Exception as exc:
                 self._cached_web = {"error": str(exc)}
+
+        # Fallback passivo de IPv4/IPv6 e célula servidora via TR-181 (evita depender de AT no 1º tick!)
+        web_link = self._cached_web.get("link") or {}
+        if not ipv4 and web_link.get("ipv4"):
+            ipv4 = str(web_link.get("ipv4"))
+        if not ipv6 and web_link.get("ipv6"):
+            ipv6 = str(web_link.get("ipv6"))
+
+        if not cells and isinstance(self._cached_web.get("serving_cells"), list):
+            for wc in self._cached_web["serving_cells"]:
+                nt = str(wc.get("networkType", ""))
+                is_nr = nt in ("7", "8") or str(wc.get("SSRSRP") or "0") != "0"
+                rsrp_raw = wc.get("SSRSRP") if is_nr else wc.get("RSRP")
+                rsrq_raw = wc.get("SSRSRQ") if is_nr else wc.get("RSRQ")
+                sinr_raw = wc.get("SSSINR") if is_nr else wc.get("SNR")
+                arfcn_v = int(wc["ARFCN"]) if str(wc.get("ARFCN", "")).isdigit() else None
+                pci_v = int(wc["PCI"]) if str(wc.get("PCI", "")).isdigit() else None
+                m_plmn = re.search(r"PLMN:(\d{5,6})", str(wc.get("ENCGI", "")))
+                plmn_s = m_plmn.group(1) if m_plmn else ""
+                mcc_s, mnc_s = (plmn_s[:3], plmn_s[3:]) if len(plmn_s) >= 5 else ("", "")
+                band_s = f"n{wc.get('band')}" if is_nr and wc.get("band") else (f"B{wc.get('band')}" if wc.get("band") else "?")
+                cells.append(
+                    {
+                        "is_serving": True,
+                        "rat": 11 if is_nr else 7,
+                        "rat_name": "5G NR" if is_nr else "4G LTE",
+                        "cell_id": str(wc.get("cid") or ""),
+                        "enb_id": str(wc.get("nodeBId") or ""),
+                        "sector_id": "",
+                        "tac": str(wc.get("TAC") or ""),
+                        "mcc": mcc_s,
+                        "mnc": mnc_s,
+                        "plmn": plmn_s,
+                        "operator": plmn_to_operator(mcc_s, mnc_s),
+                        "pci": pci_v,
+                        "arfcn": arfcn_v,
+                        "band": band_s,
+                        "freq_mhz": float(wc["downFreq"]) if str(wc.get("downFreq", "")).replace(".", "", 1).isdigit() else None,
+                        "rsrp": float(rsrp_raw) if str(rsrp_raw or "").lstrip("-").replace(".", "", 1).isdigit() else None,
+                        "rsrq": float(rsrq_raw) if str(rsrq_raw or "").lstrip("-").replace(".", "", 1).isdigit() else None,
+                        "sinr": float(sinr_raw) if str(sinr_raw or "").lstrip("-").replace(".", "", 1).isdigit() else None,
+                    }
+                )
+            if cells and rat_active is None:
+                rat_active = cells[0]["rat"]
 
         serving = next((c for c in cells if c["is_serving"]), cells[0] if cells else None)
 
@@ -686,7 +780,7 @@ class ModemService:
     def test_gnss(self) -> str:
         return self.ssh.run_shell(
             'cat /sys/class/thermal/thermal_zone21/type /sys/class/thermal/thermal_zone21/temp 2>/dev/null; '
-            'mipc_wan_cli --at_cmd "AT+QGGNSSCN?" 2>&1'
+            '/usr/sbin/mobile_cli send_at_cmd "AT+QGGNSSCN?" 2>&1'
         )
 
     def send_at_via_atcid(self, at_cmd: str) -> str:

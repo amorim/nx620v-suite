@@ -305,13 +305,13 @@ class SystemSuitesService:
 
     def get_pdn_rrc_status(self) -> Dict[str, Any]:
         shell = (
-            'echo "__P_CSCON__"; mipc_wan_cli --at_cmd "AT+CSCON?" 2>&1; '
-            'echo "__P_CEMODE__"; mipc_wan_cli --at_cmd "AT+CEMODE?" 2>&1; '
-            'echo "__P_CGDCONT__"; mipc_wan_cli --at_cmd "AT+CGDCONT?" 2>&1; '
-            'echo "__P_CGACT__"; mipc_wan_cli --at_cmd "AT+CGACT?" 2>&1; '
-            'echo "__P_CGPADDR__"; mipc_wan_cli --at_cmd "AT+CGPADDR" 2>&1; '
-            'echo "__P_IMS__"; mipc_wan_cli --ims_get_status 2>&1; '
-            'echo "__P_DATA__"; mipc_wan_cli --data_call_get 2>&1; '
+            'echo "__P_CSCON__"; /usr/sbin/mobile_cli send_at_cmd "AT+CSCON?" 2>&1; '
+            'echo "__P_CEMODE__"; /usr/sbin/mobile_cli send_at_cmd "AT+CEMODE?" 2>&1; '
+            'echo "__P_CGDCONT__"; /usr/sbin/mobile_cli send_at_cmd "AT+CGDCONT?" 2>&1; '
+            'echo "__P_CGACT__"; /usr/sbin/mobile_cli send_at_cmd "AT+CGACT?" 2>&1; '
+            'echo "__P_CGPADDR__"; /usr/sbin/mobile_cli send_at_cmd "AT+CGPADDR" 2>&1; '
+            'echo "__P_IMS__"; /usr/sbin/mobile_cli get_ims_switch 2>&1; '
+            'echo "__P_DATA__"; /usr/sbin/mobile_cli get_rt_param 2>&1; '
             'echo "__P_UBUS__"; /bin/ubus call modem_pdn status \'{"apn":"zap.vivo.com.br"}\' 2>&1; '
             'echo "__P_END__"'
         )

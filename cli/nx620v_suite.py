@@ -274,7 +274,7 @@ def interactive_menu(args: argparse.Namespace) -> None:
   7) Alterar opção 5G SA/NSA [AT+E5GOPT]
   8) Scanner de Bandas 4G (descobrir EARFCNs e PCIs na região)
   9) Monitor de Sinal ao Vivo (loop)
- 10) Console AT livre (mipc_wan_cli --at_cmd)
+ 10) Console AT livre (mobile_cli send_at_cmd)
  11) Calculadora RF (EARFCN / NR-ARFCN -> Banda e MHz)
  12) Destravar TUDO e restaurar bandas de fábrica
  13) Salvar host/senha em nx620v_config.json (opcional)
@@ -410,7 +410,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mon = sub.add_parser("monitor", help="Monitor de sinal e célula em tempo real")
     p_mon.add_argument("--interval", type=float, default=3.0, help="Intervalo de atualização em segundos")
 
-    p_at = sub.add_parser("at", help="Envia comando AT bruto via mipc_wan_cli --at_cmd")
+    p_at = sub.add_parser("at", help="Envia comando AT bruto via mobile_cli send_at_cmd")
     p_at.add_argument("at_cmd", help="Comando AT (ex.: AT+ECELL)")
 
     p_calc = sub.add_parser("calc", help="Calculadora offline de EARFCN / NR-ARFCN -> Banda e MHz")

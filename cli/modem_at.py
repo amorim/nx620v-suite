@@ -203,7 +203,7 @@ class RG500LModem:
         for idx, cmd in enumerate(commands):
             script.append(f'echo "___AT_BEGIN_{idx}___"')
             quoted = "'" + cmd.replace("'", "'\"'\"'") + "'"
-            script.append(f"mipc_wan_cli --at_cmd {quoted}")
+            script.append(f"/usr/sbin/mobile_cli send_at_cmd {quoted}")
             script.append(f'echo "___AT_END_{idx}___"')
             if sleep_after and idx in sleep_after:
                 script.append(f"sleep {sleep_after[idx]}")

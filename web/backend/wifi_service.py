@@ -96,6 +96,12 @@ def parse_site_survey(raw: str) -> List[Dict[str, Any]]:
 
 
 def parse_devinfo_5g(raw: str) -> Dict[str, Any]:
+    # Usa o último bloco 5GHz/wdev(0) presente no dmesg sem apagar o ring buffer com `dmesg -c`
+    lines = raw.splitlines()
+    start_idx = -1
+    for idx, ln in enumerate(lines):
+        if "5GHz band" in ln or "wdev(0)" in ln:
+            start_idx = idx
     out: Dict[str, Any] = {
         "bw": None,
         "bw_raw": None,
@@ -104,15 +110,11 @@ def parse_devinfo_5g(raw: str) -> Dict[str, Any]:
         "vht_bw": None,
         "is_160mhz": False,
     }
-    in_5g = False
-    for ln in raw.splitlines():
-        if "5GHz band" in ln or "wdev(0)" in ln:
-            in_5g = True
-            continue
-        if in_5g and "wdev(1)" in ln:
+    if start_idx < 0:
+        return out
+    for ln in lines[start_idx + 1 :]:
+        if "wdev(1)" in ln:
             break
-        if not in_5g:
-            continue
         m_ch = re.search(r"\b(?:ch|channel)\s*:\s*(\d+)", ln)
         if m_ch and out["channel"] is None:
             out["channel"] = int(m_ch.group(1))
@@ -174,7 +176,7 @@ class WifiEngineeringService:
 
     def read_driver_5g(self) -> Dict[str, Any]:
         raw = self.ssh.run_shell(
-            "dmesg -c >/dev/null 2>&1; /usr/sbin/iwpriv rai0 show devinfo >/dev/null 2>&1; dmesg | head -n 45",
+            "/usr/sbin/iwpriv rai0 show devinfo >/dev/null 2>&1; dmesg | tail -n 65",
             timeout=10.0,
         )
         info = parse_devinfo_5g(raw)
@@ -256,7 +258,7 @@ class WifiEngineeringService:
             'echo "__W_RAI0__"; /usr/sbin/iwpriv rai0 stat 2>&1; '
             'echo "__W_MAC0__"; /usr/sbin/iwpriv ra0 get_mac_table 2>&1; '
             'echo "__W_MAC1__"; /usr/sbin/iwpriv rai0 get_mac_table 2>&1; '
-            'echo "__W_DEV5__"; dmesg -c >/dev/null 2>&1; /usr/sbin/iwpriv rai0 show devinfo >/dev/null 2>&1; dmesg | head -n 45; '
+            'echo "__W_DEV5__"; /usr/sbin/iwpriv rai0 show devinfo >/dev/null 2>&1; dmesg | tail -n 65; '
             'echo "__W_END__"'
         )
         raw = self.ssh.run_shell(shell, timeout=15.0)
