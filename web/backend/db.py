@@ -143,6 +143,7 @@ class AppDatabase:
                 "fan_temp_mid": "65",
                 "fan_temp_turbo": "72",
                 "fan_hysteresis": "3",
+                "fan_boot_reapply": "0",
                 "wifi_160_enforce": "0",
                 "wifi_160_channel": "36",
                 "privacy_locked": "0",

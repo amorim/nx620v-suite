@@ -118,17 +118,19 @@ async def _telemetry_loop() -> None:
             interval = 1.0 if starlink_svc.active else max(1.0, min(15.0, state.poll_interval))
             include_extra = (tick % 2 == 0) or (not starlink_svc.active)
             tel = await asyncio.to_thread(modem_svc.collect_telemetry, False, include_extra)
+            dev_up = (tel.get("web") or {}).get("device", {}).get("upTime")
+            up_int = int(dev_up) if str(dev_up or "").isdigit() else None
             fan_st = await asyncio.to_thread(
                 fan_svc.evaluate_telemetry,
                 tel.get("thermals") or {},
                 tel.pop("_fan_tpled_raw", ""),
                 tel.pop("_fan_rpm_raw", ""),
+                up_int,
             )
             tel["fan"] = fan_st
-            dev_up = (tel.get("web") or {}).get("device", {}).get("upTime")
-            up_int = int(dev_up) if str(dev_up or "").isdigit() else None
             tel["wifi_160_guard"] = await asyncio.to_thread(wifi_svc.check_and_enforce_160mhz, up_int)
             tel["boot_reapply"] = await asyncio.to_thread(sys_svc.check_and_reapply_on_boot, up_int)
+            tel["boot_all"] = _get_boot_all_status()
             sl_status = await asyncio.to_thread(starlink_svc.process_telemetry, tel)
             tel["starlink"] = sl_status
             tel["recording_session_id"] = state.recording_session_id
@@ -443,6 +445,7 @@ async def get_bootstrap():
         "fan": fan_svc.get_status(),
         "wifi_160_guard": wifi_svc.get_guard_status(),
         "boot_reapply": sys_svc.get_boot_reapply_status(),
+        "boot_all": _get_boot_all_status(),
         "starlink_passes": db.list_starlink_passes(50),
         "anatel": db.get_anatel_status(),
         "anatel_sync": anatel_svc.sync_state,
@@ -704,6 +707,12 @@ async def fan_config(req: FanConfigReq):
     )
 
 
+@app.post("/api/fan/boot-reapply", dependencies=[Depends(check_pin)])
+async def fan_boot_reapply(req: BootReapplyReq):
+    fan_st = await asyncio.to_thread(fan_svc.set_boot_reapply, req.enabled)
+    return {"fan": fan_st, "boot_all": _get_boot_all_status()}
+
+
 # --- Wi-Fi 6 Engenharia ---
 
 @app.get("/api/wifi/state", dependencies=[Depends(check_pin)])
@@ -907,12 +916,184 @@ async def suites_boot_reapply_status():
 
 @app.post("/api/suites/boot-reapply", dependencies=[Depends(check_pin)])
 async def suites_boot_reapply_toggle(req: BootReapplyReq):
-    return await asyncio.to_thread(sys_svc.set_boot_reapply, req.enabled)
+    br = await asyncio.to_thread(sys_svc.set_boot_reapply, req.enabled)
+    return {**br, "boot_all": _get_boot_all_status()}
 
 
 @app.post("/api/suites/boot-reapply/run", dependencies=[Depends(check_pin)])
 async def suites_boot_reapply_run():
     return await asyncio.to_thread(sys_svc.apply_saved_boot_profile)
+
+
+def _get_boot_all_status() -> Dict[str, Any]:
+    sys_on = sys_svc.get_boot_reapply_status().get("enabled", False)
+    wifi_on = wifi_svc.get_guard_status().get("enabled", False)
+    fan_on = fan_svc.get_status().get("boot_reapply", False)
+    items = {"system": bool(sys_on), "wifi_160": bool(wifi_on), "fan": bool(fan_on)}
+    active_count = sum(1 for v in items.values() if v)
+    return {
+        "all_enabled": active_count == len(items),
+        "any_enabled": active_count > 0,
+        "active_count": active_count,
+        "total": len(items),
+        "items": items,
+    }
+
+
+def _revert_all_mods() -> Dict[str, Any]:
+    steps: Dict[str, Any] = {}
+
+    # 1. Desativar todos os guards pos-boot e modo Starlink
+    try:
+        starlink_svc.active = False
+        starlink_svc._finish_pass_if_open()
+        sys_svc.set_boot_reapply(False)
+        wifi_svc.set_160_guard(False)
+        fan_svc.set_boot_reapply(False)
+        steps["boot_guards"] = {"ok": True, "detail": "Todos os toggles pos-boot e Starlink desativados"}
+    except Exception as exc:
+        steps["boot_guards"] = {"ok": False, "error": str(exc)}
+
+    # 2. Reverter RF / Modem celular (locks, bandas, RAT, 5G SA+NSA, MIMO 4x4, CEMODE, EFD, mobiledog, WAN cfg)
+    try:
+        modem_svc.control_mobiledog("resume")
+        modem_svc.unlock_all(target_rat="auto", restore_bands=True, cycle=False)
+        rf_cmds = [
+            "AT+EGCELLLOCK=0",
+            "AT+E5GOPT=7",
+            'AT+EGMC=1,"rx_mimo_set",1,1,1,1,1,1',
+            'AT+ESBP=6,"SBP_NR_SA_RX_DOWNGRADE",0',
+            "AT+CEMODE=2",
+            "AT+EFD=2,1",
+            "AT+CFUN=4",
+            "AT+CFUN=1",
+        ]
+        rf_out = ssh_bridge.at_batch(rf_cmds, sleep_after={6: 1.5})
+        try:
+            api_client.dm(
+                "DEV2_LTE_WAN_CFG",
+                "so",
+                {
+                    "stack": "1,0,0,0,0,0",
+                    "networkPreferredModeSelected": "5G Preferred",
+                    "dataSwitchStatus": "1",
+                    "roamingEnabled": "1",
+                    "NATEnabled": "1",
+                    "bridgeModeSwitch": "0",
+                    "antennaType": "0",
+                },
+            )
+        except Exception:
+            pass
+        try:
+            apn = db.get_settings().get("starlink_apn") or "zap.vivo.com.br"
+            modem_svc.set_apn_ia(apn, pdp_type=3, roaming_type=3)
+        except Exception:
+            pass
+        steps["rf_modem"] = {"ok": True, "detail": "Locks removidos, bandas/MIMO 4x4/5G Preferred/RF restaurados", "at_count": len(rf_out)}
+    except Exception as exc:
+        steps["rf_modem"] = {"ok": False, "error": str(exc)}
+
+    # 3. Reverter Wi-Fi 6 mods (80 MHz padrao, potencia 100%, radios ligados — preserva SSID e senha)
+    try:
+        try:
+            api_client.dm(
+                "DEV2_ADT_WIFI_COMMON",
+                "so",
+                {
+                    "stack": "1,0,0,0,0,0",
+                    "primaryEnable": "1",
+                    "bandwidth": "Auto",
+                    "transmitPower": "100",
+                    "autoChannel": "1",
+                    "regulatoryDomain": "BR ",
+                },
+            )
+        except Exception:
+            pass
+        try:
+            api_client.dm(
+                "DEV2_ADT_WIFI_COMMON",
+                "so",
+                {
+                    "stack": "2,0,0,0,0,0",
+                    "primaryEnable": "1",
+                    "bandwidth": "80MHz",
+                    "transmitPower": "100",
+                    "autoChannel": "1",
+                    "regulatoryDomain": "BR ",
+                },
+            )
+        except Exception:
+            pass
+        ssh_bridge.run_shell("/usr/sbin/iwpriv rai0 set HtBw=1; /usr/sbin/iwpriv rai0 set VhtBw=1", timeout=10.0)
+        steps["wifi"] = {"ok": True, "detail": "2.4G/5G ligados, 5G em 80 MHz padrao, TxP 100% (SSID/senha preservados)"}
+    except Exception as exc:
+        steps["wifi"] = {"ok": False, "error": str(exc)}
+
+    # 4. Reverter Cooler para controle de fabrica (thermal_engine)
+    try:
+        fan_svc.set_mode("factory")
+        steps["fan"] = {"ok": True, "detail": "Cooler devolvido ao controle de fabrica (thermal_engine)"}
+    except Exception as exc:
+        steps["fan"] = {"ok": False, "error": str(exc)}
+
+    # 5. Reverter Hardware / Kernel / Switch (CPU schedutil, HWNAT ON, ETH LEDs ON, Master LED ON)
+    try:
+        sys_svc.set_cpu_governor("schedutil")
+        sys_svc.set_hwnat_enabled(True)
+        sys_svc.set_switch_option(hw_led=1, port_mirror=0)
+        ssh_bridge.run_shell("echo 1 > /proc/tp_led_switch 2>/dev/null || true", timeout=6.0)
+        db.set_settings({"boot_cpu_governor": "", "boot_hwnat_enabled": "", "boot_eth_led": ""})
+        steps["hardware"] = {"ok": True, "detail": "CPU schedutil, HWNAT ON, ETH LEDs ON, port_mirror OFF"}
+    except Exception as exc:
+        steps["hardware"] = {"ok": False, "error": str(exc)}
+
+    # 6. Reverter Telemetria Externa / Privacidade
+    try:
+        sys_svc.revert_external_telemetry()
+        steps["privacy"] = {"ok": True, "detail": "Telemetria e daemons originais restaurados"}
+    except Exception as exc:
+        steps["privacy"] = {"ok": False, "error": str(exc)}
+
+    ok_all = all(v.get("ok") for v in steps.values())
+    return {
+        "ok": ok_all,
+        "steps": steps,
+        "boot_all": _get_boot_all_status(),
+        "boot_reapply": sys_svc.get_boot_reapply_status(),
+        "wifi_160_guard": wifi_svc.get_guard_status(),
+        "fan": fan_svc.get_status(),
+    }
+
+
+@app.get("/api/suites/boot-all", dependencies=[Depends(check_pin)])
+async def suites_boot_all_status():
+    return {
+        "boot_all": _get_boot_all_status(),
+        "boot_reapply": sys_svc.get_boot_reapply_status(),
+        "wifi_160_guard": wifi_svc.get_guard_status(),
+        "fan": fan_svc.get_status(),
+    }
+
+
+@app.post("/api/suites/boot-all", dependencies=[Depends(check_pin)])
+async def suites_boot_all_toggle(req: BootReapplyReq):
+    br = await asyncio.to_thread(sys_svc.set_boot_reapply, req.enabled)
+    wg = await asyncio.to_thread(wifi_svc.set_160_guard, req.enabled)
+    fn = await asyncio.to_thread(fan_svc.set_boot_reapply, req.enabled)
+    return {
+        "enabled": req.enabled,
+        "boot_all": _get_boot_all_status(),
+        "boot_reapply": br,
+        "wifi_160_guard": wg,
+        "fan": fn,
+    }
+
+
+@app.post("/api/suites/revert-all", dependencies=[Depends(check_pin)])
+async def suites_revert_all():
+    return await asyncio.to_thread(_revert_all_mods)
 
 
 # --- SMS, USSD, Voz, SIM, GNSS ---

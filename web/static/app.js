@@ -317,6 +317,7 @@ function renderTelemetry(tel) {
   if (h5 && wl5.temp_c != null) h5.textContent = `Temp ${wl5.temp_c}°C · Util ${wl5.util_pct ?? '--'}% · RxPER ${wl5.rx_per ?? '--'}%`;
   if (tel.wifi_160_guard) renderWifi160Guard(tel.wifi_160_guard);
   if (tel.boot_reapply) renderBootReapply(tel.boot_reapply);
+  if (tel.boot_all) renderBootAll(tel.boot_all);
 
   // Port strip + Traffic Pulse (CafeSC)
   const sys = tel.system || {};
@@ -352,6 +353,8 @@ function renderTelemetry(tel) {
 
   // Cooler Tile & Hardware card
   const fan = tel.fan || {};
+  const chkFanBoot = document.getElementById('chkFanBootReapply');
+  if (chkFanBoot && typeof fan.boot_reapply === 'boolean') chkFanBoot.checked = fan.boot_reapply;
   document.getElementById('tileFanMode').textContent = (fan.mode || '--').toUpperCase();
   document.getElementById('tileFanVal').textContent = `${fan.pct ?? 0}%`;
   document.getElementById('tileFanSub').textContent = `${fan.gear_name || 'OFF'} · ${fan.rpm != null ? fan.rpm + 'RPM' : 'Pico ' + (fan.peak_temp ?? '--') + '°C'}`;
@@ -974,6 +977,11 @@ async function bootstrap() {
     if (recordingId) { document.getElementById('btnRec').textContent = ' #' + recordingId; document.getElementById('btnRec').classList.add('btn-danger'); }
     if (data.wifi_160_guard) renderWifi160Guard(data.wifi_160_guard);
     if (data.boot_reapply) renderBootReapply(data.boot_reapply);
+    if (data.boot_all) renderBootAll(data.boot_all);
+    if (data.fan && typeof data.fan.boot_reapply === 'boolean') {
+      const cf = document.getElementById('chkFanBootReapply');
+      if (cf) cf.checked = data.fan.boot_reapply;
+    }
     if (data.telemetry?.ts) renderTelemetry(data.telemetry);
     connectWs();
   } catch (e) { if (!e.message.includes('PIN')) toast('Bootstrap: ' + e.message, 'err'); }
@@ -1008,6 +1016,7 @@ async function forceWifi160(ch = 36) {
     document.getElementById('iwIface').value = 'rai0';
     const r = await apiFetch('/api/wifi/force-160', { method: 'POST', body: JSON.stringify({ channel: ch, enable_guard: true }) });
     renderWifi160Guard(r.guard);
+    apiFetch('/api/suites/boot-all').then(ba => { if (ba.boot_all) renderBootAll(ba.boot_all); }).catch(() => {});
     toast(`160 MHz (2x2 2402 Mbps) ativado em rai0 CH ${r.channel} (Centro ${r.cen_ch}) + Auto-Reenforco ATIVO! Aguarde ~65s de CAC DFS.`, 'ok');
     setTimeout(loadWifiFull, 1200);
   } catch (e) { toast(e.message, 'err'); }
@@ -1019,6 +1028,8 @@ async function toggleWifi160Guard() {
     const ch = (chVal >= 100 && chVal <= 128) ? 100 : 36;
     const g = await apiFetch('/api/wifi/guard-160', { method: 'POST', body: JSON.stringify({ enabled: !lastGuard160.enabled, channel: ch }) });
     renderWifi160Guard(g);
+    const ba = await apiFetch('/api/suites/boot-all');
+    if (ba.boot_all) renderBootAll(ba.boot_all);
     toast(`Auto-Reenforco 160 MHz: ${g.enabled ? 'ATIVADO (CH ' + g.channel + ')' : 'DESATIVADO'}`, 'ok');
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -1106,8 +1117,91 @@ async function toggleBootReapply() {
     const enabled = document.getElementById('chkBootReapply').checked;
     const br = await apiFetch('/api/suites/boot-reapply', { method: 'POST', body: JSON.stringify({ enabled }) });
     renderBootReapply(br);
+    if (br.boot_all) renderBootAll(br.boot_all);
     toast(`Reaplicar no Boot: ${br.enabled ? 'ATIVADO' : 'DESATIVADO'}`, 'ok');
   } catch (e) { toast(e.message, 'err'); }
+}
+
+async function toggleFanBootReapply() {
+  try {
+    const enabled = document.getElementById('chkFanBootReapply').checked;
+    const r = await apiFetch('/api/fan/boot-reapply', { method: 'POST', body: JSON.stringify({ enabled }) });
+    if (r.boot_all) renderBootAll(r.boot_all);
+    toast(`Cooler pos-boot: ${enabled ? 'ATIVADO' : 'DESATIVADO'}`, 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+let lastBootAll = { all_enabled: false, any_enabled: false, active_count: 0, total: 3, items: {} };
+
+function renderBootAll(ba) {
+  if (!ba) return;
+  lastBootAll = ba;
+  const btn = document.getElementById('btnBootAll');
+  if (!btn) return;
+  const cnt = ba.active_count ?? 0;
+  const tot = ba.total ?? 3;
+  btn.classList.remove('btn-good', 'btn-warn');
+  if (ba.all_enabled) {
+    btn.textContent = `Boot: ON (${cnt}/${tot})`;
+    btn.classList.add('btn-good');
+  } else if (ba.any_enabled) {
+    btn.textContent = `Boot: ${cnt}/${tot}`;
+    btn.classList.add('btn-warn');
+  } else {
+    btn.textContent = `Boot: OFF (0/${tot})`;
+  }
+  const it = ba.items || {};
+  btn.title = `Toggle mestre Aplicar no Boot (clique para ${ba.all_enabled ? 'DESATIVAR todos' : 'ATIVAR todos'}): Sistema=${it.system ? 'ON' : 'OFF'} | Wi-Fi 160M=${it.wifi_160 ? 'ON' : 'OFF'} | Cooler=${it.fan ? 'ON' : 'OFF'}`;
+}
+
+async function toggleAllBootReapply() {
+  try {
+    const target = !lastBootAll.all_enabled;
+    const r = await apiFetch('/api/suites/boot-all', { method: 'POST', body: JSON.stringify({ enabled: target }) });
+    if (r.boot_reapply) renderBootReapply(r.boot_reapply);
+    if (r.wifi_160_guard) renderWifi160Guard(r.wifi_160_guard);
+    if (r.fan && typeof r.fan.boot_reapply === 'boolean') {
+      const cf = document.getElementById('chkFanBootReapply');
+      if (cf) cf.checked = r.fan.boot_reapply;
+    }
+    if (r.boot_all) renderBootAll(r.boot_all);
+    toast(`Todos os toggles pos-boot (Sistema, 160 MHz, Cooler): ${target ? 'ATIVADOS (3/3)' : 'DESATIVADOS (0/3)'}`, 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function confirmRevertAllMods() {
+  const msg = 'REVERTER TODOS OS MODS para o padrao original?\n\n'
+    + '- Remove locks RF (EARFCN, PCI 4G/5G, bandas, PLMN, EPRATL)\n'
+    + '- Restaura 5G Preferred (Auto), 5G SA+NSA, MIMO 4x4, CEMODE=2, mobiledog e ciclo RF\n'
+    + '- Volta Wi-Fi 5G para 80 MHz padrao e religa 2.4G/5G (preserva seu SSID e senha)\n'
+    + '- Devolve cooler ao thermal_engine de fabrica\n'
+    + '- Restaura CPU schedutil, HWNAT ON, LEDs ETH ON e telemetria/daemons originais\n'
+    + '- Desativa todos os toggles de reaplicacao no boot (0/3)';
+  confirmDanger(msg, executeRevertAllMods);
+}
+
+async function executeRevertAllMods() {
+  try {
+    toast('Revertendo todos os mods de RF, Wi-Fi, cooler, kernel e telemetria...');
+    const r = await apiFetch('/api/suites/revert-all', { method: 'POST' });
+    if (r.boot_reapply) renderBootReapply(r.boot_reapply);
+    if (r.wifi_160_guard) renderWifi160Guard(r.wifi_160_guard);
+    if (r.boot_all) renderBootAll(r.boot_all);
+    if (r.fan && typeof r.fan.boot_reapply === 'boolean') {
+      const cf = document.getElementById('chkFanBootReapply');
+      if (cf) cf.checked = r.fan.boot_reapply;
+    }
+    const fails = Object.entries(r.steps || {}).filter(([, v]) => !v.ok).map(([k]) => k);
+    if (fails.length) {
+      toast('Reversao parcial concluida (falhas em: ' + fails.join(', ') + ')', 'err');
+    } else {
+      toast('Todos os mods revertidos para o padrao original com sucesso!', 'ok');
+    }
+    refreshNow();
+    loadWifiFull();
+    loadSuitesOverview();
+    loadPrivacyStatus();
+  } catch (e) { toast('Erro ao reverter mods: ' + e.message, 'err'); }
 }
 
 async function runBootReapplyNow() {

@@ -40,6 +40,7 @@ class FanService:
         self.last_rpm: Optional[int] = None
         self.last_peak_temp: Optional[float] = None
         self.last_peak_sensor: str = ""
+        self._last_uptime: Optional[int] = None
         self.config = self._load_cfg()
 
     def _load_cfg(self) -> Dict[str, Any]:
@@ -51,7 +52,14 @@ class FanService:
             "temp_mid": float(s.get("fan_temp_mid", "65") or 65),
             "temp_turbo": float(s.get("fan_temp_turbo", "72") or 72),
             "hysteresis": float(s.get("fan_hysteresis", "3") or 3),
+            "boot_reapply": s.get("fan_boot_reapply", "0") == "1",
         }
+
+    def set_boot_reapply(self, enabled: bool) -> Dict[str, Any]:
+        with self._lock:
+            self.db.set_settings({"fan_boot_reapply": "1" if enabled else "0"})
+            self.config["boot_reapply"] = bool(enabled)
+            return self.get_status()
 
     def _save_cfg(self) -> None:
         self.db.set_settings(
@@ -162,8 +170,28 @@ class FanService:
             return 1
         return 0
 
-    def evaluate_telemetry(self, thermals: Dict[str, Optional[float]], tpled_raw: str = "", rpm_raw: str = "") -> Dict[str, Any]:
+    def evaluate_telemetry(
+        self,
+        thermals: Dict[str, Optional[float]],
+        tpled_raw: str = "",
+        rpm_raw: str = "",
+        router_uptime: Optional[int] = None,
+    ) -> Dict[str, Any]:
         with self._lock:
+            rebooted = False
+            if router_uptime is not None:
+                if self._last_uptime is not None and router_uptime < self._last_uptime:
+                    rebooted = True
+                self._last_uptime = router_uptime
+
+            if rebooted and not self.config.get("boot_reapply", False) and self.config.get("mode") != "factory":
+                self.config["mode"] = "factory"
+                self._save_cfg()
+                try:
+                    self.ssh.run_shell("killall -CONT thermal_engine 2>/dev/null || true", timeout=8.0)
+                except Exception:
+                    pass
+
             self.ensure_tachometer()
             if tpled_raw:
                 self.last_gear = self.parse_gear_from_tpled(tpled_raw)
@@ -211,5 +239,6 @@ class FanService:
             "rpm": self.last_rpm,
             "peak_temp": self.last_peak_temp,
             "peak_sensor": self.last_peak_sensor,
+            "boot_reapply": bool(self.config.get("boot_reapply", False)),
             "config": dict(self.config),
         }

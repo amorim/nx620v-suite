@@ -70,6 +70,9 @@ O servidor FastAPI (`web/run.py`) escuta por padrão em `http://0.0.0.0:8620`. S
 | `POST /api/suites/privacy/revert` | Restaura o backup TR-181 salvo e retoma (`SIGCONT`) os daemons externos. |
 | `GET/POST /api/suites/boot-reapply` | Lê ou liga/desliga o auto-reenforço pós-reboot (CPU Governor, HWNAT, LEDs ETH, pausa de telemetria). |
 | `POST /api/suites/boot-reapply/run` | Reaplica imediatamente todos os ajustes runtime salvos no SQLite. |
+| `POST /api/fan/boot-reapply` | Liga ou desliga a reaplicação pós-reboot do modo de cooler (`manual` / `curve`). |
+| `GET/POST /api/suites/boot-all` | Toggle mestre simultâneo para todos os controles de reaplicação pós-boot (Sistema/Hardware, Guard 160 MHz e Cooler). |
+| `POST /api/suites/revert-all` | Reverte todos os mods aplicados (RF/locks/bandas/MIMO 4x4/5G Preferred, Wi-Fi 80 MHz, cooler `factory`, CPU `schedutil`, HWNAT, switch e telemetria) preservando SSID e senha Wi-Fi. |
 | `POST /api/suites/diag` | Executa `ping`, `traceroute` ou `nslookup` sob demanda direto do roteador. |
 | `GET /api/suites/logs` | Lê `dmesg`, `logread` ou `ubus log` com filtro regex opcional. |
 | `POST /api/suites/power` | `rf_cycle`, `airplane_on`, `airplane_off`, `clean_ubus`, `modem_reboot`, `router_reboot`. |
