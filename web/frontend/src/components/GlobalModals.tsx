@@ -1,0 +1,231 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Alert,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Snackbar,
+  Stack,
+  TextField,
+  Typography,
+} from '@mui/material';
+import { useTranslation } from 'react-i18next';
+import { apiFetch } from '../api/client';
+import { useApp } from '../context/AppContext';
+
+export const GlobalModals: React.FC = () => {
+  const { t } = useTranslation();
+  const {
+    bootstrap,
+    settingsOpen,
+    setSettingsOpen,
+    setAntennaCoords,
+    pinOpen,
+    submitPin,
+    confirmReq,
+    closeConfirm,
+    snackbar,
+    closeSnackbar,
+    notify,
+    reloadBootstrap,
+  } = useApp();
+
+  // Settings form state
+  const [host, setHost] = useState('192.168.1.1');
+  const [adminPass, setAdminPass] = useState('');
+  const [lat, setLat] = useState('');
+  const [lon, setLon] = useState('');
+  const [poll, setPoll] = useState('2.0');
+  const [pinField, setPinField] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // PIN unlock state
+  const [pinInput, setPinInput] = useState('');
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  useEffect(() => {
+    if (settingsOpen && bootstrap?.settings) {
+      const s = bootstrap.settings;
+      setHost(s.router_host || '192.168.1.1');
+      setAdminPass('');
+      setLat(s.antenna_lat || '');
+      setLon(s.antenna_lon || '');
+      setPoll(s.poll_interval_sec || '2.0');
+      setPinField(s.ui_pin === '••••' ? '••••' : s.ui_pin || '');
+    }
+  }, [settingsOpen, bootstrap]);
+
+  const handleSaveSettings = async () => {
+    setSavingSettings(true);
+    try {
+      const body: Record<string, unknown> = {
+        router_host: host.trim(),
+        antenna_lat: lat.trim(),
+        antenna_lon: lon.trim(),
+        poll_interval_sec: parseFloat(poll) || 2.0,
+      };
+      if (adminPass) body.admin_pass = adminPass;
+      if (pinField !== '••••') body.ui_pin = pinField;
+      await apiFetch('/api/settings', { method: 'POST', body: JSON.stringify(body) });
+      if (lat.trim() && lon.trim() && !Number.isNaN(Number(lat)) && !Number.isNaN(Number(lon))) {
+        setAntennaCoords([parseFloat(lat), parseFloat(lon)]);
+      }
+      setSettingsOpen(false);
+      notify(t('toast.settingsSaved'), 'success');
+      reloadBootstrap();
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleConfirm = async () => {
+    if (!confirmReq) return;
+    setConfirmBusy(true);
+    try {
+      await confirmReq.onConfirm();
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setConfirmBusy(false);
+      closeConfirm();
+    }
+  };
+
+  return (
+    <>
+      {/* Settings Dialog */}
+      <Dialog open={settingsOpen} onClose={() => setSettingsOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>{t('dialogs.settingsTitle')}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            <TextField
+              label={t('dialogs.routerIp')}
+              size="small"
+              value={host}
+              onChange={(e) => setHost(e.target.value)}
+              fullWidth
+            />
+            <TextField
+              label={t('dialogs.adminPass')}
+              type="password"
+              size="small"
+              placeholder={t('dialogs.keepCurrent')}
+              value={adminPass}
+              onChange={(e) => setAdminPass(e.target.value)}
+              fullWidth
+            />
+            <Stack direction="row" spacing={1.5}>
+              <TextField
+                label={t('dialogs.antennaLat')}
+                size="small"
+                value={lat}
+                onChange={(e) => setLat(e.target.value)}
+                fullWidth
+              />
+              <TextField
+                label={t('dialogs.antennaLon')}
+                size="small"
+                value={lon}
+                onChange={(e) => setLon(e.target.value)}
+                fullWidth
+              />
+            </Stack>
+            <Stack direction="row" spacing={1.5}>
+              <TextField
+                label={t('dialogs.pollSec')}
+                type="number"
+                size="small"
+                value={poll}
+                onChange={(e) => setPoll(e.target.value)}
+                slotProps={{ htmlInput: { min: 1, max: 15, step: 0.5 } }}
+                fullWidth
+              />
+              <TextField
+                label={t('dialogs.uiPin')}
+                type="password"
+                size="small"
+                value={pinField}
+                onChange={(e) => setPinField(e.target.value)}
+                fullWidth
+              />
+            </Stack>
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setSettingsOpen(false)}>{t('common.cancel')}</Button>
+          <Button variant="contained" onClick={handleSaveSettings} disabled={savingSettings}>
+            {t('common.save')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Confirm Critical Action Dialog */}
+      <Dialog open={Boolean(confirmReq)} onClose={closeConfirm} maxWidth="xs" fullWidth>
+        <DialogTitle>{t('dialogs.confirmTitle')}</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'pre-line' }}>
+            {confirmReq?.message}
+          </Typography>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={closeConfirm} disabled={confirmBusy}>
+            {t('common.cancel')}
+          </Button>
+          <Button variant="contained" color="error" onClick={handleConfirm} disabled={confirmBusy}>
+            {t('common.confirm')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* PIN Auth Dialog */}
+      <Dialog open={pinOpen} maxWidth="xs" fullWidth>
+        <DialogTitle>{t('dialogs.pinTitle')}</DialogTitle>
+        <DialogContent>
+          <TextField
+            autoFocus
+            type="password"
+            size="small"
+            fullWidth
+            sx={{ mt: 1 }}
+            label={t('dialogs.pinLabel')}
+            value={pinInput}
+            onChange={(e) => setPinInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && pinInput.trim()) {
+                submitPin(pinInput);
+                setPinInput('');
+              }
+            }}
+          />
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button
+            variant="contained"
+            onClick={() => {
+              submitPin(pinInput);
+              setPinInput('');
+            }}
+          >
+            {t('common.unlock')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Snackbar feedback */}
+      <Snackbar
+        open={snackbar.open}
+        autoHideDuration={4200}
+        onClose={closeSnackbar}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+      >
+        <Alert onClose={closeSnackbar} severity={snackbar.severity} variant="filled" sx={{ width: '100%' }}>
+          {snackbar.message}
+        </Alert>
+      </Snackbar>
+    </>
+  );
+};

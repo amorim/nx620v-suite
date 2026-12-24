@@ -1,0 +1,286 @@
+export type NavTab =
+  | 'live'
+  | 'starlink'
+  | 'wifi'
+  | 'anatel'
+  | 'radio'
+  | 'mimo'
+  | 'hardware'
+  | 'comms'
+  | 'eng';
+
+export interface CellInfo {
+  is_serving?: boolean;
+  rat?: number;
+  rat_name?: string;
+  cell_id?: string;
+  enb_id?: number | null;
+  sector_id?: number | null;
+  tac?: string;
+  mcc?: string;
+  mnc?: string;
+  plmn?: string;
+  operator?: string;
+  pci?: number | null;
+  arfcn?: number | null;
+  band?: string;
+  freq_mhz?: number | null;
+  rsrp?: number | null;
+  rsrq?: number | null;
+  sinr?: number | null;
+}
+
+export interface FanConfig {
+  mode: 'manual' | 'curve' | 'factory';
+  manual_gear: number;
+  temp_low: number;
+  temp_mid: number;
+  temp_turbo: number;
+  hysteresis: number;
+  boot_reapply?: boolean;
+}
+
+export interface FanStatus {
+  mode: 'manual' | 'curve' | 'factory';
+  gear: number;
+  gear_name: string;
+  pct: number;
+  rpm?: number | null;
+  peak_temp?: number | null;
+  peak_sensor?: string;
+  boot_reapply?: boolean;
+  config?: FanConfig;
+}
+
+export interface Wifi160Guard {
+  enabled: boolean;
+  channel: number;
+  driver_5g?: {
+    is_160mhz?: boolean;
+    channel?: number;
+    cen_ch?: number;
+  };
+  reapplied_count?: number;
+  last_reapplied_at?: number | null;
+  last_reapply_reason?: string;
+  cooldown_remaining?: number;
+}
+
+export interface BootReapplyStatus {
+  enabled: boolean;
+  saved?: {
+    cpu_governor?: string;
+    hwnat_enabled?: string;
+    eth_led?: string;
+    privacy_locked?: boolean;
+  };
+  reapply_count?: number;
+  last_reapplied_at?: number | null;
+  last_actions?: string[];
+}
+
+export interface BootAllStatus {
+  all_enabled: boolean;
+  any_enabled: boolean;
+  active_count: number;
+  total: number;
+  items: {
+    system?: boolean;
+    wifi_160?: boolean;
+    fan?: boolean;
+  };
+}
+
+export interface StarlinkStatus {
+  active?: boolean;
+  satellite_detected?: boolean;
+  satellite_has_ip?: boolean;
+  started_at?: number | null;
+  config?: {
+    earfcn: number;
+    plmn: string;
+    apn: string;
+    ipv4_only: boolean;
+    force_plmn: boolean;
+    fast_pdn: boolean;
+    pause_mobiledog: boolean;
+    keepalive: boolean;
+  };
+  current_pass_id?: number | null;
+  current_pcis?: number[];
+  best_rsrp?: number | null;
+  best_sinr?: number | null;
+  actions_log?: { ts: number; msg: string }[];
+}
+
+export interface ThrottlingDevice {
+  id: string;
+  type: string;
+  label: string;
+  cur_state: number;
+  max_state: number;
+  active: boolean;
+  trip?: string;
+}
+
+export interface ThrottlingStatus {
+  state?: 'normal' | 'warning' | 'throttling';
+  active_count?: number;
+  total_devices?: number;
+  active_labels?: string[];
+  trm_warnings?: string[];
+  cpu_scaling_max_mhz?: number | null;
+  cpu_hw_max_mhz?: number | null;
+  cpu_capped?: boolean;
+  devices?: ThrottlingDevice[];
+}
+
+export interface EstimatedTower {
+  station_id: string | number;
+  entity: string;
+  city: string;
+  uf: string;
+  distance_km: number;
+  bearing_from_user: number;
+  has_massive_mimo?: boolean;
+  bands_text?: string;
+  score?: number;
+}
+
+export interface TelemetryData {
+  ts: number;
+  connected_ssh?: boolean;
+  ubus_running?: boolean;
+  mobiledog_running?: boolean;
+  ipv4?: string;
+  rat_active?: number;
+  rat_active_name?: string;
+  rat_pref?: number;
+  rat_pref_name?: string;
+  e5g_opt?: number;
+  e5g_opt_name?: string;
+  cereg_raw?: string;
+  c5greg_raw?: string;
+  lock?: {
+    enabled?: boolean;
+    earfcn?: number;
+    pci?: number | null;
+    raw?: string;
+  };
+  bands?: {
+    umts?: string[];
+    lte?: string[];
+    nr?: string[];
+    lte_hex?: string;
+    nr_hex?: string;
+  };
+  serving?: CellInfo | null;
+  cells?: CellInfo[];
+  extra_rf?: Record<string, string>;
+  thermals?: Record<string, number | null>;
+  throttling?: ThrottlingStatus;
+  system?: {
+    cpu_pct?: number | null;
+    cpu_mhz?: number | null;
+    cpu_gov?: string;
+    conntrack_count?: number | null;
+    mem_pct?: number | null;
+    mem_used_mb?: number | null;
+    mem_total_mb?: number | null;
+    dl_mbps?: number;
+    ul_mbps?: number;
+    ports?: Record<string, { up?: boolean }>;
+  };
+  wifi_live?: {
+    ra0?: { temp_c?: number | null; util_pct?: number | null; rx_per?: number | null };
+    rai0?: { temp_c?: number | null; util_pct?: number | null; rx_per?: number | null };
+  };
+  web?: {
+    device?: {
+      X_TP_DeviceModel?: string;
+      softwareVersion?: string;
+      upTime?: string | number;
+    };
+    traffic?: {
+      dailyFlow?: string | number;
+      totalStatistics?: string | number;
+    };
+    serving_cells?: Array<{
+      downBandWidth?: string;
+      upBandWidth?: string;
+      CQI?: string;
+      RI?: string;
+      downlinkModType?: string;
+      uplinkModType?: string;
+    }>;
+    wifi_radios?: Array<Record<string, string>>;
+  };
+  fan?: FanStatus;
+  wifi_160_guard?: Wifi160Guard;
+  boot_reapply?: BootReapplyStatus;
+  boot_all?: BootAllStatus;
+  starlink?: StarlinkStatus;
+  estimated_towers?: EstimatedTower[];
+}
+
+export interface PresetItem {
+  id: number;
+  name: string;
+  description?: string;
+  config: Record<string, unknown>;
+}
+
+export interface SessionItem {
+  id: number;
+  name: string;
+  started_at: number;
+  ended_at?: number | null;
+  sample_count: number;
+}
+
+export interface UbusEvent {
+  ts: number;
+  topic: string;
+  raw: string;
+}
+
+export interface BootstrapData {
+  settings: Record<string, string>;
+  supported_bands: { umts: number[]; lte: number[]; nr: number[] };
+  ufs: string[];
+  presets: PresetItem[];
+  starlink?: StarlinkStatus;
+  fan?: FanStatus;
+  wifi_160_guard?: Wifi160Guard;
+  boot_reapply?: BootReapplyStatus;
+  boot_all?: BootAllStatus;
+  starlink_passes?: StarlinkPass[];
+  anatel: { total_sites: number; ufs: string[] };
+  anatel_sync: { running: boolean; phase: string; progress: number; error?: string };
+  sessions: SessionItem[];
+  recording_session_id: number | null;
+  telemetry?: TelemetryData;
+}
+
+export interface StarlinkPass {
+  id: number;
+  started_at: number;
+  ended_at?: number | null;
+  earfcn: number;
+  plmn?: string;
+  pcis?: number[];
+  best_rsrp?: number | null;
+  best_sinr?: number | null;
+  got_ip?: boolean | number;
+  ipv4?: string;
+  attach_ms?: number | null;
+}
+
+export interface CatalogItem {
+  cmd: string;
+  hint?: string;
+  cat?: string;
+  desc?: string;
+  val?: string;
+  values?: CatalogItem[];
+}
