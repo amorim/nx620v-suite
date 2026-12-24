@@ -247,9 +247,8 @@ class WifiEngineeringService:
 
     def get_full_state(self) -> Dict[str, Any]:
         radios = self.api.dm("DEV2_WIFI_RADIO", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
+        adt_list = self.api.dm("DEV2_ADT_WIFI_COMMON", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
         ssids = self.api.dm("DEV2_WIFI_SSID", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
-        aps = self.api.dm("DEV2_WIFI_AP", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
-        secs = self.api.dm("DEV2_WIFI_SECURITY", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
         clients = self.api.dm("DEV2_WIFI_ASSOC_DEV", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
 
         shell = (
@@ -272,27 +271,37 @@ class WifiEngineeringService:
         }
         driver_5g = parse_devinfo_5g(sec("DEV5"))
         self.last_driver_5g = driver_5g
-        # Monta resumo principal das redes 2.4 GHz (ra0) e 5 GHz (rai0)
-        ap_by_stack = {a.get("stack"): a for a in aps}
-        sec_by_stack = {s.get("stack"): s for s in secs}
+        # Sincroniza estado real de DEV2_ADT_WIFI_COMMON (usado pela propria UI TP-Link)
+        adt_by_band = {a.get("band"): a for a in adt_list}
+        for rad in radios:
+            a = adt_by_band.get(rad.get("operatingFrequencyBand"))
+            if a:
+                rad["enable"] = a.get("primaryEnable", rad.get("enable", "1"))
+                rad["status"] = "Up" if rad["enable"] == "1" else "Down"
+                rad["transmitPower"] = a.get("transmitPower", rad.get("transmitPower"))
+                rad["channel"] = a.get("channel", rad.get("channel"))
+                rad["autoChannelEnable"] = a.get("autoChannel", rad.get("autoChannelEnable"))
+                rad["operatingChannelBandwidth"] = a.get("bandwidth", rad.get("operatingChannelBandwidth"))
+                rad["beaconPeriod"] = a.get("beaconInterval", rad.get("beaconPeriod"))
+                rad["DTIMPeriod"] = a.get("DTIMPeriod", rad.get("DTIMPeriod"))
+                rad["RTSThreshold"] = a.get("RTSThreshold", rad.get("RTSThreshold"))
+                rad["ATFEnable"] = a.get("primaryATFEnable", rad.get("ATFEnable"))
+
         primary_networks: Dict[str, Dict[str, Any]] = {}
-        for s in ssids:
-            nm = s.get("name")
-            if nm in ("ra0", "rai0"):
-                st = s.get("stack")
-                ap = ap_by_stack.get(st, {})
-                sec_obj = sec_by_stack.get(st, {})
+        for nm, band in (("ra0", "2.4GHz"), ("rai0", "5GHz")):
+            a = adt_by_band.get(band)
+            if a:
                 primary_networks[nm] = {
                     "iface": nm,
-                    "stack": st,
-                    "ssid": s.get("SSID", ""),
-                    "enable": s.get("enable", "1"),
-                    "hidden": ap.get("SSIDAdvertisementEnabled") == "0",
-                    "isolation": ap.get("isolationEnable") == "1",
-                    "mode_enabled": sec_obj.get("modeEnabled", "WPA2-WPA3-Personal"),
-                    "encryption": sec_obj.get("encryptionMode", "AES"),
-                    "has_password": bool(sec_obj.get("keyPassphrase") or sec_obj.get("preSharedKey")),
-                    "password": sec_obj.get("keyPassphrase") or sec_obj.get("preSharedKey") or "",
+                    "stack": a.get("stack"),
+                    "ssid": a.get("primarySSID", ""),
+                    "enable": a.get("primaryEnable", "1"),
+                    "hidden": a.get("primarySSIDAdvertise") == "0",
+                    "isolation": a.get("primaryIsolationEnable") == "1",
+                    "mode_enabled": a.get("primaryModeEnabled", "WPA2-WPA3-Personal"),
+                    "encryption": a.get("primaryWPAWPA2EncryptionMode", "AES"),
+                    "has_password": bool(a.get("primaryPSK")),
+                    "password": a.get("primaryPSK") or "",
                 }
 
         return {
@@ -334,87 +343,89 @@ class WifiEngineeringService:
             if not (8 <= len(password) <= 63):
                 raise ValueError("Senha Wi-Fi deve ter entre 8 e 63 caracteres.")
 
-        ssids = self.api.dm("DEV2_WIFI_SSID", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
-        target = next((s for s in ssids if s.get("name") == iface), None)
-        stack = target.get("stack") if target else ("1,0,0,0,0,0" if iface == "ra0" else "3,0,0,0,0,0")
-
-        results: Dict[str, Any] = {"iface": iface, "stack": stack}
+        adt_stack = "1,0,0,0,0,0" if iface == "ra0" else "2,0,0,0,0,0"
+        payload: Dict[str, Any] = {"stack": adt_stack}
         if ssid is not None:
-            results["ssid"] = self.api.dm(
-                "DEV2_WIFI_SSID",
-                "so",
-                {"stack": stack, "SSID": ssid, "SSIDModified": "1"},
-            )
-        if hidden is not None or isolation is not None:
-            ap_payload: Dict[str, Any] = {"stack": stack}
-            if hidden is not None:
-                ap_payload["SSIDAdvertisementEnabled"] = "0" if hidden else "1"
-            if isolation is not None:
-                ap_payload["isolationEnable"] = "1" if isolation else "0"
-            results["ap"] = self.api.dm("DEV2_WIFI_AP", "so", ap_payload)
+            payload["primarySSID"] = ssid
+        if hidden is not None:
+            payload["primarySSIDAdvertise"] = "0" if hidden else "1"
+        if isolation is not None:
+            payload["primaryIsolationEnable"] = "1" if isolation else "0"
+        if mode_enabled is not None:
+            payload["primaryModeEnabled"] = mode_enabled
+            if mode_enabled != "None":
+                payload["primaryWPAWPA2EncryptionMode"] = "AES"
+        if password is not None and password != "" and mode_enabled != "None":
+            payload["primaryPSK"] = password
 
-        if mode_enabled is not None or (password is not None and password != ""):
-            sec_payload: Dict[str, Any] = {"stack": stack}
-            if mode_enabled is not None:
-                sec_payload["modeEnabled"] = mode_enabled
-                if mode_enabled != "None":
-                    sec_payload["encryptionMode"] = "AES"
-                    sec_payload["X_TP_WPAWPA2EncryptionMode"] = "AES"
-            if password is not None and password != "" and mode_enabled != "None":
-                sec_payload["keyPassphrase"] = password
-                sec_payload["preSharedKey"] = password
-            results["security"] = self.api.dm("DEV2_WIFI_SECURITY", "so", sec_payload)
-
-        # Se 160 MHz estiver ativo em rai0, garante reaplicacao apos o TR-181 recarregar o VAP
+        res = self.api.dm("DEV2_ADT_WIFI_COMMON", "so", payload)
         if iface == "rai0" and self.db and self.db.get_settings().get("wifi_160_enforce") == "1":
             ch = int(self.db.get_settings().get("wifi_160_channel") or 36)
             time.sleep(1.5)
             self.apply_160mhz_live(channel=ch, enable_guard=True, reason="ssid_update")
-            results["reapplied_160mhz"] = True
-
-        ok_flags = [v.get("success", True) for k, v in results.items() if isinstance(v, dict) and "success" in v]
-        results["success"] = all(ok_flags) if ok_flags else True
-        return results
+            res["reapplied_160mhz"] = True
+        return res
 
     def update_radio_tr181(self, stack: str, updates: Dict[str, Any]) -> Dict[str, Any]:
-        import time
-
-        allowed = {
-            "enable",
-            "channel",
-            "autoChannelEnable",
-            "operatingChannelBandwidth",
-            "transmitPower",
-            "regulatoryDomain",
-            "operatingStandards",
-            "guardInterval",
-            "beaconPeriod",
-            "DTIMPeriod",
-            "RTSThreshold",
-            "fragmentationThreshold",
-            "preambleType",
-            "IEEE80211hEnabled",
-            "ATFEnable",
-        }
         want_160 = str(updates.get("operatingChannelBandwidth", "")).upper() == "160MHZ"
-        payload: Dict[str, Any] = {"stack": stack}
-        for k, v in updates.items():
-            if k in allowed and v is not None:
-                payload[k] = str(v)
+        is_5g = stack.startswith("2,")
 
-        if want_160:
-            # Firmware TR-181 rejeita 160MHz (INCLUDE_WIFI_160MHZ desligado no build de fábrica);
-            # gravamos 80MHz + DFS 11h no TR-181 e aplicamos o bypass 160 MHz direto no driver MT7915.
-            payload["operatingChannelBandwidth"] = "80MHz"
-            payload["IEEE80211hEnabled"] = "1"
+        # Mapeia campos da UI para DEV2_ADT_WIFI_COMMON (objeto mestre real do firmware TP-Link)
+        std_map = {
+            "b,g,n,ax": "bgnax",
+            "b,g,n": "bgn",
+            "a,n,ac,ax": "anacax",
+            "a,n,ac": "anac",
+        }
+        adt_payload: Dict[str, Any] = {"stack": stack}
+        if "enable" in updates and updates["enable"] is not None:
+            adt_payload["primaryEnable"] = str(updates["enable"])
+        if "autoChannelEnable" in updates and updates["autoChannelEnable"] is not None:
+            adt_payload["autoChannel"] = str(updates["autoChannelEnable"])
+        if "channel" in updates and updates["channel"] is not None:
+            adt_payload["channel"] = str(updates["channel"])
+        if "operatingChannelBandwidth" in updates and updates["operatingChannelBandwidth"] is not None:
+            adt_payload["bandwidth"] = "80MHz" if want_160 else str(updates["operatingChannelBandwidth"])
+        if "transmitPower" in updates and updates["transmitPower"] is not None:
+            adt_payload["transmitPower"] = str(updates["transmitPower"])
+        if "operatingStandards" in updates and updates["operatingStandards"] is not None:
+            sval = str(updates["operatingStandards"])
+            adt_payload["standard"] = std_map.get(sval, sval)
+        if "regulatoryDomain" in updates and updates["regulatoryDomain"] is not None:
+            adt_payload["regulatoryDomain"] = str(updates["regulatoryDomain"])
+        if "beaconPeriod" in updates and updates["beaconPeriod"] is not None:
+            adt_payload["beaconInterval"] = str(updates["beaconPeriod"])
+        if "DTIMPeriod" in updates and updates["DTIMPeriod"] is not None:
+            adt_payload["DTIMPeriod"] = str(updates["DTIMPeriod"])
+        if "RTSThreshold" in updates and updates["RTSThreshold"] is not None:
+            adt_payload["RTSThreshold"] = str(updates["RTSThreshold"])
+        if "ATFEnable" in updates and updates["ATFEnable"] is not None:
+            adt_payload["primaryATFEnable"] = str(updates["ATFEnable"])
+
+        # Se estiver desligando o radio, garante que Band Steering (Smart Connect) nao bloqueie o desligamento
+        if str(adt_payload.get("primaryEnable")) == "0":
+            if is_5g:
+                self.set_160_guard(False)
             try:
-                ch_req = int(payload.get("channel") or 36)
+                self.api.dm("DEV2_WIFI_BANDSTEERING", "so", {"stack": "0,0,0,0,0,0", "enable": "0"})
+            except Exception:
+                pass
+            # Envia primaryEnable=0 isolado primeiro (igual wirelessBasic.htm) para garantir queda limpa da interface
+            res = self.api.dm("DEV2_ADT_WIFI_COMMON", "so", {"stack": stack, "primaryEnable": "0"})
+            return res
+
+        if want_160 and is_5g:
+            try:
+                ch_req = int(adt_payload.get("channel") or 36)
             except Exception:
                 ch_req = 36
-            if ch_req not in (36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128):
+            if ch_req not in VALID_160_CHANNELS:
                 ch_req = 36
-            payload["channel"] = str(ch_req)
-            res = self.api.dm("DEV2_WIFI_RADIO", "so", payload)
+            adt_payload["channel"] = str(ch_req)
+            adt_payload["autoChannel"] = "0"
+            res = self.api.dm("DEV2_ADT_WIFI_COMMON", "so", adt_payload)
+            if "IEEE80211hEnabled" in updates:
+                self.api.dm("DEV2_WIFI_RADIO", "so", {"stack": stack, "IEEE80211hEnabled": "1"})
             time.sleep(1.5)
             self.apply_160mhz_live(channel=ch_req, enable_guard=True, reason="manual")
             res["bypass_160mhz"] = True
@@ -423,10 +434,16 @@ class WifiEngineeringService:
             res["guard_160"] = self.get_guard_status()
             return res
 
-        # Se o usuario escolheu explicitamente outra largura em 5 GHz (stack 2,...), desativa o auto-reenforco 160 MHz
-        if stack.startswith("2,") and "operatingChannelBandwidth" in payload:
+        if is_5g and "operatingChannelBandwidth" in updates:
             self.set_160_guard(False)
-        return self.api.dm("DEV2_WIFI_RADIO", "so", payload)
+
+        res = self.api.dm("DEV2_ADT_WIFI_COMMON", "so", adt_payload)
+        if is_5g and "IEEE80211hEnabled" in updates and updates["IEEE80211hEnabled"] is not None:
+            try:
+                self.api.dm("DEV2_WIFI_RADIO", "so", {"stack": stack, "IEEE80211hEnabled": str(updates["IEEE80211hEnabled"])})
+            except Exception:
+                pass
+        return res
 
     def iwpriv_set(self, iface: str, param: str, value: str) -> Dict[str, Any]:
         if iface not in ALLOWED_IFACES:

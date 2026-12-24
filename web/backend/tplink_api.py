@@ -314,6 +314,16 @@ class TPLinkGDPRClient:
         active_cells = [c for c in cells if c.get("cellConnectionStatus") == "1" or c.get("PCI")]
         xtp_cfg = self.dm("DEV2_XTP_LTE_INTF_CFG", "go", {"stack": "1,0,0,0,0,0"}).get("data", {})
         wifi_radios = self.dm("DEV2_WIFI_RADIO", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
+        wifi_adt = self.dm("DEV2_ADT_WIFI_COMMON", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
+        adt_by_band = {a.get("band"): a for a in wifi_adt}
+        for rad in wifi_radios:
+            a = adt_by_band.get(rad.get("operatingFrequencyBand"))
+            if a:
+                rad["enable"] = a.get("primaryEnable", rad.get("enable", "1"))
+                rad["status"] = "Up" if rad["enable"] == "1" else "Down"
+                rad["transmitPower"] = a.get("transmitPower", rad.get("transmitPower"))
+                rad["channel"] = a.get("channel", rad.get("channel"))
+                rad["operatingChannelBandwidth"] = a.get("bandwidth", rad.get("operatingChannelBandwidth"))
         wifi_clients = self.dm("DEV2_WIFI_ASSOC_DEV", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
         return {
             "device": dev,
