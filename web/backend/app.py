@@ -13,8 +13,17 @@ import asyncio
 import csv
 import io
 import json
+import mimetypes
 import re
 import time
+
+# Windows registry often maps .js to text/plain, breaking ES module loading in browsers
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("font/woff", ".woff")
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -1273,3 +1282,15 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 @app.get("/")
 async def index():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/favicon.ico")
+async def favicon():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+        '<rect width="64" height="64" rx="16" fill="#355CA8"/>'
+        '<text x="32" y="42" text-anchor="middle" fill="#fff" '
+        'font-family="Roboto,sans-serif" font-size="28" font-weight="700">NX</text>'
+        "</svg>"
+    )
+    return Response(content=svg, media_type="image/svg+xml")

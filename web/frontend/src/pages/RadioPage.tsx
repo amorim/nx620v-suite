@@ -1,0 +1,626 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Box,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  FormControl,
+  FormControlLabel,
+  Grid2 as Grid,
+  IconButton,
+  InputLabel,
+  MenuItem,
+  Select,
+  Stack,
+  Switch,
+  TextField,
+  Typography,
+  useTheme,
+} from '@mui/material';
+import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
+import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
+import AddRoundedIcon from '@mui/icons-material/AddRounded';
+import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
+import { useTranslation } from 'react-i18next';
+import { apiFetch } from '../api/client';
+import { ConsoleBox } from '../components/ConsoleBox';
+import { useApp } from '../context/AppContext';
+
+export const RadioPage: React.FC = () => {
+  const { t } = useTranslation();
+  const theme = useTheme();
+  const { bootstrap, telemetry, presets, setPresets, notify } = useApp();
+
+  // Channel lock
+  const [lckRat, setLckRat] = useState('7');
+  const [lckEarfcn, setLckEarfcn] = useState('3425');
+  const [lckPci, setLckPci] = useState('');
+  const [lckMode, setLckMode] = useState('3');
+  const [lckRatMode, setLckRatMode] = useState('4g');
+  const [calcOut, setCalcOut] = useState('EARFCN 3425 → B7 (2687.50 MHz)');
+
+  // 5G SA lock & RAT
+  const [nrArfcn, setNrArfcn] = useState('632000');
+  const [nrPci, setNrPci] = useState('100');
+  const [nrBand, setNrBand] = useState('78');
+  const [nrScs, setNrScs] = useState('30');
+  const [selRat, setSelRat] = useState('5g');
+  const [persistWeb, setPersistWeb] = useState(false);
+  const [sel5gOpt, setSel5gOpt] = useState('both');
+
+  // Band chips
+  const [selLte, setSelLte] = useState<number[]>([]);
+  const [selNr, setSelNr] = useState<number[]>([]);
+  const [selUmts, setSelUmts] = useState<number[]>([]);
+  const bandsSyncedRef = useRef(false);
+
+  // Preset dialog
+  const [presetDlg, setPresetDlg] = useState(false);
+  const [presetName, setPresetName] = useState('');
+
+  // Scanner
+  const [scanBands, setScanBands] = useState('1,3,7,28');
+  const [scanDwell, setScanDwell] = useState('4.5');
+  const [scanOut, setScanOut] = useState(t('common.ready'));
+  const [scanning, setScanning] = useState(false);
+
+  const supported = bootstrap?.supported_bands || { lte: [], nr: [], umts: [] };
+
+  useEffect(() => {
+    if (bandsSyncedRef.current || !telemetry?.bands?.lte) return;
+    bandsSyncedRef.current = true;
+    const parse = (arr?: string[]) =>
+      (arr || []).map((x) => parseInt(x.replace(/^[BNW]/i, ''), 10)).filter((n) => !Number.isNaN(n));
+    setSelLte(parse(telemetry.bands.lte));
+    setSelNr(parse(telemetry.bands.nr));
+    setSelUmts(parse(telemetry.bands.umts));
+  }, [telemetry?.bands]);
+
+  useEffect(() => {
+    const ch = parseInt(lckEarfcn, 10);
+    if (Number.isNaN(ch)) return;
+    const id = window.setTimeout(async () => {
+      try {
+        const r = await apiFetch<any>(`/api/rf/calc?channel=${ch}`);
+        const parts: string[] = [];
+        if (r.lte) parts.push(`4G: ${r.lte.name} (${r.lte.freq_mhz} MHz)`);
+        if (r.nr?.bands?.length) parts.push(`5G: ${r.nr.freq_mhz} MHz (${r.nr.bands.join(', ')})`);
+        setCalcOut(parts.join(' | ') || '--');
+      } catch {
+        // ignore
+      }
+    }, 200);
+    return () => window.clearTimeout(id);
+  }, [lckEarfcn]);
+
+  const toggleBand = (list: number[], setList: React.Dispatch<React.SetStateAction<number[]>>, n: number) => {
+    setList(list.includes(n) ? list.filter((x) => x !== n) : [...list, n]);
+  };
+
+  const applyEarfcnLock = async () => {
+    try {
+      const r = await apiFetch('/api/radio/lock-earfcn', {
+        method: 'POST',
+        body: JSON.stringify({
+          earfcn: parseInt(lckEarfcn, 10),
+          pci: lckPci.trim() === '' ? null : parseInt(lckPci, 10),
+          rat: parseInt(lckRat, 10),
+          mode: parseInt(lckMode, 10),
+          rat_mode: lckRatMode,
+          cycle: true,
+        }),
+      });
+      notify(`Lock: ${r.verify || 'OK'}`, 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const unlockAll = async (rat: string) => {
+    try {
+      await apiFetch('/api/radio/unlock', {
+        method: 'POST',
+        body: JSON.stringify({ target_rat: rat, restore_bands: true }),
+      });
+      bandsSyncedRef.current = false;
+      notify(`Unlocked (${rat})`, 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const cycleRadio = async () => {
+    try {
+      await apiFetch('/api/radio/cycle', { method: 'POST' });
+      notify('CFUN 4→1 OK', 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const apply5gLock = async (enable: boolean) => {
+    try {
+      const r = await apiFetch('/api/radio/lock-5g', {
+        method: 'POST',
+        body: JSON.stringify({
+          enable,
+          nrarfcn: parseInt(nrArfcn, 10),
+          pci: parseInt(nrPci, 10),
+          band: parseInt(nrBand, 10),
+          scs: parseInt(nrScs, 10),
+        }),
+      });
+      notify(`5G Lock: ${r.success ? 'OK' : JSON.stringify(r)}`, r.success ? 'success' : 'error');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const applyRat = async () => {
+    try {
+      await apiFetch('/api/radio/rat', {
+        method: 'POST',
+        body: JSON.stringify({ mode: selRat, persist_web: persistWeb, cycle: true }),
+      });
+      notify(`RAT → ${selRat}`, 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const apply5gOpt = async () => {
+    try {
+      const r = await apiFetch(`/api/radio/5g-opt?opt=${sel5gOpt}`, { method: 'POST' });
+      notify(`E5GOPT → ${r.resp}`, 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const applyBands = async () => {
+    try {
+      await apiFetch('/api/radio/lock-bands', {
+        method: 'POST',
+        body: JSON.stringify({
+          lte: selLte.length ? selLte : null,
+          nr: selNr.length ? selNr : null,
+          umts: selUmts.length ? selUmts : null,
+          cycle: true,
+        }),
+      });
+      notify('Bands applied', 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const savePreset = async () => {
+    const name = presetName.trim();
+    if (!name) return;
+    const earfcn = parseInt(lckEarfcn, 10);
+    const pci = lckPci.trim() === '' ? null : parseInt(lckPci, 10);
+    try {
+      const r = await apiFetch('/api/presets', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          description: `EARFCN ${earfcn}${pci != null ? ` PCI ${pci}` : ''}`,
+          config: { type: 'earfcn', earfcn, pci, rat: lckRatMode, mode: parseInt(lckMode, 10) },
+        }),
+      });
+      setPresets(r.presets || []);
+      setPresetDlg(false);
+      setPresetName('');
+      notify('Preset saved', 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const applyPreset = async (id: number) => {
+    try {
+      await apiFetch(`/api/presets/${id}/apply`, { method: 'POST' });
+      notify('Preset applied', 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const deletePreset = async (id: number) => {
+    try {
+      const r = await apiFetch(`/api/presets/${id}`, { method: 'DELETE' });
+      setPresets(r.presets || []);
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  const runBandScan = async () => {
+    setScanning(true);
+    setScanOut(t('common.loading'));
+    try {
+      const r = await apiFetch<any>(
+        `/api/radio/scan-bands?bands=${encodeURIComponent(scanBands)}&dwell=${scanDwell}`,
+        { method: 'POST' }
+      );
+      let out = '';
+      for (const [b, cells] of Object.entries<any[]>(r.results || {})) {
+        out += `=== B${b} (${cells.length}) ===\n`;
+        cells.forEach((c) => {
+          out += `  ${c.is_serving ? 'SERV ' : 'NEIGH'} EARFCN=${c.arfcn} PCI=${c.pci} RSRP=${c.rsrp} SINR=${c.sinr} PLMN=${c.plmn}\n`;
+        });
+      }
+      setScanOut(out || t('overview.noCells'));
+    } catch (e) {
+      setScanOut((e as Error).message);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const runOperatorScan = async () => {
+    setScanning(true);
+    setScanOut('AT+COPS=?...');
+    try {
+      const r = await apiFetch('/api/radio/scan-operators');
+      setScanOut(r.raw || '--');
+    } catch (e) {
+      setScanOut((e as Error).message);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const renderBandGroup = (
+    label: string,
+    prefix: string,
+    all: number[],
+    selected: number[],
+    setSelected: React.Dispatch<React.SetStateAction<number[]>>
+  ) => (
+    <Box mb={1.5}>
+      <Typography variant="caption" color="text.secondary" fontWeight={600} display="block" mb={0.75}>
+        {label}
+      </Typography>
+      <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+        {all.map((n) => {
+          const on = selected.includes(n);
+          return (
+            <Chip
+              key={n}
+              size="small"
+              clickable
+              icon={on ? <CheckRoundedIcon sx={{ fontSize: '15px !important' }} /> : undefined}
+              label={`${prefix}${n}`}
+              onClick={() => toggleBand(selected, setSelected, n)}
+              sx={{
+                fontFamily: theme.m3.monoFont,
+                bgcolor: on ? theme.m3.secondaryContainer : 'transparent',
+                color: on ? theme.m3.onSecondaryContainer : theme.m3.onSurfaceVariant,
+                border: `1px solid ${on ? 'transparent' : theme.m3.outlineVariant}`,
+              }}
+            />
+          );
+        })}
+      </Stack>
+    </Box>
+  );
+
+  return (
+    <Stack spacing={2}>
+      <Grid container spacing={2}>
+        {/* 4G / 3G Channel Lock */}
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Card sx={{ height: '100%' }}>
+            <CardHeader title={t('radio.earfcnLock')} />
+            <CardContent>
+              <Grid container spacing={1.5} mb={1}>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>RAT</InputLabel>
+                    <Select label="RAT" value={lckRat} onChange={(e) => setLckRat(e.target.value)}>
+                      <MenuItem value="7">4G LTE</MenuItem>
+                      <MenuItem value="2">3G WCDMA</MenuItem>
+                      <MenuItem value="0">2G GSM</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <TextField
+                    size="small"
+                    type="number"
+                    fullWidth
+                    label="EARFCN"
+                    value={lckEarfcn}
+                    onChange={(e) => setLckEarfcn(e.target.value)}
+                  />
+                </Grid>
+                <Grid size={{ xs: 6, sm: 4 }}>
+                  <TextField
+                    size="small"
+                    type="number"
+                    fullWidth
+                    label={t('radio.pciOptional')}
+                    value={lckPci}
+                    onChange={(e) => setLckPci(e.target.value)}
+                  />
+                </Grid>
+                <Grid size={{ xs: 6, sm: 6 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('radio.lockMode')}</InputLabel>
+                    <Select label={t('radio.lockMode')} value={lckMode} onChange={(e) => setLckMode(e.target.value)}>
+                      <MenuItem value="3">3 (Idle + Connected)</MenuItem>
+                      <MenuItem value="0">0 (Idle)</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('radio.preRat')}</InputLabel>
+                    <Select label={t('radio.preRat')} value={lckRatMode} onChange={(e) => setLckRatMode(e.target.value)}>
+                      <MenuItem value="4g">4G Only</MenuItem>
+                      <MenuItem value="4g5g">5G + 4G</MenuItem>
+                      <MenuItem value="auto">Auto</MenuItem>
+                      <MenuItem value="3g">3G Only</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+              </Grid>
+
+              <Typography variant="caption" color="primary" sx={{ fontFamily: theme.m3.monoFont, display: 'block', mb: 1.5 }}>
+                {calcOut}
+              </Typography>
+
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                <Button variant="contained" size="small" onClick={applyEarfcnLock}>
+                  {t('radio.applyLock')}
+                </Button>
+                <Button variant="outlined" color="success" size="small" onClick={() => unlockAll('5g')}>
+                  {t('radio.unlock5g')}
+                </Button>
+                <Button variant="outlined" size="small" onClick={() => unlockAll('auto')}>
+                  {t('radio.unlockAuto')}
+                </Button>
+                <Button variant="outlined" size="small" onClick={cycleRadio}>
+                  {t('radio.cfunCycle')}
+                </Button>
+              </Stack>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        {/* 5G SA Lock & RAT */}
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Card sx={{ height: '100%' }}>
+            <CardHeader title={t('radio.nrLock')} />
+            <CardContent>
+              <Grid container spacing={1.5} alignItems="center" mb={1.5}>
+                <Grid size={{ xs: 6, sm: 3 }}>
+                  <TextField size="small" type="number" fullWidth label={t('radio.nrarfcn')} value={nrArfcn} onChange={(e) => setNrArfcn(e.target.value)} />
+                </Grid>
+                <Grid size={{ xs: 6, sm: 2.5 }}>
+                  <TextField size="small" type="number" fullWidth label="PCI" value={nrPci} onChange={(e) => setNrPci(e.target.value)} />
+                </Grid>
+                <Grid size={{ xs: 6, sm: 2 }}>
+                  <TextField size="small" type="number" fullWidth label={t('overview.band')} value={nrBand} onChange={(e) => setNrBand(e.target.value)} />
+                </Grid>
+                <Grid size={{ xs: 6, sm: 2 }}>
+                  <FormControl size="small" fullWidth>
+                    <InputLabel>{t('radio.scs')}</InputLabel>
+                    <Select label={t('radio.scs')} value={nrScs} onChange={(e) => setNrScs(e.target.value)}>
+                      <MenuItem value="15">15</MenuItem>
+                      <MenuItem value="30">30</MenuItem>
+                      <MenuItem value="60">60</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid size={{ xs: 12, sm: 2.5 }}>
+                  <Stack direction="row" spacing={0.5}>
+                    <Button size="small" variant="contained" onClick={() => apply5gLock(true)}>
+                      {t('radio.lock5g')}
+                    </Button>
+                    <Button size="small" variant="outlined" onClick={() => apply5gLock(false)}>
+                      Off
+                    </Button>
+                  </Stack>
+                </Grid>
+              </Grid>
+
+              <Divider sx={{ my: 1.5 }} />
+
+              <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                <FormControl size="small" sx={{ minWidth: 130 }}>
+                  <InputLabel>{t('radio.ratMode')}</InputLabel>
+                  <Select label={t('radio.ratMode')} value={selRat} onChange={(e) => setSelRat(e.target.value)}>
+                    <MenuItem value="5g">5G Only</MenuItem>
+                    <MenuItem value="4g">4G Only</MenuItem>
+                    <MenuItem value="4g5g">5G + 4G</MenuItem>
+                    <MenuItem value="auto">Auto</MenuItem>
+                    <MenuItem value="3g">3G Only</MenuItem>
+                  </Select>
+                </FormControl>
+                <FormControlLabel
+                  sx={{ m: 0 }}
+                  control={<Switch size="small" checked={persistWeb} onChange={(e) => setPersistWeb(e.target.checked)} />}
+                  label={<Typography variant="caption">{t('radio.persistWeb')}</Typography>}
+                />
+                <Button size="small" variant="contained" onClick={applyRat}>
+                  {t('common.apply')}
+                </Button>
+
+                <FormControl size="small" sx={{ minWidth: 130 }}>
+                  <InputLabel>{t('radio.opt5g')}</InputLabel>
+                  <Select label={t('radio.opt5g')} value={sel5gOpt} onChange={(e) => setSel5gOpt(e.target.value)}>
+                    <MenuItem value="both">SA + NSA (7)</MenuItem>
+                    <MenuItem value="sa">SA (3)</MenuItem>
+                    <MenuItem value="nsa">NSA (5)</MenuItem>
+                    <MenuItem value="off">Off (1)</MenuItem>
+                  </Select>
+                </FormControl>
+                <Button size="small" variant="outlined" onClick={apply5gOpt}>
+                  {t('common.apply')}
+                </Button>
+              </Stack>
+            </CardContent>
+          </Card>
+        </Grid>
+      </Grid>
+
+      {/* Band Lock */}
+      <Card>
+        <CardHeader
+          title={t('radio.bandLock')}
+          action={
+            <Stack direction="row" spacing={1}>
+              <Button
+                size="small"
+                variant="text"
+                onClick={() => {
+                  setSelLte([...supported.lte]);
+                  setSelNr([...supported.nr]);
+                  setSelUmts([...supported.umts]);
+                }}
+              >
+                {t('common.all')}
+              </Button>
+              <Button
+                size="small"
+                variant="text"
+                onClick={() => {
+                  setSelLte([]);
+                  setSelNr([]);
+                  setSelUmts([]);
+                }}
+              >
+                {t('common.clear')}
+              </Button>
+              <Button size="small" variant="contained" onClick={applyBands}>
+                {t('radio.applyBands')}
+              </Button>
+            </Stack>
+          }
+        />
+        <CardContent>
+          {renderBandGroup('4G LTE', 'B', supported.lte, selLte, setSelLte)}
+          {renderBandGroup('5G NR', 'N', supported.nr, selNr, setSelNr)}
+          {renderBandGroup('3G WCDMA', 'W', supported.umts, selUmts, setSelUmts)}
+        </CardContent>
+      </Card>
+
+      {/* Presets & Scanner */}
+      <Grid container spacing={2}>
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Card sx={{ height: '100%' }}>
+            <CardHeader
+              title={t('radio.presets')}
+              action={
+                <Button size="small" variant="outlined" startIcon={<AddRoundedIcon />} onClick={() => setPresetDlg(true)}>
+                  {t('radio.saveCurrent')}
+                </Button>
+              }
+            />
+            <CardContent>
+              <Stack spacing={1}>
+                {presets.map((p) => (
+                  <Box
+                    key={p.id}
+                    sx={{
+                      p: 1.25,
+                      borderRadius: 3,
+                      bgcolor: theme.m3.surfaceContainer,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 1,
+                    }}
+                  >
+                    <Box>
+                      <Typography variant="body2" fontWeight={600}>
+                        {p.name}
+                      </Typography>
+                      {p.description && (
+                        <Typography variant="caption" color="text.secondary">
+                          {p.description}
+                        </Typography>
+                      )}
+                    </Box>
+                    <Stack direction="row" spacing={0.5}>
+                      <IconButton size="small" color="primary" onClick={() => applyPreset(p.id)}>
+                        <PlayArrowRoundedIcon fontSize="small" />
+                      </IconButton>
+                      <IconButton size="small" color="error" onClick={() => deletePreset(p.id)}>
+                        <DeleteOutlineRoundedIcon fontSize="small" />
+                      </IconButton>
+                    </Stack>
+                  </Box>
+                ))}
+              </Stack>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Card sx={{ height: '100%' }}>
+            <CardHeader title={t('radio.scanner')} />
+            <CardContent>
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap mb={1.5}>
+                <TextField
+                  size="small"
+                  label={t('radio.bandsList')}
+                  value={scanBands}
+                  onChange={(e) => setScanBands(e.target.value)}
+                  sx={{ width: 150 }}
+                />
+                <TextField
+                  size="small"
+                  type="number"
+                  label={t('radio.dwell')}
+                  value={scanDwell}
+                  onChange={(e) => setScanDwell(e.target.value)}
+                  slotProps={{ htmlInput: { step: 0.5, min: 2, max: 12 } }}
+                  sx={{ width: 95 }}
+                />
+                <Button size="small" variant="contained" onClick={runBandScan} disabled={scanning}>
+                  {t('radio.scanBands')}
+                </Button>
+                <Button size="small" variant="outlined" onClick={runOperatorScan} disabled={scanning}>
+                  {t('radio.scanOperators')}
+                </Button>
+              </Stack>
+              <ConsoleBox maxHeight={210}>{scanOut}</ConsoleBox>
+            </CardContent>
+          </Card>
+        </Grid>
+      </Grid>
+
+      <Dialog open={presetDlg} onClose={() => setPresetDlg(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>{t('dialogs.savePresetTitle')}</DialogTitle>
+        <DialogContent>
+          <TextField
+            autoFocus
+            size="small"
+            fullWidth
+            sx={{ mt: 1 }}
+            label={t('dialogs.presetName')}
+            value={presetName}
+            onChange={(e) => setPresetName(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && savePreset()}
+          />
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setPresetDlg(false)}>{t('common.cancel')}</Button>
+          <Button variant="contained" onClick={savePreset}>
+            {t('common.save')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Stack>
+  );
+};
