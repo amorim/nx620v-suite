@@ -350,6 +350,7 @@ function renderTelemetry(tel) {
   const th = tel.thermals || {};
   document.getElementById('tileTemp').textContent = th.soc_max != null ? `${th.soc_max} °C` : '-- °C';
   document.getElementById('tileTempSub').textContent = `PA5G ${th.nrpa_ntc ?? '--'}° · PA4G ${th.ltepa_ntc ?? '--'}° · W5 ${th.wifi_5g ?? '--'}°`;
+  renderThrottling(tel.throttling);
 
   // Cooler Tile & Hardware card
   const fan = tel.fan || {};
@@ -1093,6 +1094,87 @@ async function revertExternalTelemetry() {
 }
 
 // --- Auto-Reaplicação Pós-Reboot (CPU Governor, HWNAT, LEDs ETH, Pausa Telemetria) ---
+function renderThrottling(tr) {
+  if (!tr) return;
+  const pill = document.getElementById('pillThrottle');
+  const sub = document.getElementById('tileThrotSub');
+  const badge = document.getElementById('hwThrotBadge');
+  const cap = document.getElementById('hwThrotCpuCap');
+  const grid = document.getElementById('throtGrid');
+
+  const st = tr.state || 'normal';
+  const activeCnt = tr.active_count ?? 0;
+  const tot = tr.total_devices ?? 0;
+  const activeTxt = (tr.active_labels || []).join(', ');
+  const warnTxt = (tr.trm_warnings || []).join(' · ');
+
+  if (pill) {
+    if (st === 'throttling') {
+      pill.textContent = `Throt: ATIVO (${activeCnt}/${tot})`;
+      pill.style.borderColor = 'var(--bad)';
+      pill.style.color = 'var(--bad)';
+      pill.title = 'Thermal throttling ativo no kernel: ' + activeTxt;
+    } else if (st === 'warning') {
+      pill.textContent = 'Throt: TRM ALERTA';
+      pill.style.borderColor = 'var(--warn)';
+      pill.style.color = 'var(--warn)';
+      pill.title = 'Alerta TRM (/etc/thermal.conf): ' + warnTxt;
+    } else {
+      pill.textContent = `Throt: OK (0/${tot})`;
+      pill.style.borderColor = '';
+      pill.style.color = 'var(--good)';
+      pill.title = 'Sem thermal throttling ativo nos 9 cooling_devices nativos do kernel';
+    }
+  }
+
+  if (sub) {
+    if (st === 'throttling') {
+      sub.textContent = 'THROTTLE: ' + activeTxt;
+      sub.style.color = 'var(--bad)';
+    } else if (st === 'warning') {
+      sub.textContent = 'TRM Alerta: ' + warnTxt;
+      sub.style.color = 'var(--warn)';
+    } else {
+      sub.textContent = `Throttling: OK (0/${tot})`;
+      sub.style.color = 'var(--good)';
+    }
+  }
+
+  if (badge) {
+    if (st === 'throttling') {
+      badge.textContent = `THROTTLING ATIVO (${activeCnt}/${tot})`;
+      badge.className = 'badge badge-bad';
+    } else if (st === 'warning') {
+      badge.textContent = 'TRM ALERTA';
+      badge.className = 'badge badge-warn';
+    } else {
+      badge.textContent = `OK · SEM THROTTLING (0/${tot})`;
+      badge.className = 'badge badge-serv';
+    }
+  }
+
+  if (cap) {
+    const curM = tr.cpu_scaling_max_mhz ?? '--';
+    const hwM = tr.cpu_hw_max_mhz ?? '--';
+    const capTag = tr.cpu_capped ? ' [LIMITADO]' : '';
+    cap.textContent = `CPU Teto: ${curM}/${hwM} MHz${capTag} · Trips: CPU 95°C · PA TX 97°C · MD 5G 110°C · HW Reboot 122°C`;
+    cap.style.color = tr.cpu_capped ? 'var(--bad)' : 'var(--muted)';
+  }
+
+  if (grid && Array.isArray(tr.devices)) {
+    grid.innerHTML = tr.devices.map(d => {
+      const cls = d.active ? 'sig-bad' : 'sig-good';
+      const stLbl = d.active ? `ATIVO ${d.cur_state}/${d.max_state}` : `0/${d.max_state}`;
+      const bdr = d.active ? 'border-color:var(--bad);' : '';
+      return `<div class="therm-item" style="${bdr}" title="${d.id} (${d.type}) · Trip: ${d.trip || '-'}">`
+        + `<div class="therm-name">${d.label}</div>`
+        + `<div class="therm-val ${cls}" style="font-size:13px;">${stLbl}</div>`
+        + `<div style="font-size:9.5px;color:var(--muted);margin-top:2px;">${d.trip || d.type}</div>`
+        + `</div>`;
+    }).join('');
+  }
+}
+
 function renderBootReapply(br) {
   if (!br) return;
   const chk = document.getElementById('chkBootReapply');

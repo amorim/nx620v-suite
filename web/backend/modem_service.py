@@ -178,6 +178,7 @@ class ModemService:
             'echo "__B_PORTS__"; for p in eth0 eth1 ra0 rai0 ccmni2 ccmni3; do echo "$p:$(cat /sys/class/net/$p/operstate 2>/dev/null):$(cat /sys/class/net/$p/carrier 2>/dev/null)"; done',
             'echo "__B_FAN__"; grep "^FAN" /proc/tp_led 2>/dev/null || true',
             'echo "__B_FANRPM__"; cat /proc/fan-speed/*/speed 2>/dev/null || true',
+            'echo "__B_THROT__"; for c in /sys/class/thermal/cooling_device*; do [ -d "$c" ] && echo "$(basename $c):$(cat $c/type 2>/dev/null):$(cat $c/cur_state 2>/dev/null):$(cat $c/max_state 2>/dev/null)"; done; echo "CPU_MAX_HW:$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null)"; echo "CPU_MAX_CUR:$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null)"',
             'echo "__B_WSTAT0__"; /usr/sbin/iwpriv ra0 stat 2>/dev/null | grep -E "CurrentTemperature|Channel Utilization|PER=" || true',
             'echo "__B_WSTAT1__"; /usr/sbin/iwpriv rai0 stat 2>/dev/null | grep -E "CurrentTemperature|Channel Utilization|PER=" || true',
         ]
@@ -433,6 +434,83 @@ class ModemService:
         fan_tpled_raw = sec("FAN", clean_at=False)
         fan_rpm_raw = sec("FANRPM", clean_at=False)
 
+        # Parse indicadores nativos de thermal throttling (/sys/class/thermal/cooling_device* + cpufreq ceiling)
+        cdev_meta = {
+            "thermal-cpufreq-0": ("CPU Freq", "soc_max >= 95°C"),
+            "thermal-devfreq-0": ("DRAM / Bus", "soc_max >= 95°C"),
+            "tx-pwr-pa1": ("TX Power PA 4G", "ltepa_ntc >= 97°C"),
+            "tx-pwr-pa2": ("TX Power PA 5G", "nrpa_ntc >= 97°C"),
+            "mutt-pa1": ("Modem MUTT 5G", "md_5g >= 110°C"),
+            "mutt-pa2": ("Modem MUTT 4G", "md_4g >= 117°C"),
+            "mutt-pa1-no-ims": ("PA1 Corte Dados", "emergencia"),
+            "mutt-pa2-no-ims": ("PA2 Corte Dados", "emergencia"),
+            "scg-off-pa2": ("5G SCG Off", "EN-DC termico"),
+        }
+        throt_raw = sec("THROT", clean_at=False)
+        cdevs: List[Dict[str, Any]] = []
+        cpu_hw_max_khz: Optional[int] = None
+        cpu_cur_max_khz: Optional[int] = None
+        for ln in throt_raw.splitlines():
+            ln = ln.strip()
+            if ln.startswith("CPU_MAX_HW:"):
+                v = ln.split(":", 1)[1].strip()
+                if v.isdigit():
+                    cpu_hw_max_khz = int(v)
+            elif ln.startswith("CPU_MAX_CUR:"):
+                v = ln.split(":", 1)[1].strip()
+                if v.isdigit():
+                    cpu_cur_max_khz = int(v)
+            elif ln.startswith("cooling_device"):
+                parts = ln.split(":")
+                if len(parts) >= 4:
+                    cid, ctype = parts[0].strip(), parts[1].strip()
+                    cur_s = int(parts[2].strip()) if parts[2].strip().isdigit() else 0
+                    max_s = int(parts[3].strip()) if parts[3].strip().isdigit() else 0
+                    lbl, trip = cdev_meta.get(ctype, (ctype, ""))
+                    pct = round(100.0 * cur_s / max_s, 1) if max_s > 0 else 0.0
+                    cdevs.append(
+                        {
+                            "id": cid,
+                            "type": ctype,
+                            "label": lbl,
+                            "trip": trip,
+                            "cur_state": cur_s,
+                            "max_state": max_s,
+                            "pct": pct,
+                            "active": cur_s > 0,
+                        }
+                    )
+        cpu_hw_max_mhz = round(cpu_hw_max_khz / 1000) if cpu_hw_max_khz else None
+        cpu_scaling_max_mhz = round(cpu_cur_max_khz / 1000) if cpu_cur_max_khz else None
+        cpu_capped = bool(cpu_hw_max_khz and cpu_cur_max_khz and cpu_cur_max_khz < cpu_hw_max_khz)
+        active_devs = [f"{d['label']} ({d['cur_state']}/{d['max_state']})" for d in cdevs if d["active"]]
+        if cpu_capped and not any(d["type"] == "thermal-cpufreq-0" and d["active"] for d in cdevs):
+            active_devs.append(f"CPU Cap ({cpu_scaling_max_mhz}/{cpu_hw_max_mhz} MHz)")
+        # Limiares TRM nativos de /etc/thermal.conf (soc_dram >= 75C, ltepa/nrpa >= 77C, soc_max >= 85C)
+        trm_warnings: List[str] = []
+        if (thermals.get("soc_dram_ntc") or 0) >= 75.0:
+            trm_warnings.append(f"soc_dram {thermals['soc_dram_ntc']}°C >= 75°C")
+        if (thermals.get("ltepa_ntc") or 0) >= 77.0:
+            trm_warnings.append(f"ltepa {thermals['ltepa_ntc']}°C >= 77°C")
+        if (thermals.get("nrpa_ntc") or 0) >= 77.0:
+            trm_warnings.append(f"nrpa {thermals['nrpa_ntc']}°C >= 77°C")
+        if (thermals.get("soc_max") or 0) >= 85.0:
+            trm_warnings.append(f"soc_max {thermals['soc_max']}°C >= 85°C")
+
+        throt_state = "throttling" if active_devs else ("warning" if trm_warnings else "normal")
+        throttling = {
+            "state": throt_state,
+            "active": bool(active_devs),
+            "active_count": sum(1 for d in cdevs if d["active"]),
+            "total_devices": len(cdevs),
+            "active_labels": active_devs,
+            "trm_warnings": trm_warnings,
+            "cpu_hw_max_mhz": cpu_hw_max_mhz,
+            "cpu_scaling_max_mhz": cpu_scaling_max_mhz,
+            "cpu_capped": cpu_capped,
+            "devices": cdevs,
+        }
+
         extra_rf = dict(self._cached_extra_rf)
 
         # Snapshot da API web (atualiza a cada ~8s ou quando solicitado)
@@ -514,6 +592,7 @@ class ModemService:
             "mobiledog_running": bool(mdog_raw.strip()),
             "mobiledog_pid": mdog_raw.strip(),
             "thermals": thermals,
+            "throttling": throttling,
             "system": {
                 "cpu_pct": cpu_pct,
                 "cpu_mhz": cpu_mhz,

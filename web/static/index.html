@@ -58,6 +58,7 @@
  <div class="top-right">
  <span class="pill"><span class="dot" id="dotWs"></span><span id="txtWs">Conectando</span></span>
  <span class="pill"><span class="dot" id="dotUbus"></span>ubus</span>
+ <span class="pill mono" id="pillThrottle" style="cursor:pointer;" onclick="switchTab('hardware')" title="Status nativo de thermal throttling do kernel (/sys/class/thermal/cooling_device*)">Throt: --</span>
  <span class="pill mono" id="pillLock">Lock: Livre</span>
  <button class="btn btn-xs" id="btnBootAll" onclick="toggleAllBootReapply()" title="Ativa ou desativa simultaneamente todos os toggles de aplicar no boot (Sistema/Hardware, Wi-Fi 160 MHz e Cooler)">Boot: OFF (0/3)</button>
  <button class="btn btn-xs btn-danger" id="btnRevertAllTop" onclick="confirmRevertAllMods()" title="Desfaz todos os mods de RF, modem, Wi-Fi 160 MHz, cooler, kernel e telemetria para o padrao original (mantem SSID/senha)">Reverter Mods</button>
@@ -226,6 +227,7 @@
  <div class="tile-lbl">Temp SoC / Pico</div>
  <div class="tile-val sig-warn" id="tileTemp">-- °C</div>
  <div class="tile-sub" id="tileTempSub">PA5G --° · PA4G --°</div>
+ <div class="tile-sub mono" id="tileThrotSub" style="margin-top:2px;font-weight:600;">Throttling: --</div>
  </div>
  <div class="sys-tile tile-fan">
  <div class="tile-lbl">Cooler · <span id="tileFanMode">--</span></div>
@@ -843,7 +845,16 @@
  </div>
 
  <div class="card" style="margin-bottom:12px;">
- <div class="card-header"><span class="card-title">23 Sensores Térmicos (SoC, Modems 4G/5G, PAs, Wi-Fi 2.4/5G, PMIC)</span></div>
+ <div class="card-header">
+ <div class="row" style="gap:8px;">
+ <span class="card-title">Thermal Throttling Nativo (Kernel /sys/class/thermal/cooling_device*)</span>
+ <span class="badge" id="hwThrotBadge">--</span>
+ </div>
+ <span class="mono" style="font-size:11px;color:var(--muted);" id="hwThrotCpuCap">CPU Teto: -- / -- MHz · Trips: CPU 95°C · PA TX 97°C · MD 5G 110°C · HW Reboot 122°C</span>
+ </div>
+ <div class="therm-grid" id="throtGrid" style="margin-bottom:10px;"></div>
+ <hr style="border:0;border-top:1px solid var(--border);margin:8px 0 10px;" />
+ <div class="card-header" style="margin-bottom:8px;"><span class="card-title">23 Sensores Térmicos (SoC, Modems 4G/5G, PAs, Wi-Fi 2.4/5G, PMIC)</span></div>
  <div class="therm-grid" id="thermGrid"></div>
  </div>
 
