@@ -28,6 +28,7 @@ import { apiFetch } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { useApp } from '../context/AppContext';
 import { AC_BANDS_FLT } from '../data/catalogs';
+import { escHtml } from '../utils/format';
 
 const OP_COLORS: Record<string, string> = {
   VIVO: '#9333ea',
@@ -37,6 +38,9 @@ const OP_COLORS: Record<string, string> = {
   BRISANET: '#ea580c',
   ALGAR: '#16a34a',
   UNIFIQUE: '#0891b2',
+  OI: '#eab308',
+  SERCOMTEL: '#14b8a6',
+  SURF: '#0284c7',
 };
 
 function opColor(entity: string): string {
@@ -80,6 +84,7 @@ export const AnatelPage: React.FC = () => {
   const [fltBand, setFltBand] = useState('');
   const [fltSearch, setFltSearch] = useState('');
   const [fltMassive, setFltMassive] = useState(false);
+  const [shownSitesCount, setShownSitesCount] = useState(0);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -87,11 +92,17 @@ export const AnatelPage: React.FC = () => {
   const sectorsLayerRef = useRef<L.LayerGroup | null>(null);
   const antennaMarkerRef = useRef<L.CircleMarker | null>(null);
   const syncTimerRef = useRef<number | null>(null);
+  const moveDebounceRef = useRef<number | null>(null);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const loadMapSitesRef = useRef<(overrideSearch?: string) => Promise<void>>(async () => {});
 
   useEffect(() => {
     if (bootstrap?.anatel) {
       setTotalSites(bootstrap.anatel.total_sites);
       setUfCount(bootstrap.anatel.ufs.length);
+    }
+    if (bootstrap?.anatel_sync) {
+      setSyncState(bootstrap.anatel_sync);
     }
   }, [bootstrap]);
 
@@ -105,7 +116,7 @@ export const AnatelPage: React.FC = () => {
       fillOpacity: 0.95,
       weight: 2,
     })
-      .bindPopup(`<b>NX620v Antenna</b><br>${lat}, ${lon}`)
+      .bindPopup(`<b>NX620v Antenna</b><br>${escHtml(lat)}, ${escHtml(lon)}`)
       .addTo(mapRef.current);
   }, []);
 
@@ -115,6 +126,10 @@ export const AnatelPage: React.FC = () => {
       const sitesLayer = sitesLayerRef.current;
       const sectorsLayer = sectorsLayerRef.current;
       if (!map || !sitesLayer || !sectorsLayer) return;
+
+      fetchAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      fetchAbortRef.current = ctrl;
 
       const b = map.getBounds();
       const p = new URLSearchParams({
@@ -135,19 +150,26 @@ export const AnatelPage: React.FC = () => {
       if (fltMassive) p.set('massive_mimo', 'true');
 
       try {
-        const r = await apiFetch<{ sites: any[] }>(`/api/anatel/sites?${p.toString()}`);
+        const r = await apiFetch<{ sites: any[] }>(`/api/anatel/sites?${p.toString()}`, { signal: ctrl.signal });
+        if (ctrl.signal.aborted) return;
         sitesLayer.clearLayers();
         sectorsLayer.clearLayers();
+        const sitesList = r.sites || [];
+        setShownSitesCount(sitesList.length);
         const bounds: [number, number][] = [];
-        (r.sites || []).forEach((s) => {
+        sitesList.forEach((s) => {
           const col = opColor(s.entity);
           const hb = (s.techs || [])
-            .map(
-              (tc: any) =>
-                `<b>${tc.tech}</b>: ${(tc.bands || [])
-                  .map((x: any) => `${x.band}${x.nr_mode ? `(${x.nr_mode})` : ''}`)
-                  .join(', ')}`
-            )
+            .map((tc: any) => {
+              const bandStr = (tc.bands || [])
+                .map((x: any) => {
+                  const vendor = x.rru_info?.vendor ? ` [${escHtml(x.rru_info.vendor)}${x.rru_info.mimo ? ' ' + escHtml(x.rru_info.mimo) : ''}]` : '';
+                  const pw = x.power_w != null ? ` ${escHtml(x.power_w)}W` : '';
+                  return `${escHtml(x.band)}${x.nr_mode ? `(${escHtml(x.nr_mode)})` : ''}${pw}${vendor}`;
+                })
+                .join(', ');
+              return `<b>${escHtml(tc.tech)}</b>: ${bandStr}`;
+            })
             .join('<br>');
           const m = L.circleMarker([s.lat, s.lon], {
             radius: s.has_massive_mimo ? 7 : 5,
@@ -157,20 +179,29 @@ export const AnatelPage: React.FC = () => {
             weight: 1.5,
           });
           m.bindPopup(
-            `<b>${s.entity}</b> (#${s.station_id}) ${s.has_massive_mimo ? '[mMIMO]' : ''}<br>${s.city}/${s.uf}<br><small>${s.address || ''}</small><br>${hb}`
+            `<b>${escHtml(s.entity)}</b> (#${escHtml(s.station_id)}) ${s.has_massive_mimo ? '[mMIMO]' : ''}` +
+              `<br>${escHtml(s.city)}/${escHtml(s.uf)}` +
+              `<br><small>${escHtml(s.address || '')}</small><br>${hb}`
           );
           m.on('click', () => {
             sectorsLayer.clearLayers();
             (s.techs || []).forEach((tc: any) =>
-              (tc.sectors || []).forEach((sec: any) =>
+              (tc.sectors || []).forEach((sec: any) => {
+                const metaParts = [
+                  `${escHtml(tc.tech)} Az ${escHtml(sec.azimuth)}°`,
+                  sec.height_m != null ? `H ${escHtml(sec.height_m)}m` : '',
+                  sec.tilt != null ? `Tilt ${escHtml(sec.tilt)}°` : '',
+                  sec.gain_dbi != null ? `${escHtml(sec.gain_dbi)} dBi` : '',
+                  sec.power_w != null ? `${escHtml(sec.power_w)}W` : '',
+                ].filter(Boolean);
                 L.polygon(sectorPolygon(s.lat, s.lon, sec.azimuth, sec.beamwidth || 65, 900), {
                   color: col,
                   weight: 1,
                   fillOpacity: 0.18,
                 })
-                  .bindTooltip(`${tc.tech} Az ${sec.azimuth}°`)
-                  .addTo(sectorsLayer)
-              )
+                  .bindTooltip(metaParts.join(' · '))
+                  .addTo(sectorsLayer);
+              })
             );
           });
           m.addTo(sitesLayer);
@@ -180,16 +211,51 @@ export const AnatelPage: React.FC = () => {
           map.fitBounds(bounds.slice(0, 50), { maxZoom: 14 });
         }
       } catch (e) {
-        notify((e as Error).message, 'error');
+        if ((e as Error).name !== 'AbortError') {
+          notify((e as Error).message, 'error');
+        }
       }
     },
     [fltBand, fltMassive, fltOp, fltSearch, fltTech, notify]
   );
 
+  loadMapSitesRef.current = loadMapSites;
+
+  const pollSync = useCallback(() => {
+    if (syncTimerRef.current) window.clearInterval(syncTimerRef.current);
+    syncTimerRef.current = window.setInterval(async () => {
+      try {
+        const r = await apiFetch<any>('/api/anatel/status');
+        setTotalSites(r.db.total_sites);
+        setUfCount(r.db.ufs.length);
+        setSyncState(r.sync);
+        if (!r.sync.running) {
+          if (syncTimerRef.current) {
+            window.clearInterval(syncTimerRef.current);
+            syncTimerRef.current = null;
+          }
+          if (!r.sync.error) loadMapSitesRef.current();
+        }
+      } catch {
+        if (syncTimerRef.current) {
+          window.clearInterval(syncTimerRef.current);
+          syncTimerRef.current = null;
+        }
+      }
+    }, 1200);
+  }, []);
+
+  // Retoma polling caso uma sincronização já esteja em andamento ao abrir a aba
+  useEffect(() => {
+    if (bootstrap?.anatel_sync?.running && !syncTimerRef.current) {
+      pollSync();
+    }
+  }, [bootstrap?.anatel_sync?.running, pollSync]);
+
   // Initialize Leaflet map once
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
-    const map = L.map(mapContainerRef.current).setView(antennaCoords || [-29.68, -53.8], antennaCoords ? 13 : 6);
+    const map = L.map(mapContainerRef.current).setView(antennaCoords || [-14.235, -51.925], antennaCoords ? 13 : 4);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       attribution: '&copy; OSM · Anatel',
@@ -215,13 +281,20 @@ export const AnatelPage: React.FC = () => {
     });
 
     map.on('moveend', () => {
-      if (map.getZoom() >= 11) loadMapSites();
+      if (map.getZoom() >= 11) {
+        if (moveDebounceRef.current) window.clearTimeout(moveDebounceRef.current);
+        moveDebounceRef.current = window.setTimeout(() => {
+          loadMapSitesRef.current();
+        }, 350);
+      }
     });
 
     setTimeout(() => map.invalidateSize(), 150);
 
     return () => {
       if (syncTimerRef.current) window.clearInterval(syncTimerRef.current);
+      if (moveDebounceRef.current) window.clearTimeout(moveDebounceRef.current);
+      fetchAbortRef.current?.abort();
       map.remove();
       mapRef.current = null;
     };
@@ -239,24 +312,6 @@ export const AnatelPage: React.FC = () => {
       setAnatelSearchOverride('');
     }
   }, [anatelSearchOverride, loadMapSites, setAnatelSearchOverride]);
-
-  const pollSync = () => {
-    if (syncTimerRef.current) window.clearInterval(syncTimerRef.current);
-    syncTimerRef.current = window.setInterval(async () => {
-      try {
-        const r = await apiFetch<any>('/api/anatel/status');
-        setTotalSites(r.db.total_sites);
-        setUfCount(r.db.ufs.length);
-        setSyncState(r.sync);
-        if (!r.sync.running) {
-          if (syncTimerRef.current) window.clearInterval(syncTimerRef.current);
-          if (!r.sync.error) loadMapSites();
-        }
-      } catch {
-        if (syncTimerRef.current) window.clearInterval(syncTimerRef.current);
-      }
-    }, 1200);
-  };
 
   const handleSync = async () => {
     try {
@@ -285,11 +340,20 @@ export const AnatelPage: React.FC = () => {
         <CardHeader
           title={t('anatel.title')}
           action={
-            <Chip
-              size="small"
-              label={`${totalSites.toLocaleString()} ERBs (${ufCount} UFs)`}
-              sx={{ bgcolor: theme.m3.secondaryContainer, color: theme.m3.onSecondaryContainer }}
-            />
+            <Stack direction="row" spacing={1} alignItems="center">
+              {shownSitesCount >= 700 && (
+                <Chip
+                  size="small"
+                  label="700+ (aproxime o zoom ou filtre)"
+                  sx={{ bgcolor: theme.m3.warningContainer, color: theme.m3.onWarningContainer }}
+                />
+              )}
+              <Chip
+                size="small"
+                label={`${totalSites.toLocaleString()} ERBs (${ufCount} UFs)`}
+                sx={{ bgcolor: theme.m3.secondaryContainer, color: theme.m3.onSecondaryContainer }}
+              />
+            </Stack>
           }
         />
         <CardContent>
@@ -332,6 +396,9 @@ export const AnatelPage: React.FC = () => {
                   <MenuItem value="BRISANET">Brisanet</MenuItem>
                   <MenuItem value="ALGAR">Algar</MenuItem>
                   <MenuItem value="UNIFIQUE">Unifique</MenuItem>
+                  <MenuItem value="OI">Oi</MenuItem>
+                  <MenuItem value="SERCOMTEL">Sercomtel</MenuItem>
+                  <MenuItem value="SURF">Surf</MenuItem>
                 </Select>
               </FormControl>
             </Grid>

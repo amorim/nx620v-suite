@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -30,7 +30,7 @@ import {
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
 import { useTranslation } from 'react-i18next';
-import { apiFetch, getUiPin } from '../api/client';
+import { apiFetch, getUiPin, isApiSuccess } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { ConsoleBox } from '../components/ConsoleBox';
 import { useApp } from '../context/AppContext';
@@ -56,6 +56,8 @@ export const HardwarePage: React.FC = () => {
   const [fanMid, setFanMid] = useState('65');
   const [fanTurbo, setFanTurbo] = useState('72');
   const [fanHyst, setFanHyst] = useState('3');
+  const fanCfgSyncedRef = useRef(false);
+  const pcapIfaceTouchedRef = useRef(false);
 
   // Privacy
   const [privacy, setPrivacy] = useState<any>(null);
@@ -80,13 +82,21 @@ export const HardwarePage: React.FC = () => {
   const [diagBusy, setDiagBusy] = useState(false);
 
   useEffect(() => {
+    if (fanCfgSyncedRef.current) return;
     const fc = telemetry?.fan?.config || bootstrap?.fan?.config;
     if (!fc) return;
+    fanCfgSyncedRef.current = true;
     setFanLow(String(fc.temp_low ?? 55));
     setFanMid(String(fc.temp_mid ?? 65));
     setFanTurbo(String(fc.temp_turbo ?? 72));
     setFanHyst(String(fc.hysteresis ?? 3));
   }, [bootstrap?.fan?.config, telemetry?.fan?.config]);
+
+  useEffect(() => {
+    if (!pcapIfaceTouchedRef.current && telemetry?.wan_iface) {
+      setPcapIface(telemetry.wan_iface);
+    }
+  }, [telemetry?.wan_iface]);
 
   const loadLeds = useCallback(async () => {
     try {
@@ -138,15 +148,23 @@ export const HardwarePage: React.FC = () => {
   };
 
   const saveFanCurve = async () => {
+    const low = parseFloat(fanLow);
+    const mid = parseFloat(fanMid);
+    const turbo = parseFloat(fanTurbo);
+    const hyst = parseFloat(fanHyst);
+    if (![low, mid, turbo, hyst].every(Number.isFinite) || low < 20 || turbo > 105 || !(low < mid && mid < turbo) || hyst < 0 || hyst > 15) {
+      notify('Curva térmica inválida (exige 20 ≤ LOW < MID < TURBO ≤ 105 °C e histerese 0–15 °C)', 'warning');
+      return;
+    }
     try {
       const r = await apiFetch('/api/fan/config', {
         method: 'POST',
         body: JSON.stringify({
           mode: 'curve',
-          temp_low: parseFloat(fanLow),
-          temp_mid: parseFloat(fanMid),
-          temp_turbo: parseFloat(fanTurbo),
-          hysteresis: parseFloat(fanHyst),
+          temp_low: low,
+          temp_mid: mid,
+          temp_turbo: turbo,
+          hysteresis: hyst,
         }),
       });
       notify(`Curve saved (${r.gear_name} ${r.pct}%)`, 'success');
@@ -171,7 +189,11 @@ export const HardwarePage: React.FC = () => {
     try {
       const r = await apiFetch('/api/suites/privacy/disable', { method: 'POST' });
       setPrivacy(r.status);
-      notify('External telemetry & auto-updates disabled', 'success');
+      const ok = isApiSuccess(r);
+      notify(
+        ok ? 'External telemetry & auto-updates disabled' : `Partial privacy lock (${(r.errors || []).join(', ') || 'error'})`,
+        ok ? 'success' : 'warning'
+      );
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -181,7 +203,11 @@ export const HardwarePage: React.FC = () => {
     try {
       const r = await apiFetch('/api/suites/privacy/revert', { method: 'POST' });
       setPrivacy(r.status);
-      notify('Telemetry & daemons reverted', 'success');
+      const ok = isApiSuccess(r);
+      notify(
+        ok ? 'Telemetry & daemons reverted' : `Partial revert (${(r.errors || []).join(', ') || 'error'})`,
+        ok ? 'success' : 'warning'
+      );
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -264,7 +290,8 @@ export const HardwarePage: React.FC = () => {
   const setCpuGov = async (governor: string) => {
     try {
       const r = await apiFetch('/api/suites/cpu-governor', { method: 'POST', body: JSON.stringify({ governor }) });
-      notify(`CPU → ${r.governor} (${r.cur_mhz ?? '--'} MHz)`, 'success');
+      const ok = isApiSuccess(r);
+      notify(`CPU → ${r.governor} (${r.cur_mhz ?? '--'} MHz)`, ok ? 'success' : 'error');
       loadSuitesOverview();
     } catch (e) {
       notify((e as Error).message, 'error');
@@ -273,8 +300,9 @@ export const HardwarePage: React.FC = () => {
 
   const setHwnat = async (enabled: boolean) => {
     try {
-      await apiFetch('/api/suites/hwnat', { method: 'POST', body: JSON.stringify({ enabled }) });
-      notify(`HWNAT → ${enabled ? 'ON' : 'OFF'}`, 'success');
+      const r = await apiFetch('/api/suites/hwnat', { method: 'POST', body: JSON.stringify({ enabled }) });
+      const ok = isApiSuccess(r);
+      notify(`HWNAT → ${enabled ? 'ON' : 'OFF'}`, ok ? 'success' : 'error');
       loadSuitesOverview();
     } catch (e) {
       notify((e as Error).message, 'error');
@@ -283,8 +311,9 @@ export const HardwarePage: React.FC = () => {
 
   const setSwitchOpt = async (body: { hw_led?: number; port_mirror?: number }) => {
     try {
-      await apiFetch('/api/suites/switch', { method: 'POST', body: JSON.stringify(body) });
-      notify('Switch updated', 'success');
+      const r = await apiFetch('/api/suites/switch', { method: 'POST', body: JSON.stringify(body) });
+      const ok = isApiSuccess(r);
+      notify(ok ? 'Switch updated' : 'Switch update failed', ok ? 'success' : 'error');
       loadSuitesOverview();
     } catch (e) {
       notify((e as Error).message, 'error');
@@ -493,7 +522,9 @@ export const HardwarePage: React.FC = () => {
                     ? `ACTIVE (${throt.active_count}/${throt.total_devices})`
                     : throt.state === 'warning'
                       ? 'TRM WARN'
-                      : `OK (0/${throt.total_devices})`
+                      : throt.state === 'unknown' || !throt.total_devices
+                        ? 'N/A (0)'
+                        : `OK (0/${throt.total_devices})`
                 }
                 sx={{
                   bgcolor:
@@ -501,13 +532,17 @@ export const HardwarePage: React.FC = () => {
                       ? theme.m3.errorContainer
                       : throt.state === 'warning'
                         ? theme.m3.warningContainer
-                        : theme.m3.successContainer,
+                        : throt.state === 'unknown' || !throt.total_devices
+                          ? theme.m3.surfaceContainerHigh
+                          : theme.m3.successContainer,
                   color:
                     throt.state === 'throttling'
                       ? theme.m3.onErrorContainer
                       : throt.state === 'warning'
                         ? theme.m3.onWarningContainer
-                        : theme.m3.onSuccessContainer,
+                        : throt.state === 'unknown' || !throt.total_devices
+                          ? theme.m3.onSurfaceVariant
+                          : theme.m3.onSuccessContainer,
                 }}
               />
             )
@@ -530,7 +565,7 @@ export const HardwarePage: React.FC = () => {
                       {d.label}
                     </Typography>
                     <Typography variant="body2" fontWeight={700} sx={{ fontFamily: theme.m3.monoFont }}>
-                      {d.cur_state}/{d.max_state}
+                      {d.cur_state ?? '-'}/{d.max_state ?? '-'}
                     </Typography>
                     <Typography variant="caption" sx={{ opacity: 0.8, fontSize: '0.68rem' }} noWrap display="block">
                       {d.trip || d.type}
@@ -674,7 +709,16 @@ export const HardwarePage: React.FC = () => {
                   <Button size="small" variant="outlined" color="warning" onClick={() => runPowerAction('rf_cycle')}>
                     {t('hardware.rfCycle')}
                   </Button>
-                  <Button size="small" variant="outlined" onClick={() => runPowerAction('airplane_on')}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="warning"
+                    onClick={() =>
+                      confirmDanger('Ativar Modo Avião (AT+CFUN=4)? A conexão WAN celular cairá imediatamente.', () =>
+                        runPowerAction('airplane_on')
+                      )
+                    }
+                  >
                     {t('hardware.airplaneOn')}
                   </Button>
                   <Button size="small" variant="outlined" color="success" onClick={() => runPowerAction('airplane_off')}>
@@ -838,7 +882,10 @@ export const HardwarePage: React.FC = () => {
                   <CatalogAutocomplete
                     label={t('wifi.iface')}
                     value={pcapIface}
-                    onChange={(v) => setPcapIface(v)}
+                    onChange={(v) => {
+                      pcapIfaceTouchedRef.current = true;
+                      setPcapIface(v);
+                    }}
                     options={AC_PCAP_IFACE}
                     fullWidth={false}
                     sx={{ width: 120 }}
@@ -931,25 +978,28 @@ export const HardwarePage: React.FC = () => {
             <CardHeader title={t('hardware.storageTitle')} />
             <CardContent>
               <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap mb={1.5}>
-                {(overview?.daemons || []).map((dm: any) => (
-                  <Chip
-                    key={dm.name}
-                    size="small"
-                    label={`${dm.name}: ${dm.running ? (dm.state === 'T' ? 'PAUSED' : 'ON') : 'OFF'}`}
-                    sx={{
-                      bgcolor: !dm.running
-                        ? theme.m3.surfaceContainerHigh
-                        : dm.state === 'T'
-                          ? theme.m3.warningContainer
-                          : theme.m3.successContainer,
-                      color: !dm.running
-                        ? theme.m3.onSurfaceVariant
-                        : dm.state === 'T'
-                          ? theme.m3.onWarningContainer
-                          : theme.m3.onSuccessContainer,
-                    }}
-                  />
-                ))}
+                {(overview?.daemons || []).map((dm: any) => {
+                  const isPaused = Boolean(dm.paused) || String(dm.state || '').startsWith('T');
+                  return (
+                    <Chip
+                      key={dm.name}
+                      size="small"
+                      label={`${dm.name}: ${dm.running ? (isPaused ? 'PAUSED' : 'ON') : 'OFF'}`}
+                      sx={{
+                        bgcolor: !dm.running
+                          ? theme.m3.surfaceContainerHigh
+                          : isPaused
+                            ? theme.m3.warningContainer
+                            : theme.m3.successContainer,
+                        color: !dm.running
+                          ? theme.m3.onSurfaceVariant
+                          : isPaused
+                            ? theme.m3.onWarningContainer
+                            : theme.m3.onSuccessContainer,
+                      }}
+                    />
+                  );
+                })}
               </Stack>
               <ConsoleBox maxHeight={220}>{storageText}</ConsoleBox>
             </CardContent>

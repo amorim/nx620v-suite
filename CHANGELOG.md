@@ -4,6 +4,32 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## Próximo commit — Auditoria completa de bugs e hardening (Backend, CLI, Frontend React/TS e Docs)
+
+### Corrigido — Segurança & Rede
+- **Bind padrão local (`127.0.0.1`)**: `web/run.py` e `web/backend/config.py` passam a escutar em `127.0.0.1` por padrão (`NX620V_BIND`), emitindo alerta se `0.0.0.0` for usado sem `NX620V_UI_PIN`.
+- **Verificação SSH TOFU (`known_hosts`)**: `PersistentSSHBridge`, `UbusListenerThread`, `terminal_service.py` e `cli/modem_at.py` agora usam `StrictHostKeyChecking=accept-new` / política TOFU com arquivo `known_hosts` persistente (controlável via `NX620V_SSH_STRICT_HOST_KEY=1`).
+- **Injeção de argumentos em `capture_pcap` e diagnósticos**: validação estrita do filtro BPF + `shlex.quote` + limite `-c max_packets` em `ssh_session.py`; validação `_DIAG_TARGET_RE` + separador `--` em `system_suites.py`; parsing seguro com `shlex.split` nas suítes CLI.
+- **XSS em popups Leaflet**: todos os campos de ERBs e setores Anatel em `AnatelPage.tsx` escapados com `escHtml()`.
+- **Autenticação PIN centralizada e timing-safe (`hmac.compare_digest`)**: consistência entre `check_pin`, `/api/auth/check`, `/ws/telemetry`, `/ws/terminal` e proteção adicionada a `/api/rf/calc`.
+- **Criptografia TP-Link GDPR (`tplink_api.py` web e CLI)**: chaves/IV AES gerados com `secrets`, suporte a múltiplos headers `Set-Cookie`, validação rigorosa de PKCS#7, serialização correta de `bool` (`"1"`/`"0"`) e bloqueio de retry automático em escritas `so` após falha de rede.
+
+### Corrigido — Modem, Rádio, Cooler, Wi-Fi, Starlink, Anatel & SQLite
+- **Parser `AT+ECELL` e RATs (`modem_service.py`, `cli/modem_at.py`)**: separação de `ACTIVE_RAT_NAMES` (incluindo `13: 5G NSA (EN-DC)`) e `ERAT_PREF_NAMES` (`21: 5G+4G+2G`), filtragem de sentinelas CA inativas `(0,0,0)` e `RSRP >= 0`, preservação de `SINR == 0.0`, `is_serving` estrito para vizinhas NR e fallback TR-181 sem mascarar células vizinhas.
+- **Comandos `mobile_cli`, `AT+CRSM` e `AT+EFD`**: corrigidos os 9 subcomandos `sim`/`sms`/`voice` sem prefixo de módulo; substituído `AT+CRLA` por `AT+CRSM`; `set_apn_ia` com fallback seguro via `mobile_cli send_at_cmd`; `fast_trigger_pdn` sem `mipc_wan_cli`; default de Fast Dormancy corrigido para sintaxe 2 parâmetros (`2,1`).
+- **Segurança térmica do cooler (`fan_service.py`, `app.py`)**: override de emergência em `>= 92 °C`, devolução automática do controle ao `thermal_engine` no shutdown do servidor, validação de curva térmica e reset de tacômetro após reboot.
+- **Wi-Fi 6 (`wifi_service.py`, `WifiPage.tsx`)**: marcação não-destrutiva no `dmesg` (`/dev/kmsg`), mascaramento de `primaryPSK` na API (`has_password`), validação UTF-8 de SSID/senha, detecção de 5 GHz por banda e preservação de `channel` no Guard 160M.
+- **Starlink D2D (`starlink_service.py`)**: banda LTE derivada do EARFCN alvo (sem forçar B7), restauração de `AT+CEMODE`, preservação de `got_ip`/`ipv4`/`attach_ms` (calculado uma única vez) ao encerrar passagem, persistência de `starlink_active` no SQLite e disparo de Fast PDN em thread separada sem bloquear `UbusListenerThread`.
+- **Anatel (`anatel_service.py`, `db.py`)**: validação de UF antes da thread/wipe, limites de tamanho e bounds-checking no parser binário `ANATEL1`, regex `\bOI\b`/`\bTIM\b`, busca multi-banda (`n77/n78`), proteção contra `OverflowError` em buscas numéricas > 64-bit e ordenação SQL por proximidade em `estimate_serving_tower`.
+- **SQLite & API (`db.py`, `app.py`)**: fechamento explícito de conexões (`@contextmanager`), `PRAGMA foreign_keys=ON`, `delete_preset`/`delete_session` com retorno `404`, `dl_kbps`/`ul_kbps` gravados e exportados no CSV, `clean_ubus` sem `killall ubus` e handlers globais de exceção (`400`/`502`/`504`/`500` JSON).
+
+### Corrigido — Frontend React/TypeScript (MUI M3) & Build
+- **Restaurado `web/frontend/src/data/catalogs.ts` e corrigido `.gitignore`**: padrão `data/` ancorado para `/data/` (antes ocultava `web/frontend/src/data/` e quebrava `npm run build`); corrigidos PLMNs `72439` (Nextel/Claro), `72454` (Brisanet) e `72499` (Unifique); adicionados avisos `[RISCO 5G]` em `mipc_wan_cli --at_cmd`.
+- **Ciclo de vida WebSocket e closures React (`AppContext.tsx`, `AppShell.tsx`, `AnatelPage.tsx`, `HardwarePage.tsx`)**: eliminado reconexão em cascata ao trocar idioma PT/EN, vazamento de timers ao desmontar, tratamento de fechamento `4401`, backoff exponencial, correção de Quick Jump para Engenharia, debounce/`AbortController` e ref de filtros no `moveend` do Leaflet, e inputs da curva do cooler não são mais sobrescritos a cada 2s.
+- **Correções de UI/UX**: botão DTMF adicionado em `CommsPage`, opções `75%`/CH `0`/RTS em `WifiPage`, opções `2g`/`4g3g` e `120`/`240` SCS em `RadioPage`, validação estrita de `isApiSuccess`/`isModemError`, confirmação em ações destrutivas (`runSuite`, `airplane_on`, `MIPC Act/Deact`, AT expandido) e documentação sincronizada.
+
+---
+
 ## `2bb82c1` — 2026-12-24
 **`fix(modem): substituir mipc_wan_cli --at_cmd por mobile_cli send_at_cmd e corrigir reconexao pos-reboot`**
 

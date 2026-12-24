@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button,
   Card,
@@ -21,7 +21,7 @@ import {
 } from '@mui/material';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import { useTranslation } from 'react-i18next';
-import { apiFetch } from '../api/client';
+import { apiFetch, isModemError } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { ConsoleBox } from '../components/ConsoleBox';
 import { useApp } from '../context/AppContext';
@@ -43,10 +43,13 @@ export const StarlinkPage: React.FC = () => {
   const [keepalive, setKeepalive] = useState(true);
   const [passes, setPasses] = useState<StarlinkPass[]>([]);
   const [busy, setBusy] = useState(false);
+  const cfgSyncedRef = useRef(false);
 
   useEffect(() => {
+    if (cfgSyncedRef.current) return;
     const s = bootstrap?.settings;
     if (!s) return;
+    cfgSyncedRef.current = true;
     if (s.starlink_earfcn) setEarfcn(s.starlink_earfcn);
     if (s.starlink_plmn) setPlmn(s.starlink_plmn);
     if (s.starlink_apn) setApn(s.starlink_apn);
@@ -73,12 +76,27 @@ export const StarlinkPage: React.FC = () => {
   const sl = telemetry?.starlink || bootstrap?.starlink || {};
 
   const handleActivate = async () => {
+    const earfcnNum = parseInt(earfcn, 10);
+    if (Number.isNaN(earfcnNum) || earfcnNum < 0 || earfcnNum > 262143) {
+      notify('EARFCN inválido (0–262143)', 'warning');
+      return;
+    }
+    const cleanPlmn = plmn.trim();
+    if (!/^\d{5,6}$/.test(cleanPlmn)) {
+      notify('PLMN inválido (5 ou 6 dígitos, ex.: 72435)', 'warning');
+      return;
+    }
+    const cleanApn = apn.trim();
+    if (!cleanApn) {
+      notify('APN obrigatória', 'warning');
+      return;
+    }
     setBusy(true);
     try {
       const body = {
-        earfcn: parseInt(earfcn, 10) || 3425,
-        plmn: plmn.trim() || '72435',
-        apn: apn.trim() || 'zap.vivo.com.br',
+        earfcn: earfcnNum,
+        plmn: cleanPlmn,
+        apn: cleanApn,
         ipv4_only: ipv4Only,
         force_plmn: forcePlmn,
         fast_pdn: fastPdn,
@@ -100,7 +118,8 @@ export const StarlinkPage: React.FC = () => {
       const r = await apiFetch(`/api/starlink/trigger-pdn?apn=${encodeURIComponent(apn.trim() || 'zap.vivo.com.br')}`, {
         method: 'POST',
       });
-      notify(`PDN: ${r.output || 'OK'}`, 'success');
+      const failed = isModemError(r.output);
+      notify(`PDN: ${r.output || 'OK'}`, failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }

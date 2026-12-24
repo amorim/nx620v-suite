@@ -2,17 +2,19 @@ import React, { useEffect, useState } from 'react';
 import {
   Alert,
   Button,
+  Checkbox,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   Snackbar,
   Stack,
   TextField,
   Typography,
 } from '@mui/material';
 import { useTranslation } from 'react-i18next';
-import { apiFetch } from '../api/client';
+import { apiFetch, setUiPin } from '../api/client';
 import { useApp } from '../context/AppContext';
 
 export const GlobalModals: React.FC = () => {
@@ -39,6 +41,8 @@ export const GlobalModals: React.FC = () => {
   const [lon, setLon] = useState('');
   const [poll, setPoll] = useState('2.0');
   const [pinField, setPinField] = useState('');
+  const [hasExistingPin, setHasExistingPin] = useState(false);
+  const [removePin, setRemovePin] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
   // PIN unlock state
@@ -53,24 +57,48 @@ export const GlobalModals: React.FC = () => {
       setLat(s.antenna_lat || '');
       setLon(s.antenna_lon || '');
       setPoll(s.poll_interval_sec || '2.0');
-      setPinField(s.ui_pin === '••••' ? '••••' : s.ui_pin || '');
+      const existing = s.ui_pin === '••••' || Boolean(s.ui_pin);
+      setHasExistingPin(existing);
+      setPinField('');
+      setRemovePin(false);
     }
   }, [settingsOpen, bootstrap]);
 
   const handleSaveSettings = async () => {
+    const cleanHost = host.trim();
+    if (!cleanHost) {
+      notify('Router IP inválido.', 'warning');
+      return;
+    }
+    const pollNum = parseFloat(poll);
+    if (!Number.isFinite(pollNum) || pollNum < 2 || pollNum > 15) {
+      notify('Intervalo de polling deve estar entre 2 e 15 segundos.', 'warning');
+      return;
+    }
     setSavingSettings(true);
     try {
       const body: Record<string, unknown> = {
-        router_host: host.trim(),
+        router_host: cleanHost,
         antenna_lat: lat.trim(),
         antenna_lon: lon.trim(),
-        poll_interval_sec: parseFloat(poll) || 2.0,
+        poll_interval_sec: pollNum,
       };
       if (adminPass) body.admin_pass = adminPass;
-      if (pinField !== '••••') body.ui_pin = pinField;
+      if (removePin) {
+        body.ui_pin = '';
+      } else if (pinField.trim()) {
+        body.ui_pin = pinField.trim();
+      }
       await apiFetch('/api/settings', { method: 'POST', body: JSON.stringify(body) });
+      if (removePin) {
+        setUiPin('');
+      } else if (pinField.trim()) {
+        setUiPin(pinField.trim());
+      }
       if (lat.trim() && lon.trim() && !Number.isNaN(Number(lat)) && !Number.isNaN(Number(lon))) {
         setAntennaCoords([parseFloat(lat), parseFloat(lon)]);
+      } else if (!lat.trim() && !lon.trim()) {
+        setAntennaCoords(null);
       }
       setSettingsOpen(false);
       notify(t('toast.settingsSaved'), 'success');
@@ -141,18 +169,26 @@ export const GlobalModals: React.FC = () => {
                 size="small"
                 value={poll}
                 onChange={(e) => setPoll(e.target.value)}
-                slotProps={{ htmlInput: { min: 1, max: 15, step: 0.5 } }}
+                slotProps={{ htmlInput: { min: 2, max: 15, step: 0.5 } }}
                 fullWidth
               />
               <TextField
                 label={t('dialogs.uiPin')}
                 type="password"
                 size="small"
+                placeholder={hasExistingPin ? t('dialogs.keepCurrent') : ''}
+                disabled={removePin}
                 value={pinField}
                 onChange={(e) => setPinField(e.target.value)}
                 fullWidth
               />
             </Stack>
+            {hasExistingPin && (
+              <FormControlLabel
+                control={<Checkbox size="small" checked={removePin} onChange={(e) => setRemovePin(e.target.checked)} />}
+                label={<Typography variant="caption">{t('dialogs.removePin')}</Typography>}
+              />
+            )}
           </Stack>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>

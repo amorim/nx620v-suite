@@ -29,7 +29,7 @@ import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
 import { useTranslation } from 'react-i18next';
-import { apiFetch } from '../api/client';
+import { apiFetch, isApiSuccess, isModemError } from '../api/client';
 import { ConsoleBox } from '../components/ConsoleBox';
 import { useApp } from '../context/AppContext';
 
@@ -105,19 +105,30 @@ export const RadioPage: React.FC = () => {
   };
 
   const applyEarfcnLock = async () => {
+    const earfcn = parseInt(lckEarfcn, 10);
+    if (Number.isNaN(earfcn) || earfcn < 0) {
+      notify('EARFCN inválido', 'warning');
+      return;
+    }
+    const pci = lckPci.trim() === '' ? null : parseInt(lckPci, 10);
+    if (pci !== null && (Number.isNaN(pci) || pci < 0 || pci > 1007)) {
+      notify('PCI inválido (0–1007)', 'warning');
+      return;
+    }
     try {
       const r = await apiFetch('/api/radio/lock-earfcn', {
         method: 'POST',
         body: JSON.stringify({
-          earfcn: parseInt(lckEarfcn, 10),
-          pci: lckPci.trim() === '' ? null : parseInt(lckPci, 10),
+          earfcn,
+          pci,
           rat: parseInt(lckRat, 10),
           mode: parseInt(lckMode, 10),
           rat_mode: lckRatMode,
           cycle: true,
         }),
       });
-      notify(`Lock: ${r.verify || 'OK'}`, 'success');
+      const failed = isModemError(r.resp) || isModemError(r.verify);
+      notify(`Lock: ${r.verify || r.resp || 'OK'}`, failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -146,18 +157,25 @@ export const RadioPage: React.FC = () => {
   };
 
   const apply5gLock = async (enable: boolean) => {
+    let payload: Record<string, unknown> = { enable };
+    if (enable) {
+      const nrarfcn = parseInt(nrArfcn, 10);
+      const pci = parseInt(nrPci, 10);
+      const band = parseInt(nrBand, 10);
+      const scs = parseInt(nrScs, 10);
+      if (Number.isNaN(nrarfcn) || Number.isNaN(pci) || Number.isNaN(band) || Number.isNaN(scs)) {
+        notify('Preencha NR-ARFCN, PCI, Banda e SCS válidos', 'warning');
+        return;
+      }
+      payload = { enable: true, nrarfcn, pci, band, scs };
+    }
     try {
       const r = await apiFetch('/api/radio/lock-5g', {
         method: 'POST',
-        body: JSON.stringify({
-          enable,
-          nrarfcn: parseInt(nrArfcn, 10),
-          pci: parseInt(nrPci, 10),
-          band: parseInt(nrBand, 10),
-          scs: parseInt(nrScs, 10),
-        }),
+        body: JSON.stringify(payload),
       });
-      notify(`5G Lock: ${r.success ? 'OK' : JSON.stringify(r)}`, r.success ? 'success' : 'error');
+      const ok = isApiSuccess(r);
+      notify(`5G Lock: ${ok ? 'OK' : JSON.stringify(r)}`, ok ? 'success' : 'error');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -165,11 +183,12 @@ export const RadioPage: React.FC = () => {
 
   const applyRat = async () => {
     try {
-      await apiFetch('/api/radio/rat', {
+      const r = await apiFetch('/api/radio/rat', {
         method: 'POST',
         body: JSON.stringify({ mode: selRat, persist_web: persistWeb, cycle: true }),
       });
-      notify(`RAT → ${selRat}`, 'success');
+      const failed = isModemError(r.resp);
+      notify(`RAT → ${selRat}${failed ? ` (${r.resp})` : ''}`, failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -178,7 +197,8 @@ export const RadioPage: React.FC = () => {
   const apply5gOpt = async () => {
     try {
       const r = await apiFetch(`/api/radio/5g-opt?opt=${sel5gOpt}`, { method: 'POST' });
-      notify(`E5GOPT → ${r.resp}`, 'success');
+      const failed = isModemError(r.resp);
+      notify(`E5GOPT → ${r.resp}`, failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -186,7 +206,7 @@ export const RadioPage: React.FC = () => {
 
   const applyBands = async () => {
     try {
-      await apiFetch('/api/radio/lock-bands', {
+      const r = await apiFetch('/api/radio/lock-bands', {
         method: 'POST',
         body: JSON.stringify({
           lte: selLte.length ? selLte : null,
@@ -195,7 +215,8 @@ export const RadioPage: React.FC = () => {
           cycle: true,
         }),
       });
-      notify('Bands applied', 'success');
+      const failed = isModemError(r.resp);
+      notify(failed ? `Bands error: ${r.resp}` : 'Bands applied', failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -205,14 +226,22 @@ export const RadioPage: React.FC = () => {
     const name = presetName.trim();
     if (!name) return;
     const earfcn = parseInt(lckEarfcn, 10);
+    if (Number.isNaN(earfcn) || earfcn < 0) {
+      notify('EARFCN inválido para salvar no preset', 'warning');
+      return;
+    }
     const pci = lckPci.trim() === '' ? null : parseInt(lckPci, 10);
+    if (pci !== null && Number.isNaN(pci)) {
+      notify('PCI inválido para salvar no preset', 'warning');
+      return;
+    }
     try {
       const r = await apiFetch('/api/presets', {
         method: 'POST',
         body: JSON.stringify({
           name,
           description: `EARFCN ${earfcn}${pci != null ? ` PCI ${pci}` : ''}`,
-          config: { type: 'earfcn', earfcn, pci, rat: lckRatMode, mode: parseInt(lckMode, 10) },
+          config: { type: 'earfcn', earfcn, pci, rat: lckRatMode, rat_code: parseInt(lckRat, 10), mode: parseInt(lckMode, 10) },
         }),
       });
       setPresets(r.presets || []);
@@ -366,9 +395,11 @@ export const RadioPage: React.FC = () => {
                     <InputLabel>{t('radio.preRat')}</InputLabel>
                     <Select label={t('radio.preRat')} value={lckRatMode} onChange={(e) => setLckRatMode(e.target.value)}>
                       <MenuItem value="4g">4G Only</MenuItem>
+                      <MenuItem value="4g3g">4G + 3G</MenuItem>
                       <MenuItem value="4g5g">5G + 4G</MenuItem>
                       <MenuItem value="auto">Auto</MenuItem>
                       <MenuItem value="3g">3G Only</MenuItem>
+                      <MenuItem value="2g">2G Only</MenuItem>
                     </Select>
                   </FormControl>
                 </Grid>
@@ -418,6 +449,8 @@ export const RadioPage: React.FC = () => {
                       <MenuItem value="15">15</MenuItem>
                       <MenuItem value="30">30</MenuItem>
                       <MenuItem value="60">60</MenuItem>
+                      <MenuItem value="120">120</MenuItem>
+                      <MenuItem value="240">240</MenuItem>
                     </Select>
                   </FormControl>
                 </Grid>
@@ -441,9 +474,11 @@ export const RadioPage: React.FC = () => {
                   <Select label={t('radio.ratMode')} value={selRat} onChange={(e) => setSelRat(e.target.value)}>
                     <MenuItem value="5g">5G Only</MenuItem>
                     <MenuItem value="4g">4G Only</MenuItem>
+                    <MenuItem value="4g3g">4G + 3G</MenuItem>
                     <MenuItem value="4g5g">5G + 4G</MenuItem>
                     <MenuItem value="auto">Auto</MenuItem>
                     <MenuItem value="3g">3G Only</MenuItem>
+                    <MenuItem value="2g">2G Only</MenuItem>
                   </Select>
                 </FormControl>
                 <FormControlLabel

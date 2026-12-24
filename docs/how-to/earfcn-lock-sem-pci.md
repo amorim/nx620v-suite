@@ -28,11 +28,11 @@ python cli/nx620v_suite.py lock-earfcn 1850 --pci 100
 ## Via comando AT direto (terminal root ou console AT)
 
 ```sh
-mipc_wan_cli --at_cmd 'AT+ERAT=3'
-mipc_wan_cli --at_cmd 'AT+EMMCHLCK=1,7,0,3425,,3'
-mipc_wan_cli --at_cmd 'AT+CFUN=4'
+/usr/sbin/mobile_cli send_at_cmd 'AT+ERAT=3'
+/usr/sbin/mobile_cli send_at_cmd 'AT+EMMCHLCK=1,7,0,3425,,3'
+/usr/sbin/mobile_cli send_at_cmd 'AT+CFUN=4'
 sleep 1.5
-mipc_wan_cli --at_cmd 'AT+CFUN=1'
+/usr/sbin/mobile_cli send_at_cmd 'AT+CFUN=1'
 ```
 
 Os campos de `AT+EMMCHLCK` são:
@@ -58,7 +58,7 @@ python cli/nx620v_suite.py unlock --rat 5g
 Ou via AT:
 
 ```sh
-mipc_wan_cli --at_cmd 'AT+EMMCHLCK=0'
-mipc_wan_cli --at_cmd 'AT+ERAT=22'
-mipc_wan_cli --at_cmd 'AT+CFUN=4' && sleep 1.5 && mipc_wan_cli --at_cmd 'AT+CFUN=1'
+/usr/sbin/mobile_cli send_at_cmd 'AT+EMMCHLCK=0'
+/usr/sbin/mobile_cli send_at_cmd 'AT+ERAT=22'
+/usr/sbin/mobile_cli send_at_cmd 'AT+CFUN=4' && sleep 1.5 && /usr/sbin/mobile_cli send_at_cmd 'AT+CFUN=1'
 ```

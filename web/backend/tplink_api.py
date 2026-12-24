@@ -9,8 +9,8 @@ import base64
 import hashlib
 import http.client
 import json
-import random
 import re
+import secrets
 import threading
 import time
 import urllib.error
@@ -39,6 +39,21 @@ _INV_SBOX = [0] * 256
 for _i, _v in enumerate(_SBOX):
     _INV_SBOX[_v] = _i
 _RCON = [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36]
+
+_ZERO_STACK_OIDS = {
+    "DEV2_DEV_INFO",
+    "DEV2_SSH_CFG",
+    "DEV2_TELNET_CFG",
+    "DEV2_MANAGEMENT_SERVER",
+    "DEV2_BULKDATA",
+    "DEV2_WIFI_BANDSTEERING",
+    "DEV2_X_TP_EASYMESH",
+    "FW_CHECK",
+    "FW_AUTO_UPGRADE",
+    "FW_FORCE_UPGRADE",
+    "MOBILEDOG_CFG",
+    "MOBILEDOG_STATUS",
+}
 
 
 def _xtime(a: int) -> int:
@@ -138,8 +153,9 @@ class _AES128:
             out.extend(bytes(a ^ b for a, b in zip(self.decrypt_block(blk), prev)))
             prev = blk
         pad = out[-1]
-        if 1 <= pad <= 16 and all(b == pad for b in out[-pad:]):
-            out = out[:-pad]
+        if not (1 <= pad <= 16 and all(b == pad for b in out[-pad:])):
+            raise ValueError("Padding PKCS#7 inválido na resposta AES")
+        out = out[:-pad]
         return out.decode("utf-8", errors="replace")
 
 
@@ -153,6 +169,28 @@ def _tplink_rsa_nopad_512(text: str, nn_hex: str, ee_hex: str) -> str:
         c = pow(int.from_bytes(chunk, "big"), e, n)
         out.append(f"{c:0128x}")
     return "".join(out)
+
+
+def _sync_radios_from_adt(radios: List[Dict[str, Any]], adt_list: List[Dict[str, Any]]) -> None:
+    adt_by_band = {a.get("band"): a for a in adt_list}
+    for rad in radios:
+        a = adt_by_band.get(rad.get("operatingFrequencyBand"))
+        if a:
+            rad["enable"] = a.get("primaryEnable", rad.get("enable", "1"))
+            rad["status"] = "Up" if rad["enable"] == "1" else "Down"
+            rad["transmitPower"] = a.get("transmitPower", rad.get("transmitPower"))
+            rad["channel"] = a.get("channel", rad.get("channel"))
+            rad["autoChannelEnable"] = a.get("autoChannel", rad.get("autoChannelEnable"))
+            rad["operatingChannelBandwidth"] = a.get("bandwidth", rad.get("operatingChannelBandwidth"))
+            rad["beaconPeriod"] = a.get("beaconInterval", rad.get("beaconPeriod"))
+            rad["DTIMPeriod"] = a.get("DTIMPeriod", rad.get("DTIMPeriod"))
+            rad["RTSThreshold"] = a.get("RTSThreshold", rad.get("RTSThreshold"))
+            rad["ATFEnable"] = a.get("primaryATFEnable", rad.get("ATFEnable"))
+
+
+def _is_valid_pci(val: Any) -> bool:
+    s = str(val if val is not None else "").strip()
+    return s.isdigit() and int(s) >= 0
 
 
 class TPLinkAPIError(RuntimeError):
@@ -189,7 +227,7 @@ class TPLinkGDPRClient:
             self.cookie = ""
             self.token = ""
 
-    def _http(self, path: str, method: str = "GET", body: Optional[str] = None) -> tuple[int, dict, str]:
+    def _http(self, path: str, method: str = "GET", body: Optional[str] = None) -> tuple[int, dict, List[str], str]:
         url = f"{self.base}{path}"
         headers = {"Referer": self._referer, "Connection": "close"}
         if self.cookie:
@@ -198,12 +236,16 @@ class TPLinkGDPRClient:
             headers["TokenID"] = self.token
         if body is not None:
             headers["Content-Type"] = "text/plain"
-        req = urllib.request.Request(url, data=body.encode("utf-8") if body is not None else None, headers=headers, method=method)
+        req = urllib.request.Request(
+            url, data=body.encode("utf-8") if body is not None else None, headers=headers, method=method
+        )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return resp.status, dict(resp.headers.items()), resp.read().decode("utf-8", errors="replace")
+                set_cookies = resp.headers.get_all("Set-Cookie") or []
+                return resp.status, dict(resp.headers.items()), set_cookies, resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            return exc.code, dict(exc.headers.items()), exc.read().decode("utf-8", errors="replace")
+            set_cookies = exc.headers.get_all("Set-Cookie") or [] if exc.headers else []
+            return exc.code, dict(exc.headers.items()), set_cookies, exc.read().decode("utf-8", errors="replace")
 
     def _encrypt(self, plaintext: str, is_login: bool = False) -> str:
         assert self._aes is not None
@@ -224,8 +266,8 @@ class TPLinkGDPRClient:
             return ""
         try:
             return self._aes.decrypt_cbc_b64(raw, self.aes_iv.encode("ascii"))
-        except Exception:
-            return raw
+        except Exception as exc:
+            raise TPLinkAPIError(f"Falha ao decifrar resposta AES: {exc}") from exc
 
     def login(self) -> None:
         with self._lock:
@@ -234,21 +276,21 @@ class TPLinkGDPRClient:
             self.cookie = ""
             self.token = ""
             self._http(page, "GET")
-            st, _, txt = self._http("/cgi/getGDPRParm", "POST", "")
+            st, _, _, txt = self._http("/cgi/getGDPRParm", "POST", "")
             if st != 200:
                 raise TPLinkAPIError(f"getGDPRParm HTTP {st}")
-            m_nn = re.search(r'var\s+nn="([^"]+)"', txt)
-            m_ee = re.search(r'var\s+ee="([^"]+)"', txt)
-            m_seq = re.search(r'var\s+seq="([^"]+)"', txt)
+            m_nn = re.search(r'var\s+nn\s*=\s*"([^"]+)"', txt)
+            m_ee = re.search(r'var\s+ee\s*=\s*"([^"]+)"', txt)
+            m_seq = re.search(r'var\s+seq\s*=\s*"([^"]+)"', txt)
             if not (m_nn and m_ee and m_seq):
                 raise TPLinkAPIError("Parâmetros GDPR não encontrados")
             self.nn = m_nn.group(1)
             self.ee = m_ee.group(1)
             self.seq = int(m_seq.group(1))
             self.pwd_hash = hashlib.md5(f"{self.username}{self.password}".encode("utf-8")).hexdigest()
-            ms = int(time.time() * 1000)
-            self.aes_key = f"{ms}{int(random.random() * 1_000_000_000)}"[:16].ljust(16, "0")
-            self.aes_iv = f"{ms}{int(random.random() * 1_000_000_000)}"[:16].ljust(16, "0")
+            # 16 dígitos criptograficamente aleatórios e independentes (formato esperado pela TP-Link)
+            self.aes_key = "".join(secrets.choice("0123456789") for _ in range(16))
+            self.aes_iv = "".join(secrets.choice("0123456789") for _ in range(16))
             self._aes = _AES128(self.aes_key.encode("ascii"))
 
             payload = {
@@ -262,29 +304,56 @@ class TPLinkGDPRClient:
                 "operation": "cgi",
                 "oid": "/cgi/login",
             }
-            st, hdrs, raw = self._http("/cgi_gdpr?9", "POST", self._encrypt(json.dumps(payload, separators=(",", ":")), is_login=True))
-            sc = hdrs.get("Set-Cookie") or hdrs.get("set-cookie") or ""
-            if st != 200 or "JSESSIONID=" not in sc or "deleted" in sc:
+            st, hdrs, set_cookies, _ = self._http(
+                "/cgi_gdpr?9",
+                "POST",
+                self._encrypt(json.dumps(payload, separators=(",", ":")), is_login=True),
+            )
+            jsess = next(
+                (c for c in set_cookies if "JSESSIONID=" in c and "deleted" not in c.lower()),
+                "",
+            )
+            if not jsess:
+                fallback = hdrs.get("Set-Cookie") or hdrs.get("set-cookie") or ""
+                if "JSESSIONID=" in fallback and "deleted" not in fallback.lower():
+                    jsess = fallback
+            if st != 200 or not jsess:
                 raise TPLinkAPIError(f"Login falhou ({self.username}): HTTP {st}")
-            self.cookie = sc.split(";", 1)[0]
-            _, _, home = self._http(page, "GET")
+            self.cookie = jsess.split(";", 1)[0]
+            _, _, _, home = self._http(page, "GET")
             m_tok = re.search(r'var\s+token\s*=\s*"([^"]+)"', home)
             if not m_tok:
                 raise TPLinkAPIError("TokenID não encontrado pós-login")
             self.token = m_tok.group(1)
             self._referer = f"{self.base}/"
 
-    def dm(self, oid: str, operation: str = "go", data: Optional[Dict[str, Any]] = None, _retry: bool = True) -> Dict[str, Any]:
+    def dm(
+        self,
+        oid: str,
+        operation: str = "go",
+        data: Optional[Dict[str, Any]] = None,
+        _retry: bool = True,
+    ) -> Dict[str, Any]:
+        op = (operation or "go").strip().lower()
+        if op not in ("go", "gl", "so", "ao", "do", "act", "cgi"):
+            raise ValueError(f"Operação TR-181 inválida: {operation}")
+        is_read = op in ("go", "gl")
         with self._lock:
             if not self.cookie or not self.token:
                 self.login()
-            pdata: Dict[str, Any] = {"stack": "1,0,0,0,0,0", "pstack": "0,0,0,0,0,0"}
+            default_stack = "0,0,0,0,0,0" if (op == "gl" or oid in _ZERO_STACK_OIDS) else "1,0,0,0,0,0"
+            pdata: Dict[str, Any] = {"stack": default_stack, "pstack": "0,0,0,0,0,0"}
             if data:
                 for k, v in data.items():
-                    pdata[k] = str(v) if isinstance(v, (int, float)) else v
-            req = {"data": pdata, "operation": operation, "oid": oid}
+                    if isinstance(v, bool):
+                        pdata[k] = "1" if v else "0"
+                    elif isinstance(v, (int, float)):
+                        pdata[k] = str(v)
+                    else:
+                        pdata[k] = v
+            req = {"data": pdata, "operation": op, "oid": oid}
             try:
-                st, _, raw = self._http(
+                st, _, _, raw = self._http(
                     "/cgi_gdpr?9",
                     "POST",
                     self._encrypt(json.dumps(req, separators=(",", ":")) + "\r\n", is_login=False),
@@ -292,28 +361,29 @@ class TPLinkGDPRClient:
             except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError) as exc:
                 self.cookie = ""
                 self.token = ""
-                if _retry:
+                # Nunca reenviar mutações (so/ao/do) após perda de socket (pode já ter sido aplicada!)
+                if _retry and is_read:
                     time.sleep(0.3)
                     self.login()
-                    return self.dm(oid, operation, data, _retry=False)
-                raise TPLinkAPIError(f"Conexão perdida em {oid}: {exc}")
+                    return self.dm(oid, op, data, _retry=False)
+                raise TPLinkAPIError(f"Conexão perdida em {oid} ({op}): {exc}") from exc
             if st in (401, 403, 406) and _retry:
                 self.cookie = ""
                 self.token = ""
                 self.login()
-                return self.dm(oid, operation, data, _retry=False)
+                return self.dm(oid, op, data, _retry=False)
             if st != 200:
-                raise TPLinkAPIError(f"DM {oid} HTTP {st}")
-            dec = self._decrypt(raw)
+                raise TPLinkAPIError(f"DM {oid} ({op}) HTTP {st}")
             try:
+                dec = self._decrypt(raw)
                 return json.loads(dec)
-            except json.JSONDecodeError:
-                if _retry:
-                    self.cookie = ""
-                    self.token = ""
+            except (json.JSONDecodeError, TPLinkAPIError) as exc:
+                self.cookie = ""
+                self.token = ""
+                if _retry and is_read:
                     self.login()
-                    return self.dm(oid, operation, data, _retry=False)
-                raise TPLinkAPIError(f"Resposta inválida de {oid}: {dec[:200]}")
+                    return self.dm(oid, op, data, _retry=False)
+                raise TPLinkAPIError(f"Resposta inválida de {oid} ({op}): {exc}") from exc
 
     def ensure_ssh_enabled(self, lifetime: int = 7200, force_restart: bool = False) -> Dict[str, Any]:
         if not force_restart:
@@ -326,7 +396,11 @@ class TPLinkGDPRClient:
         if force_restart:
             self.dm("DEV2_SSH_CFG", "so", {"stack": "0,0,0,0,0,0", "localEnabled": "0"})
             time.sleep(0.4)
-        return self.dm("DEV2_SSH_CFG", "so", {"stack": "0,0,0,0,0,0", "localEnabled": "1", "sessionLifeTime": str(lifetime)})
+        return self.dm(
+            "DEV2_SSH_CFG",
+            "so",
+            {"stack": "0,0,0,0,0,0", "localEnabled": "1", "sessionLifeTime": str(lifetime)},
+        )
 
     def get_snapshot(self) -> Dict[str, Any]:
         dev = self.dm("DEV2_DEV_INFO", "go", {"stack": "0,0,0,0,0,0"}).get("data", {})
@@ -336,19 +410,19 @@ class TPLinkGDPRClient:
         l5 = self.dm("DEV2_LTE_5G_CELL_LOCK", "go", {"stack": "1,0,0,0,0,0"}).get("data", {})
         band = self.dm("DEV2_LTE_BAND_SEARCH", "go", {"stack": "1,0,0,0,0,0"}).get("data", {})
         cells = self.dm("DEV2_LTE_SERVING_CELL_INFO", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
-        active_cells = [c for c in cells if c.get("cellConnectionStatus") == "1" or c.get("PCI")]
+        active_cells = [
+            c
+            for c in cells
+            if c.get("cellConnectionStatus") == "1"
+            or (
+                _is_valid_pci(c.get("PCI"))
+                and any(str(c.get(k) or "0") not in ("0", "", "-") for k in ("RSRP", "SSRSRP", "ARFCN"))
+            )
+        ]
         xtp_cfg = self.dm("DEV2_XTP_LTE_INTF_CFG", "go", {"stack": "1,0,0,0,0,0"}).get("data", {})
         wifi_radios = self.dm("DEV2_WIFI_RADIO", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
         wifi_adt = self.dm("DEV2_ADT_WIFI_COMMON", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
-        adt_by_band = {a.get("band"): a for a in wifi_adt}
-        for rad in wifi_radios:
-            a = adt_by_band.get(rad.get("operatingFrequencyBand"))
-            if a:
-                rad["enable"] = a.get("primaryEnable", rad.get("enable", "1"))
-                rad["status"] = "Up" if rad["enable"] == "1" else "Down"
-                rad["transmitPower"] = a.get("transmitPower", rad.get("transmitPower"))
-                rad["channel"] = a.get("channel", rad.get("channel"))
-                rad["operatingChannelBandwidth"] = a.get("bandwidth", rad.get("operatingChannelBandwidth"))
+        _sync_radios_from_adt(wifi_radios, wifi_adt)
         wifi_clients = self.dm("DEV2_WIFI_ASSOC_DEV", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
         return {
             "device": dev,
@@ -363,16 +437,35 @@ class TPLinkGDPRClient:
             "wifi_clients": wifi_clients,
         }
 
-    def set_5g_cell_lock(self, enable: bool, nrarfcn: Optional[int] = None, pci: Optional[int] = None, band: Optional[int] = None, scs: int = 30) -> Dict[str, Any]:
+    def set_5g_cell_lock(
+        self,
+        enable: bool,
+        nrarfcn: Optional[int] = None,
+        pci: Optional[int] = None,
+        band: Optional[int] = None,
+        scs: int = 30,
+    ) -> Dict[str, Any]:
         data: Dict[str, Any] = {"stack": "1,0,0,0,0,0", "nrCelllockEnable": "1" if enable else "0"}
         if enable:
-            data.update({"NRARFCN": str(nrarfcn), "pci": str(pci), "band": str(band), "scs": str(scs)})
+            if nrarfcn is None or pci is None or band is None:
+                raise ValueError("5G Cell Lock exige NR-ARFCN, PCI e Banda (ex.: 78).")
+            if not (0 <= int(pci) <= 1007):
+                raise ValueError("PCI 5G deve estar entre 0 e 1007.")
+            if int(scs) not in (15, 30, 60, 120, 240):
+                raise ValueError("SCS 5G inválido (use 15, 30, 60, 120 ou 240 kHz).")
+            data.update({"NRARFCN": str(int(nrarfcn)), "pci": str(int(pci)), "band": str(int(band)), "scs": str(int(scs))})
         return self.dm("DEV2_LTE_5G_CELL_LOCK", "so", data)
 
-    def set_4g_cell_lock(self, enable: bool, earfcn: Optional[int] = None, pci: Optional[int] = None) -> Dict[str, Any]:
+    def set_4g_cell_lock(
+        self, enable: bool, earfcn: Optional[int] = None, pci: Optional[int] = None
+    ) -> Dict[str, Any]:
         data: Dict[str, Any] = {"stack": "1,0,0,0,0,0", "lteCelllockEnable": "1" if enable else "0"}
         if enable:
-            data.update({"EARFCN": str(earfcn), "pci": str(pci)})
+            if earfcn is None or pci is None:
+                raise ValueError("4G Cell Lock via Web API exige EARFCN e PCI (0..503).")
+            if not (0 <= int(pci) <= 503):
+                raise ValueError("PCI 4G deve estar entre 0 e 503.")
+            data.update({"EARFCN": str(int(earfcn)), "pci": str(int(pci))})
         return self.dm("DEV2_LTE_4G_CELL_LOCK", "so", data)
 
     def set_network_mode(self, mode: str) -> Dict[str, Any]:
@@ -385,6 +478,8 @@ class TPLinkGDPRClient:
 
     def get_wifi_summary(self) -> Dict[str, Any]:
         radios = self.dm("DEV2_WIFI_RADIO", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
+        adt_list = self.dm("DEV2_ADT_WIFI_COMMON", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
+        _sync_radios_from_adt(radios, adt_list)
         ssids = self.dm("DEV2_WIFI_SSID", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
         clients = self.dm("DEV2_WIFI_ASSOC_DEV", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
         return {"radios": radios, "ssids": ssids, "clients": clients}

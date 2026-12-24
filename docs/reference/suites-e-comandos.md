@@ -37,7 +37,7 @@ CLI do daemon `mobile` da TP-Link (4 módulos: `comm`, `sim`, `sms`, `voice`):
 | `AT+ECELL` | Célula servidora e vizinhas com RSRP, RSRQ, SINR, PCI, ARFCN e PLMN. |
 | `AT+CSCON?` | Estado RRC (`0`=IDLE, `1`=CONNECTED). |
 | `AT+CEMODE=<0\|1\|2>` | Modo EPS (`0`=PS-only, `1`=CS/PS voice, `2`=CS/PS data). |
-| `AT+EFD?` / `AT+EFD=<n>` | Fast Dormancy. |
+| `AT+EFD?` / `AT+EFD=2,<0\|1>` | Fast Dormancy (MTK 2 parâmetros: `2,0`=Off, `2,1`=On). |
 | `AT+EGMC=0,"rx_mimo_set"` | Controle 4×4 vs 2×2 RX MIMO em 4G LTE. |
 | `AT+ESBP=8\|6,"SBP_NR_SA_RX_DOWNGRADE"[,0\|3]` | Controle 4×4 (`0`) vs 2×2 (`3`) RX MIMO em 5G SA. |
 | `AT+QNWCFG="lte_rsrp"` / `"lte_sinr"` | RSRP/SINR LTE por cadeia RX0..RX3. |
@@ -45,7 +45,7 @@ CLI do daemon `mobile` da TP-Link (4 módulos: `comm`, `sim`, `sms`, `voice`):
 | `AT+QNWCFG="lte_ambr"` / `"nr5g_ambr"` | Limite AMBR negociado pela operadora. |
 | `AT+QNWCFG="errc_nr_meas"` | Medições 5G feitas durante sessão 4G (EN-DC / NSA). |
 | `AT+CRSM=176,<ef_dec>,0,0,<len>` | Leitura de arquivos EF do SIM (ex.: `28539` = `0x6F7B` FPLMN). |
-| `AT+CLAC` | Lista todos os 235+ comandos AT aceitos pelo baseband. |
+| `AT+CLAC` | Lista todos os 300+ comandos AT aceitos pelo baseband. |
 
 Camada `atcid` (`libquectel_atcmd.so`): expõe comandos adicionais como `AT+QNWLOCK`, `AT+QGGNSSCN`, `AT+QTEMP`, `AT+QADC`, `AT+QGDCNT`, `AT%OSVER` e `AT%NAND`.
 

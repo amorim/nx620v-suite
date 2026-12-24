@@ -49,7 +49,7 @@ Triggers aceitos pelo kernel: `none`, `cc_mode`, `pwm_mode`, `breath_mode`, `tim
 
 ## Interfaces de rede e partições MTD
 
-- **Celular**: `ccmni0..ccmni20` (WAN de dados tipicamente em `ccmni2`)
+- **Celular**: `ccmni0..ccmni20` (WAN de dados tipicamente em `ccmni2` em 4G ou `ccmni3` em 5G SA; detectada dinamicamente via `/proc/net/route`)
 - **Wi-Fi 6**: `ra0..ra6` / `apcli0` (2.4 GHz), `rai0..rai6` / `apclii0` (5 GHz)
 - **LAN / Switch / QoS**: `br0` (`192.168.1.1`), `eth0` (`eth0.2..eth0.6`), `eth1`, `rndis0`, `ifb0`, `ifb1`
 - **Layout MTD**: esquema dual-slot A/B completo (`boot_a/b`, `rootfs_a/b`, `md1img_a/b`, `md1dsp_a/b`, `mcf1_a/b`, `mcf2_a/b`, `lk_a/b`, `tee_a/b`), partições de calibração/NVRAM (`nvcfg`, `nvdata`, `nvram`, `misc_rw`) e `user_data` (~245 MB UBIFS montados em `/data`).

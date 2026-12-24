@@ -27,6 +27,7 @@ import VolumeUpRoundedIcon from '@mui/icons-material/VolumeUpRounded';
 import VolumeOffRoundedIcon from '@mui/icons-material/VolumeOffRounded';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
+import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import SignalCellularAltRoundedIcon from '@mui/icons-material/SignalCellularAltRounded';
 import SatelliteAltRoundedIcon from '@mui/icons-material/SatelliteAltRounded';
 import WifiRoundedIcon from '@mui/icons-material/WifiRounded';
@@ -83,6 +84,8 @@ export const OverviewPage: React.FC = () => {
     telemetry,
     history,
     sessions,
+    setSessions,
+    setRecordingId,
     satAudio,
     setSatAudio,
     setActiveTab,
@@ -109,12 +112,41 @@ export const OverviewPage: React.FC = () => {
   const wc = (telemetry?.web?.serving_cells || [])[0];
   const rf = telemetry?.extra_rf || {};
 
-  const cellScore = useMemo(() => {
-    if (!srv) return 0;
-    const rScore = srv.rsrp != null ? Math.max(0, Math.min(100, ((srv.rsrp + 125) / 50) * 100)) : 50;
-    const sScore = srv.sinr != null ? Math.max(0, Math.min(100, ((srv.sinr + 5) / 30) * 100)) : 50;
-    return Math.round(rScore * 0.6 + sScore * 0.4);
+  const cellScore = useMemo<number | null>(() => {
+    if (!srv) return null;
+    const validRsrp = srv.rsrp != null && srv.rsrp < 0 ? srv.rsrp : null;
+    const validSinr = srv.sinr != null ? srv.sinr : null;
+    if (validRsrp === null && validSinr === null) return null;
+    const rScore = validRsrp !== null ? Math.max(0, Math.min(100, ((validRsrp + 125) / 50) * 100)) : null;
+    const sScore = validSinr !== null ? Math.max(0, Math.min(100, ((validSinr + 5) / 30) * 100)) : null;
+    if (rScore !== null && sScore !== null) return Math.round(rScore * 0.6 + sScore * 0.4);
+    return Math.round((rScore ?? sScore) as number);
   }, [srv]);
+
+  const isRegistered =
+    Boolean(telemetry?.ipv4) ||
+    telemetry?.reg_4g === 1 ||
+    telemetry?.reg_4g === 5 ||
+    telemetry?.reg_5g === 1 ||
+    telemetry?.reg_5g === 5;
+
+  const mdogLabel =
+    telemetry?.mobiledog_state === 'paused'
+      ? 'PAUSED'
+      : telemetry?.mobiledog_running
+        ? 'ON'
+        : 'OFF';
+
+  const handleDeleteSession = async (id: number) => {
+    try {
+      const r = await apiFetch(`/api/sessions/${id}`, { method: 'DELETE' });
+      setSessions(r.sessions || []);
+      setRecordingId(r.recording_session_id ?? null);
+      notify(`Session #${id} deleted`, 'info');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
 
   const fanToggleValue = fan?.mode === 'curve' ? 'curve' : fan?.mode === 'factory' ? 'factory' : String(fan?.gear ?? 0);
 
@@ -197,8 +229,9 @@ export const OverviewPage: React.FC = () => {
   );
 
   const pinQuery = getUiPin() ? `&pin=${encodeURIComponent(getUiPin())}` : '';
+  const wanIface = telemetry?.wan_iface || 'ccmni2';
   const portItems = [
-    { id: 'ccmni2', label: 'WAN', sub: '5G/4G', up: Boolean(telemetry?.ipv4) },
+    { id: wanIface, label: 'WAN', sub: wanIface, up: Boolean(telemetry?.ipv4) },
     { id: 'eth0', label: 'ETH0', sub: 'LAN', up: Boolean(sys.ports?.eth0?.up) },
     { id: 'eth1', label: 'ETH1', sub: '2.5G', up: Boolean(sys.ports?.eth1?.up) },
     { id: 'ra0', label: '2.4G', sub: 'AX', up: Boolean(sys.ports?.ra0?.up) },
@@ -232,7 +265,7 @@ export const OverviewPage: React.FC = () => {
                 <Typography variant="caption" sx={{ opacity: 0.88, fontFamily: theme.m3.monoFont }}>
                   {sl.satellite_detected
                     ? `Pass #${sl.current_pass_id ?? '-'} · PCIs: ${(sl.current_pcis || []).join(', ') || '-'} · RSRP ${sl.best_rsrp ?? '--'} · SINR ${sl.best_sinr ?? '--'}`
-                    : `mobiledog ${telemetry?.mobiledog_running ? 'ON' : 'PAUSED'} · ${(telemetry?.cereg_raw || '').split('\n')[0]}`}
+                    : `mobiledog ${mdogLabel} · ${(telemetry?.cereg_raw || '').split('\n')[0]}`}
                 </Typography>
               </Box>
               <Stack direction="row" spacing={1}>
@@ -264,23 +297,23 @@ export const OverviewPage: React.FC = () => {
                 <Chip
                   size="small"
                   label={
-                    srv
-                      ? telemetry?.ipv4
-                        ? t('overview.online')
-                        : t('overview.registered')
-                      : t('overview.noSignal')
+                    telemetry?.ipv4
+                      ? t('overview.online')
+                      : isRegistered
+                        ? t('overview.registered')
+                        : t('overview.noSignal')
                   }
                   sx={{
-                    bgcolor: srv
-                      ? telemetry?.ipv4
-                        ? theme.m3.successContainer
-                        : theme.m3.warningContainer
-                      : theme.m3.errorContainer,
-                    color: srv
-                      ? telemetry?.ipv4
-                        ? theme.m3.onSuccessContainer
-                        : theme.m3.onWarningContainer
-                      : theme.m3.onErrorContainer,
+                    bgcolor: telemetry?.ipv4
+                      ? theme.m3.successContainer
+                      : isRegistered
+                        ? theme.m3.warningContainer
+                        : theme.m3.errorContainer,
+                    color: telemetry?.ipv4
+                      ? theme.m3.onSuccessContainer
+                      : isRegistered
+                        ? theme.m3.onWarningContainer
+                        : theme.m3.onErrorContainer,
                   }}
                 />
               </Stack>
@@ -294,13 +327,13 @@ export const OverviewPage: React.FC = () => {
               </Typography>
               <LinearProgress
                 variant="determinate"
-                value={cellScore}
-                color={cellScore >= 70 ? 'success' : cellScore >= 40 ? 'warning' : 'error'}
+                value={cellScore ?? 0}
+                color={cellScore == null ? 'inherit' : cellScore >= 70 ? 'success' : cellScore >= 40 ? 'warning' : 'error'}
                 sx={{ mt: 1.25, mb: 1, height: 6, borderRadius: 3 }}
               />
               <Stack direction="row" justifyContent="space-between" sx={{ fontFamily: theme.m3.monoFont, fontSize: '0.75rem' }}>
                 <Box component="span" sx={{ color: rsrpColor(srv?.rsrp) }}>
-                  RSRP {srv?.rsrp ?? '--'}
+                  RSRP {srv?.rsrp != null && srv.rsrp < 0 ? srv.rsrp : '--'}
                 </Box>
                 <Box component="span" sx={{ color: sinrColor(srv?.sinr) }}>
                   SINR {srv?.sinr ?? '--'}
@@ -440,8 +473,12 @@ export const OverviewPage: React.FC = () => {
                 />
               </Stack>
               <Typography variant="h6" sx={{ fontFamily: theme.m3.monoFont, fontWeight: 600 }}>
-                CH {d5.is_160mhz && d5.channel ? d5.channel : r5.channel || '--'} ·{' '}
-                {d5.is_160mhz ? '160MHz' : r5.currentOperatingChannelBandwidth || r5.operatingChannelBandwidth || '--'}
+                CH {r5.enable !== '0' && d5.is_160mhz && d5.channel ? d5.channel : r5.channel || '--'} ·{' '}
+                {r5.enable === '0'
+                  ? 'OFF'
+                  : d5.is_160mhz
+                    ? '160MHz'
+                    : r5.currentOperatingChannelBandwidth || r5.operatingChannelBandwidth || '--'}
               </Typography>
               <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
                 TxP {r5.transmitPower || '--'}% · {wl5.temp_c ?? '--'} °C
@@ -634,7 +671,7 @@ export const OverviewPage: React.FC = () => {
                 <Chip
                   size="small"
                   variant="outlined"
-                  label={`mdog: ${telemetry?.mobiledog_running ? 'ON' : 'OFF'}`}
+                  label={`mdog: ${mdogLabel}`}
                 />
               </Stack>
             </CardContent>
@@ -688,7 +725,7 @@ export const OverviewPage: React.FC = () => {
           }
           subheader={
             wc
-              ? `BW ${wc.downBandWidth}/${wc.upBandWidth} kHz · CQI ${wc.CQI} · RI ${wc.RI} · ${wc.downlinkModType}/${wc.uplinkModType}`
+              ? `BW ${wc.downBandWidth ?? '-'}/${wc.upBandWidth ?? '-'} kHz · CQI ${wc.CQI ?? '-'} · RI ${wc.RI ?? '-'} · ${wc.downlinkModType ?? '-'}/${wc.uplinkModType ?? '-'}`
               : undefined
           }
         />
@@ -764,7 +801,7 @@ export const OverviewPage: React.FC = () => {
                       <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.sector_id ?? '-'}</TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.tac || '-'}</TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont, fontWeight: 600, color: rsrpColor(c.rsrp) }}>
-                        {c.rsrp ?? '-'}
+                        {c.rsrp != null && c.rsrp < 0 ? c.rsrp : '-'}
                       </TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.rsrq ?? '-'}</TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont, fontWeight: 600, color: sinrColor(c.sinr) }}>
@@ -891,12 +928,12 @@ export const OverviewPage: React.FC = () => {
                         </TableCell>
                       </TableRow>
                     ) : (
-                      sessions.slice(0, 8).map((s) => (
+                      sessions.map((s) => (
                         <TableRow key={s.id}>
                           <TableCell>{s.id}</TableCell>
                           <TableCell>{s.name}</TableCell>
                           <TableCell>{s.sample_count}</TableCell>
-                          <TableCell align="right">
+                          <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                             <Button
                               size="small"
                               component="a"
@@ -912,6 +949,9 @@ export const OverviewPage: React.FC = () => {
                             >
                               JSONL
                             </Button>
+                            <IconButton size="small" color="error" onClick={() => handleDeleteSession(s.id)}>
+                              <DeleteOutlineRoundedIcon sx={{ fontSize: 16 }} />
+                            </IconButton>
                           </TableCell>
                         </TableRow>
                       ))

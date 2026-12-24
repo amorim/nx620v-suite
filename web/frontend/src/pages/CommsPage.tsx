@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Button, Card, CardContent, CardHeader, Grid2 as Grid, Stack, TextField } from '@mui/material';
 import { useTranslation } from 'react-i18next';
-import { apiFetch } from '../api/client';
+import { apiFetch, isModemError } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { ConsoleBox } from '../components/ConsoleBox';
 import { useApp } from '../context/AppContext';
@@ -30,21 +30,31 @@ export const CommsPage: React.FC = () => {
   };
 
   const sendSms = async () => {
+    if (!smsNum.trim() || !smsText.trim()) {
+      notify('Informe o número e a mensagem do SMS.', 'warning');
+      return;
+    }
     try {
       const r = await apiFetch('/api/sms/send', {
         method: 'POST',
-        body: JSON.stringify({ number: smsNum, text: smsText }),
+        body: JSON.stringify({ number: smsNum.trim(), text: smsText.trim() }),
       });
       setSmsOut(r.raw || 'OK');
+      notify(isModemError(r.raw) ? 'Erro ao enviar SMS' : 'SMS enviado', isModemError(r.raw) ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
   };
 
   const sendUssd = async () => {
+    if (!ussdCode.trim()) {
+      notify('Informe um código USSD (ex.: *8000#).', 'warning');
+      return;
+    }
     try {
-      const r = await apiFetch(`/api/ussd/send?code=${encodeURIComponent(ussdCode)}`, { method: 'POST' });
+      const r = await apiFetch(`/api/ussd/send?code=${encodeURIComponent(ussdCode.trim())}`, { method: 'POST' });
       setSmsOut(r.raw || '--');
+      if (isModemError(r.raw)) notify('Erro USSD', 'error');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -60,9 +70,14 @@ export const CommsPage: React.FC = () => {
   };
 
   const readSimEf = async () => {
+    if (!/^[0-9A-Fa-f]{4}$/.test(simEfId.trim().replace(/^0x/i, ''))) {
+      notify('EF ID inválido (use 4 dígitos hex, ex.: 6F7B).', 'warning');
+      return;
+    }
     try {
-      const r = await apiFetch(`/api/sim/ef?file_id=${encodeURIComponent(simEfId)}`);
+      const r = await apiFetch(`/api/sim/ef?file_id=${encodeURIComponent(simEfId.trim())}`);
       setSimVoiceOut(r.raw || '--');
+      if (isModemError(r.raw)) notify('Erro ao ler EF do SIM', 'error');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -78,12 +93,17 @@ export const CommsPage: React.FC = () => {
   };
 
   const voiceAct = async (action: string) => {
+    if ((action === 'dial' || action === 'dtmf') && !voiceNum.trim()) {
+      notify(action === 'dtmf' ? 'Informe um dígito DTMF (0-9, *, #, A-D).' : 'Informe o número para discar.', 'warning');
+      return;
+    }
     try {
       const r = await apiFetch('/api/voice', {
         method: 'POST',
-        body: JSON.stringify({ action, param: voiceNum }),
+        body: JSON.stringify({ action, param: voiceNum.trim() }),
       });
       setSimVoiceOut(r.raw || 'OK');
+      if (isModemError(r.raw)) notify(`Voz (${action}): erro`, 'error');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -188,6 +208,9 @@ export const CommsPage: React.FC = () => {
                 />
                 <Button size="small" variant="contained" onClick={() => voiceAct('dial')}>
                   {t('comms.dial')}
+                </Button>
+                <Button size="small" variant="outlined" onClick={() => voiceAct('dtmf')}>
+                  {t('comms.dtmf')}
                 </Button>
                 <Button size="small" variant="outlined" color="error" onClick={() => voiceAct('hangup')}>
                   {t('comms.hangup')}

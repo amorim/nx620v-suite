@@ -3,13 +3,34 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from .config import DEFAULT_ADMIN_PASS, DEFAULT_HOST, DEFAULT_UI_PIN, DEFAULT_USER_PASS
+
+logger = logging.getLogger(__name__)
+
+_MAX_SQLITE_INT = (1 << 63) - 1
+
+
+def _safe_json_loads(raw: Optional[str], default: Any) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        logger.warning("JSON inválido no SQLite ignorado: %s", exc)
+        return default
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class AppDatabase:
@@ -19,15 +40,27 @@ class AppDatabase:
         self._lock = threading.RLock()
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         con = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
         con.row_factory = sqlite3.Row
-        con.execute("PRAGMA journal_mode=WAL")
-        con.execute("PRAGMA synchronous=NORMAL")
-        return con
+        try:
+            con.execute("PRAGMA foreign_keys=ON")
+            con.execute("PRAGMA synchronous=NORMAL")
+            yield con
+            con.commit()
+        except Exception:
+            try:
+                con.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            con.close()
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as con:
+            con.execute("PRAGMA journal_mode=WAL")
             con.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS settings (
@@ -137,7 +170,8 @@ class AppDatabase:
                 "starlink_fast_pdn": "1",
                 "starlink_pause_mobiledog": "1",
                 "starlink_keepalive": "1",
-                "fan_mode": "manual",
+                "starlink_active": "0",
+                "fan_mode": "factory",
                 "fan_manual_gear": "3",
                 "fan_temp_low": "55",
                 "fan_temp_mid": "65",
@@ -152,38 +186,49 @@ class AppDatabase:
                 "boot_cpu_governor": "",
                 "boot_hwnat_enabled": "",
                 "boot_eth_led": "",
+                "last_router_uptime": "",
             }
             for k, v in defaults.items():
                 con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
 
-            # Presets iniciais genéricos (públicos)
-            starter_presets = [
-                (
-                    "Starlink Vivo D2D (EARFCN 3425 sem PCI)",
-                    "4G Only + Banda B7 + EARFCN 3425 sem travar PCI",
-                    {"type": "earfcn", "earfcn": 3425, "pci": None, "rat": "4g", "mode": 3, "lte_bands": [7]},
-                ),
-                (
-                    "LTE Bandas Principais (B1+B3+B7+B28)",
-                    "4G Only travado nas principais bandas LTE FDD",
-                    {"type": "bands", "lte": [1, 3, 7, 28], "nr": None, "rat": "4g"},
-                ),
-                (
-                    "5G SA Livre (n78 + todas bandas)",
-                    "Remove locks, restaura bandas de fábrica e volta para 5G Only",
-                    {"type": "unlock", "rat": "5g"},
-                ),
-                (
-                    "Auto 5G+4G (B1+B3+B7+B28 + n78)",
-                    "Destrava célula e ativa principais bandas Brasil",
-                    {"type": "bands", "lte": [1, 3, 7, 28], "nr": [78], "rat": "4g5g"},
-                ),
-            ]
-            now = time.time()
-            for name, desc, cfg in starter_presets:
+            # Semeia presets iniciais uma única vez (evita recriar presets deletados pelo usuário)
+            seeded_row = con.execute("SELECT value FROM settings WHERE key = 'starter_presets_seeded'").fetchone()
+            if not seeded_row or seeded_row["value"] != "1":
+                existing_lower = {
+                    r["name"].lower() for r in con.execute("SELECT name FROM presets").fetchall()
+                }
+                starter_presets = [
+                    (
+                        "Starlink Vivo D2D (EARFCN 3425 sem PCI)",
+                        "4G Only + Banda B7 + EARFCN 3425 sem travar PCI",
+                        {"type": "earfcn", "earfcn": 3425, "pci": None, "rat": "4g", "mode": 3, "lte_bands": [7]},
+                    ),
+                    (
+                        "LTE Bandas Principais (B1+B3+B7+B28)",
+                        "4G Only travado nas principais bandas LTE FDD",
+                        {"type": "bands", "lte": [1, 3, 7, 28], "nr": None, "rat": "4g"},
+                    ),
+                    (
+                        "5G SA Livre (n78 + todas bandas)",
+                        "Remove locks, restaura bandas de fábrica e volta para 5G Only",
+                        {"type": "unlock", "rat": "5g"},
+                    ),
+                    (
+                        "Auto 5G+4G (B1+B3+B7+B28 + n78)",
+                        "Destrava célula e ativa principais bandas Brasil",
+                        {"type": "bands", "lte": [1, 3, 7, 28], "nr": [78], "rat": "4g5g"},
+                    ),
+                ]
+                now = time.time()
+                for name, desc, cfg in starter_presets:
+                    if name.lower() in existing_lower:
+                        continue
+                    con.execute(
+                        "INSERT OR IGNORE INTO presets(name, description, config_json, created_at) VALUES (?, ?, ?, ?)",
+                        (name, desc, json.dumps(cfg), now),
+                    )
                 con.execute(
-                    "INSERT OR IGNORE INTO presets(name, description, config_json, created_at) VALUES (?, ?, ?, ?)",
-                    (name, desc, json.dumps(cfg), now),
+                    "INSERT OR REPLACE INTO settings(key, value) VALUES ('starter_presets_seeded', '1')"
                 )
 
     # --- Settings ---
@@ -195,7 +240,7 @@ class AppDatabase:
         with self._lock, self._connect() as con:
             for k, v in updates.items():
                 con.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (k, str(v)))
-        return self.get_settings()
+            return {r["key"]: r["value"] for r in con.execute("SELECT key, value FROM settings")}
 
     # --- Presets ---
     def list_presets(self) -> List[Dict[str, Any]]:
@@ -206,23 +251,46 @@ class AppDatabase:
                     "id": r["id"],
                     "name": r["name"],
                     "description": r["description"],
-                    "config": json.loads(r["config_json"]),
+                    "config": _safe_json_loads(r["config_json"], {}),
                     "created_at": r["created_at"],
                 }
                 for r in rows
             ]
 
     def save_preset(self, name: str, description: str, config: Dict[str, Any]) -> int:
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("Nome do preset não pode ser vazio.")
+        now = time.time()
+        cfg_json = json.dumps(config)
         with self._lock, self._connect() as con:
+            # Verifica duplicata case-insensitive para evitar presets duplicados (ex.: N78 vs n78)
+            existing = con.execute(
+                "SELECT id FROM presets WHERE LOWER(name) = LOWER(?)", (clean_name,)
+            ).fetchone()
+            if existing:
+                con.execute(
+                    "UPDATE presets SET name = ?, description = ?, config_json = ?, created_at = ? WHERE id = ?",
+                    (clean_name, description, cfg_json, now, existing["id"]),
+                )
+                return int(existing["id"])
             cur = con.execute(
-                "INSERT OR REPLACE INTO presets(name, description, config_json, created_at) VALUES (?, ?, ?, ?)",
-                (name, description, json.dumps(config), time.time()),
+                """
+                INSERT INTO presets(name, description, config_json, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    description = excluded.description,
+                    config_json = excluded.config_json,
+                    created_at = excluded.created_at
+                """,
+                (clean_name, description, cfg_json, now),
             )
             return int(cur.lastrowid or 0)
 
-    def delete_preset(self, preset_id: int) -> None:
+    def delete_preset(self, preset_id: int) -> bool:
         with self._lock, self._connect() as con:
-            con.execute("DELETE FROM presets WHERE id = ?", (preset_id,))
+            cur = con.execute("DELETE FROM presets WHERE id = ?", (preset_id,))
+            return cur.rowcount > 0
 
     # --- Sessions & Telemetry ---
     def start_session(self, name: str, notes: str = "") -> int:
@@ -237,13 +305,26 @@ class AppDatabase:
         with self._lock, self._connect() as con:
             con.execute("UPDATE sessions SET ended_at = ? WHERE id = ?", (time.time(), session_id))
 
-    def list_sessions(self) -> List[Dict[str, Any]]:
+    def session_exists(self, session_id: int) -> bool:
+        with self._lock, self._connect() as con:
+            row = con.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            return row is not None
+
+    def delete_session(self, session_id: int) -> bool:
+        with self._lock, self._connect() as con:
+            cur = con.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            return cur.rowcount > 0
+
+    def list_sessions(self, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
+        safe_limit = max(1, min(500, int(limit)))
+        safe_offset = max(0, int(offset))
         with self._lock, self._connect() as con:
             rows = con.execute(
                 """
                 SELECT s.*, (SELECT COUNT(*) FROM telemetry_samples t WHERE t.session_id = s.id) AS sample_count
-                FROM sessions s ORDER BY s.started_at DESC LIMIT 100
-                """
+                FROM sessions s ORDER BY s.started_at DESC LIMIT ? OFFSET ?
+                """,
+                (safe_limit, safe_offset),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -284,7 +365,15 @@ class AppDatabase:
             return [dict(r) for r in rows]
 
     # --- Starlink Passes ---
-    def create_starlink_pass(self, earfcn: int, plmn: str, pci: Optional[int], cell_id: str, rsrp: Optional[float], sinr: Optional[float]) -> int:
+    def create_starlink_pass(
+        self,
+        earfcn: int,
+        plmn: str,
+        pci: Optional[int],
+        cell_id: str,
+        rsrp: Optional[float],
+        sinr: Optional[float],
+    ) -> int:
         with self._lock, self._connect() as con:
             cur = con.execute(
                 """
@@ -338,13 +427,16 @@ class AppDatabase:
             )
 
     def list_starlink_passes(self, limit: int = 100) -> List[Dict[str, Any]]:
+        safe_limit = max(1, min(1000, int(limit)))
         with self._lock, self._connect() as con:
-            rows = con.execute("SELECT * FROM starlink_passes ORDER BY started_at DESC LIMIT ?", (limit,)).fetchall()
+            rows = con.execute(
+                "SELECT * FROM starlink_passes ORDER BY started_at DESC LIMIT ?", (safe_limit,)
+            ).fetchall()
             out = []
             for r in rows:
                 d = dict(r)
-                d["pcis"] = json.loads(d.pop("pcis_json") or "[]")
-                d["cell_ids"] = json.loads(d.pop("cell_ids_json") or "[]")
+                d["pcis"] = _safe_json_loads(d.pop("pcis_json"), [])
+                d["cell_ids"] = _safe_json_loads(d.pop("cell_ids_json"), [])
                 out.append(d)
             return out
 
@@ -356,13 +448,18 @@ class AppDatabase:
         meta: Dict[str, str],
         ufs_filter: Optional[List[str]] = None,
     ) -> int:
+        eq_list = list(equipments) if equipments else []
         with self._lock, self._connect() as con:
-            if equipments:
+            if eq_list:
+                if ufs_filter is None:
+                    con.execute("DELETE FROM anatel_equipments")
                 con.executemany(
                     "INSERT OR REPLACE INTO anatel_equipments(anatel_id, vendor, mimo, massive_mimo, names_json) VALUES (?,?,?,?,?)",
-                    equipments,
+                    eq_list,
                 )
-            if ufs_filter:
+            if ufs_filter is not None:
+                if not ufs_filter:
+                    raise ValueError("Filtro de UFs vazio não pode apagar a tabela Anatel.")
                 placeholders = ",".join("?" for _ in ufs_filter)
                 con.execute(f"DELETE FROM anatel_sites WHERE uf IN ({placeholders})", ufs_filter)
             else:
@@ -422,7 +519,10 @@ class AppDatabase:
         massive_mimo: bool = False,
         search: Optional[str] = None,
         limit: int = 800,
+        ref_lat: Optional[float] = None,
+        ref_lon: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
+        safe_limit = max(1, min(2000, int(limit)))
         clauses = ["1=1"]
         params: List[Any] = []
         if south is not None and north is not None and west is not None and east is not None:
@@ -430,38 +530,75 @@ class AppDatabase:
             params.extend([south, north, west, east])
         if uf:
             clauses.append("uf = ?")
-            params.append(uf.upper())
+            params.append(uf.strip().upper())
         if operator:
-            clauses.append("UPPER(entity) LIKE ?")
-            params.append(f"%{operator.upper()}%")
+            op_esc = _escape_like(operator.strip().upper())
+            clauses.append("UPPER(entity) LIKE ? ESCAPE '\\'")
+            params.append(f"%{op_esc}%")
         if tech:
             bit_map = {"NR": 1, "5G": 1, "LTE": 2, "4G": 2, "WCDMA": 4, "3G": 4, "GSM": 8, "2G": 8}
-            bit = bit_map.get(tech.upper())
+            bit = bit_map.get(tech.strip().upper())
             if bit:
                 clauses.append("(tech_mask & ?) != 0")
                 params.append(bit)
         if band:
-            bclean = band.strip().upper().lstrip("BNW")
-            clauses.append("(' ' || UPPER(bands_text) || ' ') LIKE ?")
-            params.append(f"% {bclean} %")
+            bnums = re.findall(r"\d+", band)
+            if bnums:
+                sub_clauses = []
+                for bn in dict.fromkeys(bnums):
+                    # bands_text armazena tokens separados por espaço (ex.: "B7 N78" ou "7 78")
+                    sub_clauses.append(
+                        "((' ' || UPPER(bands_text) || ' ') LIKE ? ESCAPE '\\' "
+                        "OR (' ' || UPPER(bands_text) || ' ') LIKE ? ESCAPE '\\' "
+                        "OR (' ' || UPPER(bands_text) || ' ') LIKE ? ESCAPE '\\' "
+                        "OR (' ' || UPPER(bands_text) || ' ') LIKE ? ESCAPE '\\')"
+                    )
+                    params.extend([f"% {bn} %", f"% B{bn} %", f"% N{bn} %", f"% W{bn} %"])
+                clauses.append("(" + " OR ".join(sub_clauses) + ")")
+            else:
+                bclean = _escape_like(band.strip().upper())
+                if bclean:
+                    clauses.append("UPPER(bands_text) LIKE ? ESCAPE '\\'")
+                    params.append(f"%{bclean}%")
         if massive_mimo:
             clauses.append("has_massive_mimo = 1")
         if search:
             s = search.strip()
+            s_esc = _escape_like(s)
+            s_upper_esc = _escape_like(s.upper())
             if s.isdigit():
-                clauses.append("(station_id = ? OR city LIKE ? OR address LIKE ?)")
-                params.extend([int(s), f"%{s}%", f"%{s}%"])
+                sid_val = int(s) if len(s) <= 18 else -1
+                if 0 <= sid_val <= _MAX_SQLITE_INT:
+                    clauses.append(
+                        "(station_id = ? OR UPPER(city) LIKE ? ESCAPE '\\' "
+                        "OR UPPER(address) LIKE ? ESCAPE '\\' OR UPPER(entity) LIKE ? ESCAPE '\\')"
+                    )
+                    params.extend([sid_val, f"%{s_upper_esc}%", f"%{s_upper_esc}%", f"%{s_upper_esc}%"])
+                else:
+                    clauses.append(
+                        "(UPPER(city) LIKE ? ESCAPE '\\' OR UPPER(address) LIKE ? ESCAPE '\\' "
+                        "OR UPPER(entity) LIKE ? ESCAPE '\\')"
+                    )
+                    params.extend([f"%{s_esc}%", f"%{s_esc}%", f"%{s_upper_esc}%"])
             else:
-                clauses.append("(UPPER(city) LIKE ? OR UPPER(address) LIKE ? OR UPPER(entity) LIKE ?)")
-                params.extend([f"%{s.upper()}%", f"%{s.upper()}%", f"%{s.upper()}%"])
+                clauses.append(
+                    "(UPPER(city) LIKE ? ESCAPE '\\' OR UPPER(address) LIKE ? ESCAPE '\\' "
+                    "OR UPPER(entity) LIKE ? ESCAPE '\\')"
+                )
+                params.extend([f"%{s_upper_esc}%", f"%{s_upper_esc}%", f"%{s_upper_esc}%"])
 
-        sql = f"SELECT * FROM anatel_sites WHERE {' AND '.join(clauses)} LIMIT ?"
-        params.append(limit)
+        order_sql = ""
+        if ref_lat is not None and ref_lon is not None:
+            order_sql = " ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC"
+            params.extend([ref_lat, ref_lat, ref_lon, ref_lon])
+
+        sql = f"SELECT * FROM anatel_sites WHERE {' AND '.join(clauses)}{order_sql} LIMIT ?"
+        params.append(safe_limit)
         with self._lock, self._connect() as con:
             rows = con.execute(sql, params).fetchall()
             out = []
             for r in rows:
                 d = dict(r)
-                d["techs"] = json.loads(d.pop("techs_json"))
+                d["techs"] = _safe_json_loads(d.pop("techs_json"), [])
                 out.append(d)
             return out

@@ -2,10 +2,14 @@
 .env
 .env.*
 !.env.example
+nx620v_config.json
+cli/nx620v_config.json
+known_hosts
+cli/known_hosts
 
 # Bancos de dados locais, sessões gravadas e capturas
 web/data/
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm

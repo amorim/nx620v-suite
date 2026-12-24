@@ -7,6 +7,8 @@ e oferece stream dedicado para `ubus listen` e captura `tcpdump` (.pcap).
 
 from __future__ import annotations
 
+import atexit
+import logging
 import os
 import queue
 import re
@@ -16,9 +18,32 @@ import tempfile
 import threading
 import time
 import uuid
-from typing import Callable, Dict, List, Optional, Sequence
+from collections import deque
+from pathlib import Path
+from typing import Callable, Deque, Dict, List, Optional, Sequence, Set
 
+from .config import SSH_STRICT_HOST_KEY, WEB_DIR
 from .tplink_api import TPLinkGDPRClient
+
+logger = logging.getLogger(__name__)
+
+KNOWN_HOSTS_PATH = WEB_DIR / "data" / "known_hosts"
+_ASKPASS_FILES: Set[str] = set()
+_ASKPASS_LOCK = threading.Lock()
+
+
+def _cleanup_all_askpass() -> None:
+    with _ASKPASS_LOCK:
+        for p in list(_ASKPASS_FILES):
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except OSError:
+                pass
+        _ASKPASS_FILES.clear()
+
+
+atexit.register(_cleanup_all_askpass)
 
 
 class SSHError(RuntimeError):
@@ -28,7 +53,7 @@ class SSHError(RuntimeError):
 def _create_askpass_file(password: str) -> str:
     if os.name == "nt":
         fd, path = tempfile.mkstemp(prefix="nx620v_ap_", suffix=".cmd")
-        with os.fdopen(fd, "w", encoding="ascii") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\r\n") as f:
             esc = (
                 password.replace("^", "^^")
                 .replace("&", "^&")
@@ -37,27 +62,55 @@ def _create_askpass_file(password: str) -> str:
                 .replace(">", "^>")
                 .replace("%", "%%")
             )
-            f.write(f"@echo {esc}\r\n")
-        return path
-    fd, path = tempfile.mkstemp(prefix="nx620v_ap_", suffix=".sh")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(password) + "\n")
-    os.chmod(path, 0o700)
+            f.write("@echo off\nchcp 65001 >nul\necho " + esc + "\n")
+    else:
+        fd, path = tempfile.mkstemp(prefix="nx620v_ap_", suffix=".sh")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(password) + "\n")
+        os.chmod(path, 0o700)
+    with _ASKPASS_LOCK:
+        _ASKPASS_FILES.add(path)
     return path
 
 
+def _remove_askpass_file(path: Optional[str]) -> None:
+    if not path:
+        return
+    with _ASKPASS_LOCK:
+        _ASKPASS_FILES.discard(path)
+    if os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def _ssh_cmd(host: str, user: str, port: int) -> List[str]:
-    null_dev = "NUL" if os.name == "nt" else "/dev/null"
+    if SSH_STRICT_HOST_KEY:
+        KNOWN_HOSTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if not KNOWN_HOSTS_PATH.exists():
+            KNOWN_HOSTS_PATH.touch()
+        host_key_opts = [
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            f"UserKnownHostsFile={KNOWN_HOSTS_PATH}",
+        ]
+    else:
+        null_dev = "NUL" if os.name == "nt" else "/dev/null"
+        host_key_opts = [
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            f"UserKnownHostsFile={null_dev}",
+        ]
     return [
         "ssh",
         "-4",
         "-T",
         "-p",
         str(port),
-        "-o",
-        "StrictHostKeyChecking=no",
-        "-o",
-        f"UserKnownHostsFile={null_dev}",
+        *host_key_opts,
         "-o",
         "ConnectTimeout=6",
         "-o",
@@ -68,6 +121,31 @@ def _ssh_cmd(host: str, user: str, port: int) -> List[str]:
         "PubkeyAuthentication=no",
         f"{user}@{host}",
     ]
+
+
+def _drain_stderr(proc: subprocess.Popen, buf: Deque[str]) -> None:
+    if proc.stderr is None:
+        return
+    try:
+        for raw in proc.stderr:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if line:
+                buf.append(line)
+    except Exception:
+        pass
+
+
+def _is_auth_error(err_text: str) -> bool:
+    low = (err_text or "").lower()
+    return any(
+        tok in low
+        for tok in (
+            "permission denied",
+            "authentication failed",
+            "host key verification failed",
+            "remote host identification has changed",
+        )
+    )
 
 
 class PersistentSSHBridge:
@@ -89,6 +167,8 @@ class PersistentSSHBridge:
         self._lock = threading.RLock()
         self._proc: Optional[subprocess.Popen] = None
         self._reader_thread: Optional[threading.Thread] = None
+        self._stderr_thread: Optional[threading.Thread] = None
+        self._stderr_buf: Deque[str] = deque(maxlen=64)
         self._line_queue: "queue.Queue[Optional[str]]" = queue.Queue()
         self._askpass_path: Optional[str] = None
         self.connected = False
@@ -102,25 +182,38 @@ class PersistentSSHBridge:
             self.user = user
             self.port = port
 
+    def get_credentials(self) -> tuple[str, str, str, int]:
+        with self._lock:
+            return self.host, self.user, self.password, self.port
+
     def close(self) -> None:
         with self._lock:
             self.connected = False
-            if self._proc is not None:
+            proc = self._proc
+            self._proc = None
+            if proc is not None:
                 try:
-                    self._proc.terminate()
-                    self._proc.wait(timeout=1.5)
+                    if proc.stdin:
+                        proc.stdin.close()
+                except Exception:
+                    pass
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.5)
                 except Exception:
                     try:
-                        self._proc.kill()
+                        proc.kill()
+                        proc.wait(timeout=1.0)
                     except Exception:
                         pass
-                self._proc = None
-            if self._askpass_path and os.path.exists(self._askpass_path):
-                try:
-                    os.remove(self._askpass_path)
-                except OSError:
-                    pass
-                self._askpass_path = None
+                for stream in (proc.stdout, proc.stderr):
+                    if stream:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
+            _remove_askpass_file(self._askpass_path)
+            self._askpass_path = None
 
     def _stdout_reader(self, proc: subprocess.Popen, q: "queue.Queue[Optional[str]]") -> None:
         assert proc.stdout is not None
@@ -132,6 +225,9 @@ class PersistentSSHBridge:
         finally:
             q.put(None)
 
+    def _stderr_summary(self) -> str:
+        return " | ".join(list(self._stderr_buf)[-6:]).strip()
+
     def _spawn(self) -> None:
         self.close()
         self._askpass_path = _create_askpass_file(self.password)
@@ -140,6 +236,7 @@ class PersistentSSHBridge:
         env["SSH_ASKPASS_REQUIRE"] = "force"
         env["DISPLAY"] = "none"
         self._line_queue = queue.Queue()
+        self._stderr_buf = deque(maxlen=64)
         proc = subprocess.Popen(
             _ssh_cmd(self.host, self.user, self.port),
             stdin=subprocess.PIPE,
@@ -150,13 +247,20 @@ class PersistentSSHBridge:
         )
         self._proc = proc
         self._reader_thread = threading.Thread(target=self._stdout_reader, args=(proc, self._line_queue), daemon=True)
+        self._stderr_thread = threading.Thread(target=_drain_stderr, args=(proc, self._stderr_buf), daemon=True)
         self._reader_thread.start()
+        self._stderr_thread.start()
 
         # Sincroniza prompt inicial com marcador único
         marker = f"__INIT_{uuid.uuid4().hex[:8]}__"
         assert proc.stdin is not None
-        proc.stdin.write(f"echo {marker}\n".encode("utf-8"))
-        proc.stdin.flush()
+        try:
+            proc.stdin.write(f"echo {marker}\n".encode("utf-8"))
+            proc.stdin.flush()
+        except Exception as exc:
+            err = self._stderr_summary() or str(exc)
+            self.close()
+            raise SSHError(f"Falha ao iniciar shell SSH: {err}") from exc
 
         deadline = time.time() + 10.0
         while time.time() < deadline:
@@ -164,17 +268,23 @@ class PersistentSSHBridge:
                 line = self._line_queue.get(timeout=0.5)
             except queue.Empty:
                 if proc.poll() is not None:
-                    err = (proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else "").strip()
+                    time.sleep(0.05)
+                    err = self._stderr_summary()
+                    self.close()
                     raise SSHError(f"SSH encerrou na conexão: {err}")
                 continue
             if line is None:
-                err = (proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else "").strip()
+                time.sleep(0.05)
+                err = self._stderr_summary()
+                self.close()
                 raise SSHError(f"SSH fechou: {err}")
             if marker in line:
                 self.connected = True
                 self.last_error = ""
                 return
-        raise SSHError("Timeout aguardando shell SSH")
+        err = self._stderr_summary()
+        self.close()
+        raise SSHError(f"Timeout aguardando shell SSH{': ' + err if err else ''}")
 
     def ensure_connected(self) -> None:
         with self._lock:
@@ -184,6 +294,9 @@ class PersistentSSHBridge:
                 self._spawn()
             except SSHError as exc:
                 self.last_error = str(exc)
+                # Não reiniciar Dropbear em loop se a senha ou host key estiver incorreta
+                if _is_auth_error(self.last_error):
+                    raise SSHError(self.last_error) from exc
                 if self.api is not None:
                     try:
                         # Primeiro apenas ativa SSH se estiver desativado (pós-reboot) sem derrubar Dropbear
@@ -192,7 +305,10 @@ class PersistentSSHBridge:
                         try:
                             self._spawn()
                             return
-                        except SSHError:
+                        except SSHError as exc_mid:
+                            if _is_auth_error(str(exc_mid)):
+                                self.last_error = str(exc_mid)
+                                raise
                             # Fallback: reinicia Dropbear somente se continuar recusando
                             self.api.ensure_ssh_enabled(lifetime=7200, force_restart=True)
                             time.sleep(0.9)
@@ -200,9 +316,12 @@ class PersistentSSHBridge:
                             return
                     except Exception as exc2:
                         self.last_error = f"{exc} | auto-enable SSH: {exc2}"
-                raise SSHError(self.last_error)
+                raise SSHError(self.last_error) from exc
 
-    def run_shell(self, command: str, timeout: float = 20.0, _retry: bool = True) -> str:
+    def run_shell(self, command: str, timeout: float = 20.0, retry: bool = False) -> str:
+        """Executa comando na sessão SSH persistente.
+        `retry=False` por padrão para nunca reexecutar comandos não-idempotentes após queda/timeout.
+        """
         with self._lock:
             self.ensure_connected()
             assert self._proc is not None and self._proc.stdin is not None
@@ -215,9 +334,10 @@ class PersistentSSHBridge:
                 self._proc.stdin.flush()
             except Exception as exc:
                 self.close()
-                if _retry:
-                    return self.run_shell(command, timeout=timeout, _retry=False)
-                raise SSHError(f"Falha ao escrever no SSH: {exc}")
+                # Se falhou antes de enviar o comando, só tenta reconectar se retry=True
+                if retry:
+                    return self.run_shell(command, timeout=timeout, retry=False)
+                raise SSHError(f"Falha ao escrever no SSH: {exc}") from exc
 
             lines: List[str] = []
             capturing = False
@@ -229,14 +349,14 @@ class PersistentSSHBridge:
                 except queue.Empty:
                     if self._proc.poll() is not None:
                         self.close()
-                        if _retry:
-                            return self.run_shell(command, timeout=timeout, _retry=False)
+                        if retry and not capturing:
+                            return self.run_shell(command, timeout=timeout, retry=False)
                         raise SSHError("Sessão SSH caiu durante execução")
                     continue
                 if ln is None:
                     self.close()
-                    if _retry:
-                        return self.run_shell(command, timeout=timeout, _retry=False)
+                    if retry and not capturing:
+                        return self.run_shell(command, timeout=timeout, retry=False)
                     raise SSHError("Stream SSH encerrado")
                 if start_m in ln:
                     capturing = True
@@ -259,40 +379,67 @@ class PersistentSSHBridge:
             out.append(s)
         return "\n".join(out)
 
-    def at_batch(self, commands: Sequence[str], sleep_after: Optional[Dict[int, float]] = None, timeout: float = 25.0) -> List[str]:
+    @staticmethod
+    def _validate_at_cmd(cmd: str) -> str:
+        clean = (cmd or "").strip()
+        if not clean:
+            raise ValueError("Comando AT vazio.")
+        if any(c in clean for c in ("\r", "\n", "\x00")):
+            raise ValueError("Comando AT não pode conter quebras de linha ou byte nulo.")
+        return clean
+
+    def at_batch(
+        self,
+        commands: Sequence[str],
+        sleep_after: Optional[Dict[int, float]] = None,
+        timeout: float = 25.0,
+        retry: bool = False,
+    ) -> List[str]:
         parts: List[str] = []
-        for idx, cmd in enumerate(commands):
+        for idx, raw_cmd in enumerate(commands):
+            cmd = self._validate_at_cmd(raw_cmd)
             q = "'" + cmd.replace("'", "'\"'\"'") + "'"
-            # Usa mobile_cli send_at_cmd em vez de mipc_wan_cli --at_cmd (mipc_wan_cli abre/fecha ttyCMIPC6 e fecha ccmni2/5G!)
+            # Usa mobile_cli send_at_cmd em vez de mipc_wan_cli --at_cmd (mipc_wan_cli abre/fecha ttyCMIPC6 e derruba 5G!)
             parts.append(f'echo "__ATB_{idx}__"; /usr/sbin/mobile_cli send_at_cmd {q}; echo "__ATE_{idx}__"')
             if sleep_after and idx in sleep_after:
-                parts.append(f"sleep {sleep_after[idx]}")
-        raw = self.run_shell("\n".join(parts), timeout=timeout)
+                parts.append(f"sleep {float(sleep_after[idx]):.2f}")
+        raw = self.run_shell("\n".join(parts), timeout=timeout, retry=retry)
         results: List[str] = []
         for idx in range(len(commands)):
             m = re.search(rf"__ATB_{idx}__(.*?)__ATE_{idx}__", raw, re.S)
             results.append(self.clean_at(m.group(1)) if m else "")
         return results
 
-    def at(self, command: str, timeout: float = 12.0) -> str:
-        return self.at_batch([command], timeout=timeout)[0]
+    def at(self, command: str, timeout: float = 12.0, retry: bool = False) -> str:
+        return self.at_batch([command], timeout=timeout, retry=retry)[0]
 
-    def capture_pcap(self, interface: str = "ccmni2", duration_sec: int = 10, bpf_filter: str = "") -> bytes:
+    def capture_pcap(
+        self,
+        interface: str = "ccmni2",
+        duration_sec: int = 10,
+        bpf_filter: str = "",
+        max_packets: int = 5000,
+    ) -> bytes:
         """Captura pacotes via tcpdump no roteador por N segundos e retorna bytes .pcap."""
-        if not re.fullmatch(r"[a-zA-Z0-9_.-]+", interface):
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]+", interface or ""):
             raise ValueError("Interface inválida")
         duration_sec = max(1, min(60, int(duration_sec)))
-        safe_filter = re.sub(r"[^a-zA-Z0-9 .:()/=<>!-]", "", bpf_filter or "").strip()
-        askpass = _create_askpass_file(self.password)
+        max_packets = max(10, min(50000, int(max_packets)))
+        raw_filter = (bpf_filter or "").strip()
+        if raw_filter and not re.fullmatch(r"[a-zA-Z0-9 .:()/=<>!_-]{1,200}", raw_filter):
+            raise ValueError("Filtro BPF contém caracteres inválidos.")
+        quoted_filter = f" {shlex.quote(raw_filter)}" if raw_filter else ""
+        host, user, password, port = self.get_credentials()
+        askpass = _create_askpass_file(password)
         try:
             env = os.environ.copy()
             env["SSH_ASKPASS"] = askpass
             env["SSH_ASKPASS_REQUIRE"] = "force"
             env["DISPLAY"] = "none"
-            # Usa tcpdump gravando em /tmp/cap.pcap, dorme duration_sec, mata tcpdump e envia base64/raw
             tmp_f = f"/tmp/nx_cap_{uuid.uuid4().hex[:6]}.pcap"
+            # Passa filtro BPF como argumento único entre aspas simples (shlex.quote) para bloquear redirecionamento/injeção!
             script = (
-                f"/usr/sbin/tcpdump -i {interface} -s 0 -w {tmp_f} {safe_filter} >/dev/null 2>&1 &\n"
+                f"/usr/sbin/tcpdump -i {shlex.quote(interface)} -c {max_packets} -s 0 -w {tmp_f}{quoted_filter} >/dev/null 2>&1 &\n"
                 f"TPID=$!\n"
                 f"sleep {duration_sec}\n"
                 f"kill -INT $TPID 2>/dev/null; sleep 0.4; kill -9 $TPID 2>/dev/null\n"
@@ -303,7 +450,7 @@ class PersistentSSHBridge:
                 f"exit\n"
             )
             proc = subprocess.run(
-                _ssh_cmd(self.host, self.user, self.port),
+                _ssh_cmd(host, user, port),
                 input=script.encode("utf-8"),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -313,14 +460,11 @@ class PersistentSSHBridge:
             out = proc.stdout.decode("latin1", errors="ignore")
             m = re.search(r"__PCAP_HEX_START__\s*([0-9a-fA-F\s]+)\s*__PCAP_HEX_END__", out)
             if not m:
-                raise SSHError("Nenhum pacote capturado ou tcpdump falhou.")
+                err_txt = proc.stderr.decode("utf-8", errors="replace").strip()
+                raise SSHError(f"Nenhum pacote capturado ou tcpdump falhou.{(' ' + err_txt) if err_txt else ''}")
             return bytes.fromhex(re.sub(r"\s+", "", m.group(1)))
         finally:
-            if os.path.exists(askpass):
-                try:
-                    os.remove(askpass)
-                except OSError:
-                    pass
+            _remove_askpass_file(askpass)
 
 
 class UbusListenerThread:
@@ -343,6 +487,7 @@ class UbusListenerThread:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._proc: Optional[subprocess.Popen] = None
+        self._proc_lock = threading.Lock()
         self.running = False
 
     def start(self) -> None:
@@ -354,66 +499,111 @@ class UbusListenerThread:
 
     def stop(self) -> None:
         self._stop.set()
-        if self._proc:
+        with self._proc_lock:
+            proc = self._proc
+        if proc:
             try:
-                self._proc.terminate()
+                proc.terminate()
+                proc.wait(timeout=1.5)
             except Exception:
-                pass
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        if self._thread and self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join(timeout=2.5)
+
+    def restart(self) -> None:
+        """Reinicia apenas o listener da própria suíte (NUNCA usa `killall ubus`)."""
+        self.stop()
+        self.start()
 
     def _run(self) -> None:
+        backoff = 2.0
         while not self._stop.is_set():
             # Aguarda a ponte SSH principal estar conectada para não disputar handshake/rate-limit no boot
             if not self.bridge.connected:
-                time.sleep(2.5)
+                self._stop.wait(2.5)
                 continue
             askpass = None
+            stderr_buf: Deque[str] = deque(maxlen=32)
+            proc: Optional[subprocess.Popen] = None
             try:
-                askpass = _create_askpass_file(self.bridge.password)
+                host, user, password, port = self.bridge.get_credentials()
+                askpass = _create_askpass_file(password)
                 env = os.environ.copy()
                 env["SSH_ASKPASS"] = askpass
                 env["SSH_ASKPASS_REQUIRE"] = "force"
                 env["DISPLAY"] = "none"
                 proc = subprocess.Popen(
-                    _ssh_cmd(self.bridge.host, self.bridge.user, self.bridge.port),
+                    _ssh_cmd(host, user, port),
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     env=env,
                     bufsize=0,
                 )
-                self._proc = proc
+                with self._proc_lock:
+                    self._proc = proc
+                threading.Thread(target=_drain_stderr, args=(proc, stderr_buf), daemon=True).start()
                 assert proc.stdin is not None and proc.stdout is not None
                 topics_str = " ".join(self.TOPICS)
+                marker = f"__UBUS_READY_{uuid.uuid4().hex[:6]}__"
                 # NUNCA usar `killall ubus` (mata chamadas ubus call modem_pdn do firmware e derruba o 5G!)
                 # `exec ubus listen` garante que apenas este listener encerra junto com a sessão SSH.
-                proc.stdin.write(f"exec ubus listen {topics_str}\n".encode("utf-8"))
+                proc.stdin.write(f"echo {marker}; exec ubus listen {topics_str}\n".encode("utf-8"))
                 proc.stdin.flush()
-                self.running = True
 
+                json_buf = ""
+                brace_depth = 0
                 for raw in proc.stdout:
                     if self._stop.is_set():
                         break
                     line = raw.decode("utf-8", errors="replace").strip()
-                    if not line or not line.startswith("{"):
+                    if not line:
                         continue
-                    # ubus listen imprime: { "ril.unsol.nw.signal": { ... } }
-                    m = re.match(r'^\{\s*"([^"]+)"\s*:\s*(.*)\}$', line)
-                    topic = m.group(1) if m else "ubus"
-                    self.on_event(topic, line)
-            except Exception:
-                pass
+                    if marker in line:
+                        self.running = True
+                        backoff = 2.0
+                        continue
+                    # Acumula JSON de linha única ou multilinha
+                    if not json_buf and not line.startswith("{"):
+                        continue
+                    json_buf = f"{json_buf} {line}".strip() if json_buf else line
+                    brace_depth += line.count("{") - line.count("}")
+                    if brace_depth <= 0:
+                        complete = json_buf
+                        json_buf = ""
+                        brace_depth = 0
+                        m = re.match(r'^\{\s*"([^"]+)"\s*:\s*(.*)\}$', complete, re.S)
+                        topic = m.group(1) if m else "ubus"
+                        try:
+                            self.on_event(topic, complete)
+                        except Exception as exc:
+                            logger.debug("Erro no callback on_event ubus: %s", exc)
+                    elif len(json_buf) > 32768:
+                        json_buf = ""
+                        brace_depth = 0
+            except Exception as exc:
+                logger.debug("UbusListenerThread reconectando após erro: %s", exc)
             finally:
                 self.running = False
-                if self._proc:
+                with self._proc_lock:
+                    cur = self._proc
+                    self._proc = None
+                if cur:
                     try:
-                        self._proc.kill()
+                        cur.kill()
+                        cur.wait(timeout=1.0)
                     except Exception:
                         pass
-                    self._proc = None
-                if askpass and os.path.exists(askpass):
-                    try:
-                        os.remove(askpass)
-                    except OSError:
-                        pass
+                    for stream in (cur.stdin, cur.stdout, cur.stderr):
+                        if stream:
+                            try:
+                                stream.close()
+                            except Exception:
+                                pass
+                _remove_askpass_file(askpass)
             if not self._stop.is_set():
-                time.sleep(4.0)
+                self._stop.wait(backoff)
+                backoff = min(20.0, backoff * 1.6)

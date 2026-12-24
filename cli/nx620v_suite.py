@@ -25,11 +25,22 @@ from rf_calc import (
     SUPPORTED_NR_BANDS,
     earfcn_to_info,
     format_arfcn_summary,
+    format_plmn,
     parse_band_list,
 )
 from tplink_api import TPLinkAPIError, TPLinkGDPRClient
 
 CONFIG_PATH = Path(__file__).with_name("nx620v_config.json")
+
+
+def _first_metric(*vals: object) -> str:
+    for v in vals:
+        if v is None:
+            continue
+        s = str(v).strip()
+        if s and s not in ("0", "-", "N/A", "null"):
+            return s
+    return "-"
 
 
 def load_saved_config() -> dict:
@@ -41,21 +52,25 @@ def load_saved_config() -> dict:
     return {}
 
 
-def save_config(host: str, admin_pass: str, user_pass: str) -> None:
+def save_config(host: str, admin_pass: str) -> None:
     CONFIG_PATH.write_text(
-        json.dumps({"host": host, "admin_pass": admin_pass, "user_pass": user_pass}, indent=2),
+        json.dumps({"host": host, "admin_pass": admin_pass}, indent=2),
         encoding="utf-8",
     )
+    if os.name != "nt":
+        try:
+            os.chmod(CONFIG_PATH, 0o600)
+        except OSError:
+            pass
 
 
-def resolve_creds(args: argparse.Namespace, need_admin: bool = True) -> tuple[str, str, str]:
+def resolve_creds(args: argparse.Namespace, need_admin: bool = True) -> tuple[str, str]:
     cfg = load_saved_config()
     host = args.host or os.environ.get("NX620V_HOST") or cfg.get("host") or "192.168.1.1"
     admin_pass = args.admin_pass or os.environ.get("NX620V_ADMIN_PASS") or cfg.get("admin_pass") or ""
-    user_pass = args.user_pass or os.environ.get("NX620V_USER_PASS") or cfg.get("user_pass") or ""
     if need_admin and not admin_pass:
         admin_pass = getpass.getpass(f"Senha admin/SSH de {host}: ")
-    return host, admin_pass, user_pass
+    return host, admin_pass
 
 
 def build_clients(host: str, admin_pass: str, use_api: bool = True) -> tuple[Optional[TPLinkGDPRClient], RG500LModem]:
@@ -86,8 +101,8 @@ def print_cells_table(cells: List[CellEntry]) -> None:
         rsrp_s = f"{c.rsrp_dbm:.1f}" if c.rsrp_dbm is not None else "-"
         rsrq_s = f"{c.rsrq_db:.1f}" if c.rsrq_db is not None else "-"
         sinr_s = f"{c.sinr_db:.1f}" if c.sinr_db is not None else "-"
-        plmn = f"{c.mcc}{c.mnc}" if c.mcc else "-"
-        cid = c.cell_id if c.cell_id not in ("00FFFFFFF", "FFFFFFF") else "-"
+        plmn = format_plmn(c.mcc, c.mnc) or "-"
+        cid = c.cell_id if c.cell_id.upper() not in ("", "0", "00FFFFFFF", "FFFFFFF", "FFFFFFFF") else "-"
         print(
             f"  {role:<8} {c.rat_name[:9]:<9} {c.band_label:<6} {arfcn_s:<8} "
             f"{freq_s:<10} {pci_s:<5} {rsrp_s:<8} {rsrq_s:<7} {sinr_s:<6} {cid:<11} {plmn}"
@@ -115,7 +130,10 @@ def cmd_status(api: Optional[TPLinkGDPRClient], modem: RG500LModem) -> None:
     print(f"Modem RAT   : ativo={st['rat_active_name']} | preferido={st['rat_pref_name']} ({st['erat_raw'].splitlines()[0] if st['erat_raw'] else '-'})")
     print(f"5G Option   : {st['e5gopt_name']}")
     print(f"AT CellLock : {st['emmchlck'].splitlines()[0] if st['emmchlck'] else '-'}")
-    print(f"Registro    : {st['cereg'].splitlines()[0] if st['cereg'] else '-'} | CSQ: {st['csq'].splitlines()[0] if st['csq'] else '-'}")
+    cereg_l = st["cereg"].splitlines()[0] if st.get("cereg") else "-"
+    c5g_l = st["c5greg"].splitlines()[0] if st.get("c5greg") else "-"
+    csq_l = st["csq"].splitlines()[0] if st.get("csq") else "-"
+    print(f"Registro    : {cereg_l} | 5G: {c5g_l} | CSQ: {csq_l}")
     bands = st.get("bands") or {}
     if bands:
         print(f"Bandas 3G   : {', '.join(bands.get('umts', [])) or '(nenhuma)'}")
@@ -129,12 +147,14 @@ def cmd_status(api: Optional[TPLinkGDPRClient], modem: RG500LModem) -> None:
             if web_cells:
                 print("\nDetalhes Web API (DEV2_LTE_SERVING_CELL_INFO):")
                 for c in web_cells:
+                    rsrp = _first_metric(c.get("RSRP"), c.get("SSRSRP"))
+                    rsrq = _first_metric(c.get("RSRQ"), c.get("SSRSRQ"))
+                    sinr = _first_metric(c.get("SNR"), c.get("SSSINR"))
                     print(
-                        f"  Band={c.get('band')} ARFCN={c.get('ARFCN')} PCI={c.get('PCI')} "
-                        f"BW={c.get('downBandWidth')}/{c.get('upBandWidth')}kHz "
-                        f"RSRP={c.get('RSRP') or c.get('SSRSRP')} RSRQ={c.get('RSRQ') or c.get('SSRSRQ')} "
-                        f"SINR={c.get('SNR') or c.get('SSSINR')} CQI={c.get('CQI')} RI={c.get('RI')} "
-                        f"Mod={c.get('downlinkModType')}/{c.get('uplinkModType')} {c.get('ENCGI')}"
+                        f"  Band={c.get('band') or '-'} ARFCN={c.get('ARFCN') or '-'} PCI={c.get('PCI') or '-'} "
+                        f"BW={c.get('downBandWidth') or '-'}/{c.get('upBandWidth') or '-'}kHz "
+                        f"RSRP={rsrp} RSRQ={rsrq} SINR={sinr} CQI={c.get('CQI') or '-'} RI={c.get('RI') or '-'} "
+                        f"Mod={c.get('downlinkModType') or '-'}/{c.get('uplinkModType') or '-'} {c.get('ENCGI') or ''}"
                     )
         except Exception:
             pass
@@ -210,9 +230,12 @@ def cmd_unlock(
     target_rat: Optional[str] = None,
     keep_bands: bool = False,
 ) -> None:
-    print("Removendo AT+EMMCHLCK...")
+    print("Removendo AT+EMMCHLCK, AT+EPRATL e PLMN manual...")
     u = modem.unlock_cell(cycle_radio=False)
     print("  AT+EMMCHLCK=0 ->", u["unlock_resp"])
+    extra_outs = modem.at_batch(["AT+EPRATL=0", "AT+COPS=0"])
+    print("  AT+EPRATL=0 ->", extra_outs[0])
+    print("  AT+COPS=0   ->", extra_outs[1])
     if api:
         try:
             api.set_web_4g_cell_lock(enable=False)
@@ -235,9 +258,12 @@ def cmd_unlock(
 
 def cmd_scan_bands(modem: RG500LModem, bands_spec: str, dwell: float) -> None:
     bands = parse_band_list(bands_spec, "B")
-    print(f"Varrendo bandas 4G LTE: {', '.join(f'B{b}' for b in bands)} (dwell={dwell}s por banda)...")
+    if not bands:
+        raise ValueError("Informe ao menos uma banda LTE válida (ex.: B1,B3,B7,B28).")
+    safe_dwell = max(2.0, min(15.0, float(dwell)))
+    print(f"Varrendo bandas 4G LTE: {', '.join(f'B{b}' for b in bands)} (dwell={safe_dwell}s por banda)...")
     print("Aviso: a conexão celular será interrompida brevemente durante o scan e restaurada ao final.\n")
-    found = modem.scan_lte_bands(bands=bands, dwell=dwell)
+    found = modem.scan_lte_bands(bands=bands, dwell=safe_dwell)
     print("\n================ RESULTADO DO SCAN 4G ================")
     for b, cells in found.items():
         print(f"\n[Banda B{b}] ({len(cells)} célula(s)):")
@@ -246,19 +272,20 @@ def cmd_scan_bands(modem: RG500LModem, bands_spec: str, dwell: float) -> None:
 
 
 def cmd_monitor(api: Optional[TPLinkGDPRClient], modem: RG500LModem, interval: float) -> None:
-    print(f"Monitorando sinal a cada {interval:.1f}s (Ctrl+C para sair)...")
+    safe_iv = max(1.0, min(60.0, float(interval)))
+    print(f"Monitorando sinal a cada {safe_iv:.1f}s (Ctrl+C para sair)...")
     try:
         while True:
-            os.system("cls" if os.name == "nt" else "clear")
+            print("\033[2J\033[H", end="", flush=True)
             print(f"Atualizado em: {time.strftime('%Y-%m-%d %H:%M:%S')}")
             cmd_status(api, modem)
-            time.sleep(interval)
+            time.sleep(safe_iv)
     except KeyboardInterrupt:
         print("\nMonitor encerrado.")
 
 
 def interactive_menu(args: argparse.Namespace) -> None:
-    host, admin_pass, user_pass = resolve_creds(args, need_admin=True)
+    host, admin_pass = resolve_creds(args, need_admin=True)
     api, modem = build_clients(host, admin_pass, use_api=True)
 
     while True:
@@ -270,7 +297,7 @@ def interactive_menu(args: argparse.Namespace) -> None:
   3) Lock 4G por EARFCN + PCI específico [AT+EMMCHLCK=1,7,0,<EARFCN>,<PCI>,3]
   4) Lock 5G SA (NR-ARFCN + PCI + Banda + SCS) [Web API]
   5) Lock de Bandas 4G/5G/3G por Bitmask [AT+EPBSEH]
-  6) Alterar RAT (3G / 4G / 5G / 5G+4G / Auto) [AT+ERAT]
+  6) Alterar RAT (2G / 3G / 4G / 4G+3G / 5G / 5G+4G / Auto) [AT+ERAT]
   7) Alterar opção 5G SA/NSA [AT+E5GOPT]
   8) Scanner de Bandas 4G (descobrir EARFCNs e PCIs na região)
   9) Monitor de Sinal ao Vivo (loop)
@@ -290,7 +317,7 @@ def interactive_menu(args: argparse.Namespace) -> None:
             elif choice == "2":
                 earfcn = int(input("EARFCN 4G (ex.: 3425, 1850, 500): ").strip())
                 mode_in = input("Modo (3=idle+conectado [padrão], 0=só idle): ").strip() or "3"
-                rat_in = input("RAT (4g [padrão], 4g5g, auto): ").strip() or "4g"
+                rat_in = input("RAT (4g [padrão], 4g3g, 4g5g, auto): ").strip() or "4g"
                 cmd_lock_earfcn(modem, earfcn=earfcn, pci=None, rat=7, mode=int(mode_in), rat_mode=rat_in)
             elif choice == "3":
                 earfcn = int(input("EARFCN 4G: ").strip())
@@ -301,7 +328,7 @@ def interactive_menu(args: argparse.Namespace) -> None:
                 nrarfcn = int(input("NR-ARFCN 5G (ex.: 632000): ").strip())
                 pci = int(input("PCI 5G (0-1007): ").strip())
                 band = int(input("Banda 5G (ex.: 78): ").strip())
-                scs = int(input("SCS em kHz (15, 30 [padrão], 60): ").strip() or "30")
+                scs = int(input("SCS em kHz (15, 30 [padrão], 60, 120, 240): ").strip() or "30")
                 cmd_lock_5g(api, modem, nrarfcn=nrarfcn, pci=pci, band=band, scs=scs)
             elif choice == "5":
                 print(f"Bandas 4G suportadas: {', '.join(f'B{b}' for b in SUPPORTED_LTE_BANDS)}")
@@ -316,7 +343,7 @@ def interactive_menu(args: argparse.Namespace) -> None:
                     umts_spec=umts_in if umts_in else None,
                 )
             elif choice == "6":
-                rat_in = input("RAT (3g, 4g, 5g, 4g5g, auto): ").strip().lower()
+                rat_in = input("RAT (2g, 3g, 4g, 4g3g, 5g, 4g5g, auto): ").strip().lower()
                 print("AT+ERAT ->", modem.set_rat(rat_in))
                 modem.cycle_radio(wait=1.5)
                 time.sleep(4)
@@ -345,7 +372,7 @@ def interactive_menu(args: argparse.Namespace) -> None:
                 rat_in = input("RAT após destravar (5g, 4g, 4g5g, auto ou Enter para manter): ").strip().lower() or None
                 cmd_unlock(api, modem, target_rat=rat_in)
             elif choice == "13":
-                save_config(host, admin_pass, user_pass)
+                save_config(host, admin_pass)
                 print(f"Configuração salva em {CONFIG_PATH}")
             else:
                 print("Opção inválida.")
@@ -359,7 +386,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--host", help="IP do roteador (padrão: 192.168.1.1 ou env NX620V_HOST)")
     p.add_argument("--admin-pass", help="Senha admin/SSH (ou env NX620V_ADMIN_PASS)")
-    p.add_argument("--user-pass", help="Senha user da web UI (opcional, env NX620V_USER_PASS)")
     p.add_argument("--no-api", action="store_true", help="Não usar API HTTP /superadmin (somente SSH)")
 
     sub = p.add_subparsers(dest="command")
@@ -371,7 +397,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_le.add_argument("earfcn", type=int, help="Número do EARFCN 4G (ex.: 3425, 1850, 500)")
     p_le.add_argument("--pci", type=int, default=None, help="PCI opcional (0-503). Omitir = SEM travar PCI!")
     p_le.add_argument("--mode", type=int, choices=[0, 3], default=3, help="0=só idle, 3=idle+conectado (padrão: 3)")
-    p_le.add_argument("--rat", choices=["4g", "4g5g", "auto"], default="4g", help="Modo RAT antes do lock (padrão: 4g)")
+    p_le.add_argument("--rat", choices=["4g", "4g3g", "4g5g", "auto"], default="4g", help="Modo RAT antes do lock (padrão: 4g)")
     p_le.add_argument("--no-cycle", action="store_true", help="Não ciclar CFUN 4->1 após aplicar")
     p_le.add_argument("--wait", type=float, default=5.0, help="Segundos para aguardar verificação pós-lock")
 
@@ -379,6 +405,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_l3.add_argument("uarfcn", type=int, help="UARFCN 3G")
     p_l3.add_argument("--psc", type=int, default=None, help="PSC opcional (0-511)")
     p_l3.add_argument("--mode", type=int, choices=[0, 3], default=3)
+    p_l3.add_argument("--no-cycle", action="store_true", help="Não ciclar CFUN 4->1 após aplicar")
+    p_l3.add_argument("--wait", type=float, default=5.0, help="Segundos para aguardar verificação pós-lock")
 
     p_l5 = sub.add_parser("lock-5g", help="Trava célula 5G SA via Web API DEV2_LTE_5G_CELL_LOCK")
     p_l5.add_argument("nrarfcn", type=int, help="NR-ARFCN (ex.: 632000)")
@@ -435,7 +463,7 @@ def main() -> int:
         interactive_menu(args)
         return 0
 
-    host, admin_pass, _ = resolve_creds(args, need_admin=True)
+    host, admin_pass = resolve_creds(args, need_admin=True)
     api, modem = build_clients(host, admin_pass, use_api=not args.no_api)
 
     if args.command == "enable-ssh":
@@ -463,7 +491,16 @@ def main() -> int:
             wait_check=args.wait,
         )
     elif args.command == "lock-3g":
-        cmd_lock_earfcn(modem, earfcn=args.uarfcn, pci=args.psc, rat=2, mode=args.mode, rat_mode="3g")
+        cmd_lock_earfcn(
+            modem,
+            earfcn=args.uarfcn,
+            pci=args.psc,
+            rat=2,
+            mode=args.mode,
+            rat_mode="3g",
+            cycle=not args.no_cycle,
+            wait_check=args.wait,
+        )
     elif args.command == "lock-5g":
         cmd_lock_5g(api, modem, nrarfcn=args.nrarfcn, pci=args.pci, band=args.band, scs=args.scs)
     elif args.command == "lock-bands":

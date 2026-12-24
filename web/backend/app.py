@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hmac
 import io
 import json
+import logging
+import math
 import mimetypes
 import re
 import time
@@ -29,7 +32,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Set
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -46,12 +49,14 @@ from .rf_calc import (
     earfcn_to_info,
     nrarfcn_to_bands,
 )
-from .ssh_session import PersistentSSHBridge, UbusListenerThread
+from .ssh_session import PersistentSSHBridge, SSHError, UbusListenerThread
 from .starlink_service import StarlinkHunterService
 from .system_suites import SystemSuitesService
 from .terminal_service import handle_terminal_websocket
-from .tplink_api import TPLinkGDPRClient
+from .tplink_api import TPLinkAPIError, TPLinkGDPRClient
 from .wifi_service import WifiEngineeringService
+
+logger = logging.getLogger("nx620v.app")
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT_DIR / "static"
@@ -105,6 +110,7 @@ def _on_ubus_event(topic: str, raw_line: str) -> None:
 
 
 ubus_listener = UbusListenerThread(ssh_bridge, _on_ubus_event)
+sys_svc.on_restart_ubus = ubus_listener.restart
 
 
 async def _broadcast(msg: Dict[str, Any]) -> None:
@@ -117,6 +123,55 @@ async def _broadcast(msg: Dict[str, Any]) -> None:
             dead.append(ws)
     for ws in dead:
         state.ws_clients.discard(ws)
+
+
+async def _collect_full_telemetry(
+    include_web: bool,
+    include_extra: bool,
+    include_at: bool,
+    run_guards: bool = True,
+) -> Dict[str, Any]:
+    tel = await asyncio.to_thread(modem_svc.collect_telemetry, include_web, include_extra, include_at)
+    dev_up = (tel.get("web") or {}).get("device", {}).get("upTime")
+    up_int = int(dev_up) if str(dev_up or "").isdigit() else None
+    fan_st = await asyncio.to_thread(
+        fan_svc.evaluate_telemetry,
+        tel.get("thermals") or {},
+        tel.pop("_fan_tpled_raw", ""),
+        tel.pop("_fan_rpm_raw", ""),
+        up_int,
+    )
+    tel["fan"] = fan_st
+    if run_guards:
+        tel["wifi_160_guard"] = await asyncio.to_thread(wifi_svc.check_and_enforce_160mhz, up_int)
+        tel["boot_reapply"] = await asyncio.to_thread(sys_svc.check_and_reapply_on_boot, up_int)
+    else:
+        tel["wifi_160_guard"] = wifi_svc.get_guard_status()
+        tel["boot_reapply"] = sys_svc.get_boot_reapply_status()
+    tel["boot_all"] = _get_boot_all_status()
+    sl_status = await asyncio.to_thread(starlink_svc.process_telemetry, tel)
+    tel["starlink"] = sl_status
+    tel["recording_session_id"] = state.recording_session_id
+    tel["ubus_running"] = ubus_listener.running
+
+    # Estimativa de torre Anatel se antena configurada e não estiver no satélite
+    s_cfg = await asyncio.to_thread(db.get_settings)
+    lat_s, lon_s = s_cfg.get("antenna_lat", ""), s_cfg.get("antenna_lon", "")
+    serving = tel.get("serving")
+    if lat_s and lon_s and serving and not sl_status.get("satellite_detected"):
+        try:
+            est = await asyncio.to_thread(
+                anatel_svc.estimate_serving_tower,
+                float(lat_s),
+                float(lon_s),
+                serving.get("operator") or "",
+                serving.get("rat_name") or "",
+                serving.get("band") or "",
+            )
+            tel["estimated_towers"] = est[:5]
+        except Exception:
+            tel["estimated_towers"] = []
+    return tel
 
 
 async def _telemetry_loop() -> None:
@@ -141,52 +196,25 @@ async def _telemetry_loop() -> None:
                 # RF extra (QNWCFG/MIMO/ESBP) no máximo a cada 60s e nunca no 1º tick de boot
                 include_extra = (tick > 0) and ((now - modem_svc._last_extra_ts) >= 60.0)
 
-            tel = await asyncio.to_thread(modem_svc.collect_telemetry, False, include_extra, include_at)
-            dev_up = (tel.get("web") or {}).get("device", {}).get("upTime")
-            up_int = int(dev_up) if str(dev_up or "").isdigit() else None
-            fan_st = await asyncio.to_thread(
-                fan_svc.evaluate_telemetry,
-                tel.get("thermals") or {},
-                tel.pop("_fan_tpled_raw", ""),
-                tel.pop("_fan_rpm_raw", ""),
-                up_int,
+            tel = await _collect_full_telemetry(
+                include_web=False,
+                include_extra=include_extra,
+                include_at=include_at,
+                run_guards=True,
             )
-            tel["fan"] = fan_st
-            tel["wifi_160_guard"] = await asyncio.to_thread(wifi_svc.check_and_enforce_160mhz, up_int)
-            tel["boot_reapply"] = await asyncio.to_thread(sys_svc.check_and_reapply_on_boot, up_int)
-            tel["boot_all"] = _get_boot_all_status()
-            sl_status = await asyncio.to_thread(starlink_svc.process_telemetry, tel)
-            tel["starlink"] = sl_status
-            tel["recording_session_id"] = state.recording_session_id
-            tel["ubus_running"] = ubus_listener.running
-
-            # Estimativa de torre Anatel se antena configurada e não estiver no satélite
-            s_cfg = db.get_settings()
-            lat_s, lon_s = s_cfg.get("antenna_lat", ""), s_cfg.get("antenna_lon", "")
-            serving = tel.get("serving")
-            if lat_s and lon_s and serving and not sl_status.get("satellite_detected"):
-                try:
-                    est = await asyncio.to_thread(
-                        anatel_svc.estimate_serving_tower,
-                        float(lat_s),
-                        float(lon_s),
-                        serving.get("operator") or "",
-                        serving.get("rat_name") or "",
-                        serving.get("band") or "",
-                    )
-                    tel["estimated_towers"] = est[:5]
-                except Exception:
-                    tel["estimated_towers"] = []
-
             state.last_telemetry = tel
 
-            # Gravação de sessão no SQLite
+            # Gravação de sessão no SQLite (inclui dl_kbps / ul_kbps)
             if state.recording_session_id is not None:
+                serving = tel.get("serving")
                 therms = tel.get("thermals") or {}
+                sys_m = tel.get("system") or {}
                 pa_temp = max(
                     [v for k, v in therms.items() if k in ("nrpa_ntc", "ltepa_ntc", "md_5g", "md_4g") and v is not None],
                     default=None,
                 )
+                dl_mbps = sys_m.get("dl_mbps")
+                ul_mbps = sys_m.get("ul_mbps")
                 await asyncio.to_thread(
                     db.add_sample,
                     state.recording_session_id,
@@ -201,6 +229,8 @@ async def _telemetry_loop() -> None:
                         "rsrp": serving.get("rsrp") if serving else None,
                         "rsrq": serving.get("rsrq") if serving else None,
                         "sinr": serving.get("sinr") if serving else None,
+                        "dl_kbps": round(float(dl_mbps) * 1000.0, 1) if dl_mbps is not None else None,
+                        "ul_kbps": round(float(ul_mbps) * 1000.0, 1) if ul_mbps is not None else None,
                         "temp_soc": therms.get("soc_max"),
                         "temp_pa": pa_temp,
                         "raw": {"lock": tel.get("lock"), "ipv4": tel.get("ipv4"), "reg_4g": tel.get("reg_4g")},
@@ -230,21 +260,67 @@ async def lifespan(_: FastAPI):
     finally:
         if state.poll_task:
             state.poll_task.cancel()
+            try:
+                await state.poll_task
+            except asyncio.CancelledError:
+                pass
         ubus_listener.stop()
+        # Devolve o controle térmico ao thermal_engine antes de fechar o SSH (evita cooler travado)
+        try:
+            await asyncio.to_thread(fan_svc.restore_thermal_engine_on_shutdown)
+        except Exception:
+            logger.exception("Falha ao restaurar thermal_engine no shutdown")
         ssh_bridge.close()
 
 
 app = FastAPI(title="nx620v-suite Web NOC", version="3.0.0", lifespan=lifespan)
 
 
-# --- Autenticação PIN opcional ---
+@app.exception_handler(ValueError)
+@app.exception_handler(KeyError)
+@app.exception_handler(OverflowError)
+async def _handle_bad_request(_: Request, exc: Exception):
+    return JSONResponse(status_code=400, content={"detail": str(exc), "error_type": type(exc).__name__})
+
+
+@app.exception_handler(SSHError)
+@app.exception_handler(TPLinkAPIError)
+async def _handle_upstream_error(_: Request, exc: Exception):
+    return JSONResponse(status_code=502, content={"detail": str(exc), "error_type": type(exc).__name__})
+
+
+@app.exception_handler(TimeoutError)
+async def _handle_timeout_error(_: Request, exc: TimeoutError):
+    return JSONResponse(
+        status_code=504,
+        content={"detail": str(exc) or "Tempo limite excedido ao comunicar com o roteador.", "error_type": "TimeoutError"},
+    )
+
+
+@app.exception_handler(Exception)
+async def _handle_unexpected_error(request: Request, exc: Exception):
+    logger.exception("Erro interno em %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Erro interno no servidor.", "error_type": type(exc).__name__},
+    )
+
+
+# --- Autenticação PIN opcional (centralizada e timing-safe) ---
+
+def get_effective_pin() -> str:
+    return db.get_settings().get("ui_pin", "").strip()
+
+
+def _pin_matches(provided: Optional[str], expected: str) -> bool:
+    if not expected:
+        return True
+    return hmac.compare_digest((provided or "").strip(), expected)
+
 
 def check_pin(x_ui_pin: Optional[str] = Header(default=None), pin: Optional[str] = Query(default=None)) -> None:
-    expected = db.get_settings().get("ui_pin", "").strip()
-    if not expected:
-        return
-    provided = (x_ui_pin or pin or "").strip()
-    if provided != expected:
+    expected = get_effective_pin()
+    if not _pin_matches(x_ui_pin or pin, expected):
         raise HTTPException(status_code=401, detail="PIN incorreto ou ausente.")
 
 
@@ -451,29 +527,29 @@ class BootReapplyReq(BaseModel):
 # --- Endpoints Principais ---
 
 @app.get("/api/auth/check")
-async def auth_check(x_ui_pin: Optional[str] = Header(default=None)):
-    expected = db.get_settings().get("ui_pin", "").strip()
-    return {"pin_required": bool(expected), "authorized": (not expected) or ((x_ui_pin or "").strip() == expected)}
+async def auth_check(x_ui_pin: Optional[str] = Header(default=None), pin: Optional[str] = Query(default=None)):
+    expected = await asyncio.to_thread(get_effective_pin)
+    return {"pin_required": bool(expected), "authorized": _pin_matches(x_ui_pin or pin, expected)}
 
 
 @app.get("/api/bootstrap", dependencies=[Depends(check_pin)])
 async def get_bootstrap():
-    s = db.get_settings()
+    s = await asyncio.to_thread(db.get_settings)
     safe_s = {k: ("••••" if k in ("admin_pass", "user_pass", "ui_pin") and v else v) for k, v in s.items()}
     return {
         "settings": safe_s,
         "supported_bands": {"umts": SUPPORTED_UMTS_BANDS, "lte": SUPPORTED_LTE_BANDS, "nr": SUPPORTED_NR_BANDS},
         "ufs": BR_UFS,
-        "presets": db.list_presets(),
+        "presets": await asyncio.to_thread(db.list_presets),
         "starlink": starlink_svc.get_status(),
         "fan": fan_svc.get_status(),
         "wifi_160_guard": wifi_svc.get_guard_status(),
         "boot_reapply": sys_svc.get_boot_reapply_status(),
         "boot_all": _get_boot_all_status(),
-        "starlink_passes": db.list_starlink_passes(50),
-        "anatel": db.get_anatel_status(),
-        "anatel_sync": anatel_svc.sync_state,
-        "sessions": db.list_sessions(),
+        "starlink_passes": await asyncio.to_thread(db.list_starlink_passes, 50),
+        "anatel": await asyncio.to_thread(db.get_anatel_status),
+        "anatel_sync": anatel_svc.get_sync_state(),
+        "sessions": await asyncio.to_thread(db.list_sessions),
         "recording_session_id": state.recording_session_id,
         "telemetry": state.last_telemetry,
     }
@@ -482,9 +558,32 @@ async def get_bootstrap():
 @app.post("/api/settings", dependencies=[Depends(check_pin)])
 async def update_settings(req: SettingsUpdate):
     updates = {k: v for k, v in req.model_dump().items() if v is not None and v != "••••"}
-    saved = db.set_settings(updates)
+    if "router_host" in updates:
+        host_clean = str(updates["router_host"]).strip()
+        if not host_clean or re.search(r"[\s/\\;|&]", host_clean):
+            raise HTTPException(400, "router_host inválido.")
+        updates["router_host"] = host_clean
     if "poll_interval_sec" in updates:
-        state.poll_interval = max(1.0, min(15.0, float(updates["poll_interval_sec"])))
+        poll_val = float(updates["poll_interval_sec"])
+        if not math.isfinite(poll_val):
+            raise HTTPException(400, "poll_interval_sec inválido.")
+        poll_val = max(2.0, min(15.0, poll_val))
+        updates["poll_interval_sec"] = poll_val
+    for coord_key, lo, hi in (("antenna_lat", -90.0, 90.0), ("antenna_lon", -180.0, 180.0)):
+        if coord_key in updates:
+            val_s = str(updates[coord_key]).strip()
+            if val_s:
+                try:
+                    coord_f = float(val_s)
+                except ValueError as exc:
+                    raise HTTPException(400, f"{coord_key} deve ser numérico.") from exc
+                if not (math.isfinite(coord_f) and lo <= coord_f <= hi):
+                    raise HTTPException(400, f"{coord_key} fora do intervalo [{lo}, {hi}].")
+            updates[coord_key] = val_s
+
+    saved = await asyncio.to_thread(db.set_settings, updates)
+    if "poll_interval_sec" in updates:
+        state.poll_interval = float(updates["poll_interval_sec"])
     if "router_host" in updates or "admin_pass" in updates:
         host = saved.get("router_host") or DEFAULT_HOST
         pwd = saved.get("admin_pass") or DEFAULT_ADMIN_PASS
@@ -497,20 +596,12 @@ async def update_settings(req: SettingsUpdate):
 async def get_telemetry_now(fresh: bool = False):
     if fresh or not state.last_telemetry:
         try:
-            tel = await asyncio.to_thread(modem_svc.collect_telemetry, True, fresh, True)
-            dev_up = (tel.get("web") or {}).get("device", {}).get("upTime")
-            up_int = int(dev_up) if str(dev_up or "").isdigit() else None
-            tel["fan"] = await asyncio.to_thread(
-                fan_svc.evaluate_telemetry,
-                tel.get("thermals") or {},
-                tel.pop("_fan_tpled_raw", ""),
-                tel.pop("_fan_rpm_raw", ""),
-                up_int,
+            tel = await _collect_full_telemetry(
+                include_web=True,
+                include_extra=fresh,
+                include_at=True,
+                run_guards=False,
             )
-            tel["wifi_160_guard"] = wifi_svc.get_guard_status()
-            tel["boot_reapply"] = sys_svc.get_boot_reapply_status()
-            tel["boot_all"] = _get_boot_all_status()
-            tel["starlink"] = await asyncio.to_thread(starlink_svc.process_telemetry, tel)
             state.last_telemetry = tel
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"Roteador indisponível ou reconectando: {exc}")
@@ -519,8 +610,8 @@ async def get_telemetry_now(fresh: bool = False):
 
 @app.websocket("/ws/telemetry")
 async def ws_telemetry(ws: WebSocket, pin: Optional[str] = Query(default=None)):
-    expected = db.get_settings().get("ui_pin", "").strip()
-    if expected and (pin or "").strip() != expected:
+    expected = await asyncio.to_thread(get_effective_pin)
+    if not _pin_matches(pin, expected):
         await ws.close(code=4401)
         return
     await ws.accept()
@@ -547,11 +638,11 @@ async def ws_terminal(
     cols: int = Query(default=120),
     rows: int = Query(default=30),
 ):
-    expected = (db.get_settings().get("ui_pin") or DEFAULT_UI_PIN).strip()
-    if expected and (pin or "").strip() != expected:
+    expected = await asyncio.to_thread(get_effective_pin)
+    if not _pin_matches(pin, expected):
         await ws.close(code=4401)
         return
-    cfg = db.get_settings()
+    cfg = await asyncio.to_thread(db.get_settings)
     host = cfg.get("router_host") or DEFAULT_HOST
     pwd = cfg.get("admin_pass") or DEFAULT_ADMIN_PASS
     await handle_terminal_websocket(
@@ -579,7 +670,7 @@ async def starlink_restore(target_rat: str = Query(default="5g")):
 
 @app.get("/api/starlink/status", dependencies=[Depends(check_pin)])
 async def starlink_status():
-    return {"status": starlink_svc.get_status(), "passes": db.list_starlink_passes(100)}
+    return {"status": starlink_svc.get_status(), "passes": await asyncio.to_thread(db.list_starlink_passes, 100)}
 
 
 @app.post("/api/starlink/trigger-pdn", dependencies=[Depends(check_pin)])
@@ -597,9 +688,15 @@ async def lock_earfcn(req: EarfcnLockReq):
 
 @app.post("/api/radio/lock-5g", dependencies=[Depends(check_pin)])
 async def lock_5g(req: Nr5gLockReq):
+    clear_out = None
     if req.enable:
-        await asyncio.to_thread(ssh_bridge.at, "AT+EMMCHLCK=0")
-    return await asyncio.to_thread(api_client.set_5g_cell_lock, req.enable, req.nrarfcn, req.pci, req.band, req.scs)
+        clear_out = await asyncio.to_thread(ssh_bridge.at, "AT+EMMCHLCK=0")
+        if "ERROR" in (clear_out or "").upper():
+            raise HTTPException(502, f"Falha ao limpar lock LTE antes do lock 5G: {clear_out.strip()}")
+    res = await asyncio.to_thread(api_client.set_5g_cell_lock, req.enable, req.nrarfcn, req.pci, req.band, req.scs)
+    if clear_out is not None and isinstance(res, dict):
+        res["lte_lock_clear"] = clear_out.strip()
+    return res
 
 
 @app.post("/api/radio/lock-bands", dependencies=[Depends(check_pin)])
@@ -650,6 +747,10 @@ async def cycle_radio():
 @app.post("/api/radio/scan-bands", dependencies=[Depends(check_pin)])
 async def scan_bands(bands: str = Query(default="1,3,7,28"), dwell: float = Query(default=4.5)):
     b_list = [int(x) for x in re.findall(r"\d+", bands)]
+    if not b_list or any(b < 1 or b > 96 for b in b_list):
+        raise HTTPException(400, "Informe ao menos uma banda LTE válida (1-96).")
+    if not math.isfinite(dwell):
+        raise HTTPException(400, "Parâmetro dwell inválido.")
     res = await asyncio.to_thread(modem_svc.scan_lte_bands, b_list, max(2.0, min(12.0, dwell)))
     return {"results": res}
 
@@ -669,7 +770,7 @@ async def set_apn_ia(req: ApnIaReq):
     return {"raw": await asyncio.to_thread(modem_svc.set_apn_ia, req.apn, req.pdp_type, req.roaming_type)}
 
 
-@app.get("/api/rf/calc")
+@app.get("/api/rf/calc", dependencies=[Depends(check_pin)])
 async def rf_calc(channel: int = Query(...)):
     lte = earfcn_to_info(channel)
     nr_freq, nr_bands = nrarfcn_to_bands(channel)
@@ -684,33 +785,42 @@ async def rf_calc(channel: int = Query(...)):
 
 @app.get("/api/presets", dependencies=[Depends(check_pin)])
 async def list_presets():
-    return {"presets": db.list_presets()}
+    return {"presets": await asyncio.to_thread(db.list_presets)}
 
 
 @app.post("/api/presets", dependencies=[Depends(check_pin)])
 async def save_preset(req: PresetReq):
-    pid = db.save_preset(req.name, req.description, req.config)
-    return {"id": pid, "presets": db.list_presets()}
+    pid = await asyncio.to_thread(db.save_preset, req.name, req.description, req.config)
+    return {"id": pid, "presets": await asyncio.to_thread(db.list_presets)}
 
 
 @app.delete("/api/presets/{preset_id}", dependencies=[Depends(check_pin)])
 async def delete_preset(preset_id: int):
-    db.delete_preset(preset_id)
-    return {"presets": db.list_presets()}
+    deleted = await asyncio.to_thread(db.delete_preset, preset_id)
+    if not deleted:
+        raise HTTPException(404, "Preset não encontrado.")
+    return {"presets": await asyncio.to_thread(db.list_presets)}
 
 
 @app.post("/api/presets/{preset_id}/apply", dependencies=[Depends(check_pin)])
 async def apply_preset(preset_id: int):
-    preset = next((p for p in db.list_presets() if p["id"] == preset_id), None)
+    presets = await asyncio.to_thread(db.list_presets)
+    preset = next((p for p in presets if p["id"] == preset_id), None)
     if not preset:
         raise HTTPException(404, "Preset não encontrado")
     cfg = preset["config"]
     ptype = cfg.get("type")
     if ptype == "earfcn":
+        if cfg.get("earfcn") is None:
+            raise HTTPException(400, "Preset de EARFCN sem campo 'earfcn' válido.")
+        earfcn_val = int(cfg["earfcn"])
+        raw_rat = cfg.get("rat")
+        rat_code = int(cfg.get("rat_code", raw_rat if isinstance(raw_rat, int) else 7))
+        rat_mode = cfg.get("rat_mode") or (raw_rat if isinstance(raw_rat, str) else "4g")
         if cfg.get("lte_bands"):
             await asyncio.to_thread(modem_svc.lock_bands, cfg["lte_bands"], None, None, False)
         return await asyncio.to_thread(
-            modem_svc.lock_earfcn, int(cfg["earfcn"]), cfg.get("pci"), 7, int(cfg.get("mode", 3)), cfg.get("rat", "4g"), True
+            modem_svc.lock_earfcn, earfcn_val, cfg.get("pci"), rat_code, int(cfg.get("mode", 3)), rat_mode, True
         )
     if ptype == "bands":
         await asyncio.to_thread(modem_svc.unlock_all, cfg.get("rat"), False, False)
@@ -832,9 +942,14 @@ async def renew_ssh(restart: bool = Query(default=False)):
 
 
 @app.get("/api/hw/pcap", dependencies=[Depends(check_pin)])
-async def download_pcap(interface: str = Query(default="ccmni2"), duration: int = Query(default=10), bpf: str = Query(default="")):
+async def download_pcap(
+    interface: str = Query(default="ccmni2"),
+    duration: int = Query(default=10, ge=1, le=60),
+    bpf: str = Query(default=""),
+):
     data = await asyncio.to_thread(ssh_bridge.capture_pcap, interface, duration, bpf)
-    fname = f"nx620v_{interface}_{int(time.time())}.pcap"
+    safe_iface = re.sub(r"[^A-Za-z0-9_.-]", "_", interface)
+    fname = f"nx620v_{safe_iface}_{int(time.time())}.pcap"
     return Response(content=data, media_type="application/vnd.tcpdump.pcap", headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
@@ -976,19 +1091,19 @@ def _get_boot_all_status() -> Dict[str, Any]:
 def _revert_all_mods() -> Dict[str, Any]:
     steps: Dict[str, Any] = {}
 
-    # 1. Desativar todos os guards pos-boot e modo Starlink
+    # 1. Desativar todos os guards pós-boot e modo Starlink
     try:
-        starlink_svc.active = False
-        starlink_svc._finish_pass_if_open()
+        starlink_svc.deactivate_for_revert()
         sys_svc.set_boot_reapply(False)
         wifi_svc.set_160_guard(False)
         fan_svc.set_boot_reapply(False)
-        steps["boot_guards"] = {"ok": True, "detail": "Todos os toggles pos-boot e Starlink desativados"}
+        steps["boot_guards"] = {"ok": True, "detail": "Todos os toggles pós-boot e Starlink desativados"}
     except Exception as exc:
         steps["boot_guards"] = {"ok": False, "error": str(exc)}
 
     # 2. Reverter RF / Modem celular (locks, bandas, RAT, 5G SA+NSA, MIMO 4x4, CEMODE, EFD, mobiledog, WAN cfg)
     try:
+        rf_warnings: List[str] = []
         modem_svc.control_mobiledog("resume")
         modem_svc.unlock_all(target_rat="auto", restore_bands=True, cycle=False)
         rf_cmds = [
@@ -1002,8 +1117,10 @@ def _revert_all_mods() -> Dict[str, Any]:
             "AT+CFUN=1",
         ]
         rf_out = ssh_bridge.at_batch(rf_cmds, sleep_after={6: 1.5})
+        # Aguarda estabilização após CFUN=1 antes de reprogramar TR-181 e APN IA
+        time.sleep(1.5)
         try:
-            api_client.dm(
+            wan_res = api_client.dm(
                 "DEV2_LTE_WAN_CFG",
                 "so",
                 {
@@ -1016,76 +1133,83 @@ def _revert_all_mods() -> Dict[str, Any]:
                     "antennaType": "0",
                 },
             )
-        except Exception:
-            pass
+            if not wan_res.get("success", True):
+                rf_warnings.append(f"DEV2_LTE_WAN_CFG: {wan_res.get('error')}")
+        except Exception as exc:
+            rf_warnings.append(f"DEV2_LTE_WAN_CFG: {exc}")
         try:
             apn = db.get_settings().get("starlink_apn") or "zap.vivo.com.br"
             modem_svc.set_apn_ia(apn, pdp_type=3, roaming_type=3)
-        except Exception:
-            pass
-        steps["rf_modem"] = {"ok": True, "detail": "Locks removidos, bandas/MIMO 4x4/5G Preferred/RF restaurados", "at_count": len(rf_out)}
+        except Exception as exc:
+            rf_warnings.append(f"set_apn_ia: {exc}")
+        steps["rf_modem"] = {
+            "ok": len(rf_warnings) == 0,
+            "detail": "Locks removidos, bandas/MIMO 4x4/5G Preferred/RF restaurados",
+            "at_count": len(rf_out),
+            **({"warnings": rf_warnings} if rf_warnings else {}),
+        }
     except Exception as exc:
         steps["rf_modem"] = {"ok": False, "error": str(exc)}
 
-    # 3. Reverter Wi-Fi 6 mods (80 MHz padrao, potencia 100%, radios ligados — preserva SSID e senha)
+    # 3. Reverter Wi-Fi 6 mods (80 MHz padrão, rádios ligados — preserva SSID, senha, TxP e domínio)
     try:
-        try:
-            api_client.dm(
-                "DEV2_ADT_WIFI_COMMON",
-                "so",
-                {
-                    "stack": "1,0,0,0,0,0",
-                    "primaryEnable": "1",
-                    "bandwidth": "Auto",
-                    "transmitPower": "100",
-                    "autoChannel": "1",
-                    "regulatoryDomain": "BR ",
-                },
-            )
-        except Exception:
-            pass
-        try:
-            api_client.dm(
-                "DEV2_ADT_WIFI_COMMON",
-                "so",
-                {
-                    "stack": "2,0,0,0,0,0",
-                    "primaryEnable": "1",
-                    "bandwidth": "80MHz",
-                    "transmitPower": "100",
-                    "autoChannel": "1",
-                    "regulatoryDomain": "BR ",
-                },
-            )
-        except Exception:
-            pass
+        wifi_errors: List[str] = []
+        for stack, bw in (("1,0,0,0,0,0", "Auto"), ("2,0,0,0,0,0", "80MHz")):
+            try:
+                wres = api_client.dm(
+                    "DEV2_ADT_WIFI_COMMON",
+                    "so",
+                    {
+                        "stack": stack,
+                        "primaryEnable": "1",
+                        "bandwidth": bw,
+                        "autoChannel": "1",
+                    },
+                )
+                if not wres.get("success", True):
+                    wifi_errors.append(f"stack {stack}: {wres.get('error')}")
+            except Exception as exc:
+                wifi_errors.append(f"stack {stack}: {exc}")
         ssh_bridge.run_shell("/usr/sbin/iwpriv rai0 set HtBw=1; /usr/sbin/iwpriv rai0 set VhtBw=1", timeout=10.0)
-        steps["wifi"] = {"ok": True, "detail": "2.4G/5G ligados, 5G em 80 MHz padrao, TxP 100% (SSID/senha preservados)"}
+        steps["wifi"] = {
+            "ok": len(wifi_errors) == 0,
+            "detail": "2.4G/5G ligados, 5G em 80 MHz padrão (SSID, senha e TxP preservados)",
+            **({"warnings": wifi_errors} if wifi_errors else {}),
+        }
     except Exception as exc:
         steps["wifi"] = {"ok": False, "error": str(exc)}
 
-    # 4. Reverter Cooler para controle de fabrica (thermal_engine)
+    # 4. Reverter Cooler para controle de fábrica (thermal_engine)
     try:
         fan_svc.set_mode("factory")
-        steps["fan"] = {"ok": True, "detail": "Cooler devolvido ao controle de fabrica (thermal_engine)"}
+        steps["fan"] = {"ok": True, "detail": "Cooler devolvido ao controle de fábrica (thermal_engine)"}
     except Exception as exc:
         steps["fan"] = {"ok": False, "error": str(exc)}
 
     # 5. Reverter Hardware / Kernel / Switch (CPU schedutil, HWNAT ON, ETH LEDs ON, Master LED ON)
     try:
-        sys_svc.set_cpu_governor("schedutil")
-        sys_svc.set_hwnat_enabled(True)
-        sys_svc.set_switch_option(hw_led=1, port_mirror=0)
+        r_cpu = sys_svc.set_cpu_governor("schedutil")
+        r_nat = sys_svc.set_hwnat_enabled(True)
+        r_sw = sys_svc.set_switch_option(hw_led=1, port_mirror=0)
         ssh_bridge.run_shell("echo 1 > /proc/tp_led_switch 2>/dev/null || true", timeout=6.0)
-        db.set_settings({"boot_cpu_governor": "", "boot_hwnat_enabled": "", "boot_eth_led": ""})
-        steps["hardware"] = {"ok": True, "detail": "CPU schedutil, HWNAT ON, ETH LEDs ON, port_mirror OFF"}
+        hw_ok = bool(r_cpu.get("ok")) and bool(r_nat.get("ok")) and bool(r_sw.get("ok"))
+        if hw_ok:
+            db.set_settings({"boot_cpu_governor": "", "boot_hwnat_enabled": "", "boot_eth_led": ""})
+        steps["hardware"] = {
+            "ok": hw_ok,
+            "detail": "CPU schedutil, HWNAT ON, ETH LEDs ON, port_mirror OFF",
+        }
     except Exception as exc:
         steps["hardware"] = {"ok": False, "error": str(exc)}
 
     # 6. Reverter Telemetria Externa / Privacidade
     try:
-        sys_svc.revert_external_telemetry()
-        steps["privacy"] = {"ok": True, "detail": "Telemetria e daemons originais restaurados"}
+        r_priv = sys_svc.revert_external_telemetry()
+        steps["privacy"] = {
+            "ok": bool(r_priv.get("ok", True)),
+            "detail": "Telemetria e daemons originais restaurados",
+            **({"errors": r_priv.get("errors")} if r_priv.get("errors") else {}),
+        }
     except Exception as exc:
         steps["privacy"] = {"ok": False, "error": str(exc)}
 
@@ -1197,44 +1321,77 @@ async def eng_ubus():
 @app.post("/api/sessions/start", dependencies=[Depends(check_pin)])
 async def session_start(name: str = Query(default="Sessão RF")):
     if state.recording_session_id is not None:
-        db.stop_session(state.recording_session_id)
-    sid = db.start_session(name)
+        await asyncio.to_thread(db.stop_session, state.recording_session_id)
+    sid = await asyncio.to_thread(db.start_session, name)
     state.recording_session_id = sid
-    return {"session_id": sid, "sessions": db.list_sessions()}
+    return {"session_id": sid, "sessions": await asyncio.to_thread(db.list_sessions)}
 
 
 @app.post("/api/sessions/stop", dependencies=[Depends(check_pin)])
 async def session_stop():
     if state.recording_session_id is not None:
-        db.stop_session(state.recording_session_id)
+        await asyncio.to_thread(db.stop_session, state.recording_session_id)
         state.recording_session_id = None
-    return {"recording_session_id": None, "sessions": db.list_sessions()}
+    return {"recording_session_id": None, "sessions": await asyncio.to_thread(db.list_sessions)}
 
 
 @app.get("/api/sessions", dependencies=[Depends(check_pin)])
-async def sessions_list():
-    return {"recording_session_id": state.recording_session_id, "sessions": db.list_sessions()}
+async def sessions_list(limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0)):
+    return {
+        "recording_session_id": state.recording_session_id,
+        "sessions": await asyncio.to_thread(db.list_sessions, limit, offset),
+    }
+
+
+@app.delete("/api/sessions/{session_id}", dependencies=[Depends(check_pin)])
+async def session_delete(session_id: int):
+    if state.recording_session_id == session_id:
+        await asyncio.to_thread(db.stop_session, session_id)
+        state.recording_session_id = None
+    deleted = await asyncio.to_thread(db.delete_session, session_id)
+    if not deleted:
+        raise HTTPException(404, "Sessão não encontrada.")
+    return {
+        "deleted": True,
+        "recording_session_id": state.recording_session_id,
+        "sessions": await asyncio.to_thread(db.list_sessions),
+    }
 
 
 @app.get("/api/sessions/{session_id}/export", dependencies=[Depends(check_pin)])
 async def session_export(session_id: int, fmt: str = Query(default="csv")):
-    rows = db.get_session_samples(session_id)
-    if fmt == "jsonl":
+    fmt_clean = (fmt or "csv").strip().lower()
+    if fmt_clean not in ("csv", "jsonl"):
+        raise HTTPException(400, "Formato de exportação inválido (use 'csv' ou 'jsonl').")
+    if not await asyncio.to_thread(db.session_exists, session_id):
+        raise HTTPException(404, "Sessão não encontrada.")
+    rows = await asyncio.to_thread(db.get_session_samples, session_id)
+    if fmt_clean == "jsonl":
         body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
-        return PlainTextResponse(body, headers={"Content-Disposition": f'attachment; filename="session_{session_id}.jsonl"'})
+        return PlainTextResponse(
+            body,
+            headers={"Content-Disposition": f'attachment; filename="session_{session_id}.jsonl"'},
+        )
     buf = io.StringIO()
-    cols = ["ts", "rat", "band", "arfcn", "pci", "plmn", "cell_id", "rsrp", "rsrq", "sinr", "temp_soc", "temp_pa"]
+    cols = [
+        "ts", "rat", "band", "arfcn", "pci", "plmn", "cell_id",
+        "rsrp", "rsrq", "sinr", "dl_kbps", "ul_kbps", "temp_soc", "temp_pa",
+    ]
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     w.writeheader()
     w.writerows(rows)
-    return PlainTextResponse(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="session_{session_id}.csv"'})
+    return PlainTextResponse(
+        buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="session_{session_id}.csv"'},
+    )
 
 
 # --- Anatel Licenciamento & Mapa ---
 
 @app.get("/api/anatel/status", dependencies=[Depends(check_pin)])
 async def anatel_status():
-    return {"db": db.get_anatel_status(), "sync": anatel_svc.sync_state}
+    return {"db": await asyncio.to_thread(db.get_anatel_status), "sync": anatel_svc.get_sync_state()}
 
 
 @app.post("/api/anatel/sync", dependencies=[Depends(check_pin)])
@@ -1254,22 +1411,22 @@ async def anatel_sites(
     band: Optional[str] = None,
     massive_mimo: bool = False,
     search: Optional[str] = None,
-    limit: int = 800,
+    limit: int = Query(default=800, ge=1, le=2000),
 ):
     sites = await asyncio.to_thread(
-        db.query_anatel_sites, south, north, west, east, uf, operator, tech, band, massive_mimo, search, min(2000, limit)
+        db.query_anatel_sites, south, north, west, east, uf, operator, tech, band, massive_mimo, search, limit
     )
     return {"count": len(sites), "sites": sites}
 
 
 @app.get("/api/anatel/estimate", dependencies=[Depends(check_pin)])
 async def anatel_estimate(
-    lat: float = Query(...),
-    lon: float = Query(...),
+    lat: float = Query(..., ge=-90.0, le=90.0),
+    lon: float = Query(..., ge=-180.0, le=180.0),
     operator: str = Query(default=""),
     tech: str = Query(default=""),
     band: str = Query(default=""),
-    radius_km: float = Query(default=15.0),
+    radius_km: float = Query(default=15.0, ge=0.5, le=200.0),
 ):
     return {"towers": await asyncio.to_thread(anatel_svc.estimate_serving_tower, lat, lon, operator, tech, band, radius_km)}
 

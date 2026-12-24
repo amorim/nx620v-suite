@@ -7,15 +7,12 @@ import {
   CardHeader,
   Chip,
   FormControl,
-  FormControlLabel,
   Grid2 as Grid,
   InputLabel,
   MenuItem,
   Select,
   Stack,
-  Switch,
   TextField,
-  Typography,
   useTheme,
 } from '@mui/material';
 import { Terminal } from '@xterm/xterm';
@@ -55,7 +52,6 @@ export const EngineeringPage: React.FC = () => {
 
   // AT Console
   const [atCmd, setAtCmd] = useState('AT+EMMCHLCK?');
-  const [atViaMobile, setAtViaMobile] = useState(false);
   const [atOut, setAtOut] = useState(t('common.ready'));
 
   // TR-181 & ESBP
@@ -95,7 +91,7 @@ export const EngineeringPage: React.FC = () => {
     term.loadAddon(fit);
     term.open(termBoxRef.current);
     fit.fit();
-    term.writeln('\x1b[36m[nx620v-suite]\x1b[0m Root SSH PTY ready.');
+    term.writeln('\x1b[36m[nx620v-suite]\x1b[0m Root SSH ready (BusyBox ash · no PTY).');
 
     term.onData((data) => {
       if (termWsRef.current && termWsRef.current.readyState === WebSocket.OPEN) {
@@ -187,9 +183,13 @@ export const EngineeringPage: React.FC = () => {
         term.write(ev.data);
       }
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       setTermStatus('disconnected');
       termWsRef.current = null;
+      if (ev.code === 4401) {
+        term.writeln('\r\n\x1b[31m[auth] PIN incorreto ou ausente (4401).\x1b[0m');
+        notify(t('toast.pinRequired'), 'warning');
+      }
     };
   };
 
@@ -212,11 +212,15 @@ export const EngineeringPage: React.FC = () => {
     const exec = async () => {
       const r = await apiFetch('/api/eng/at', {
         method: 'POST',
-        body: JSON.stringify({ cmd, via_mobile_cli: atViaMobile }),
+        body: JSON.stringify({ cmd, via_mobile_cli: true }),
       });
       setAtOut(`> ${r.cmd}\n${r.output}`);
     };
-    if (/(AT\+ESBP=6|AT\+CFUN=0|AT%FACTORY|AT\+EGMR=1|AT\+ESMLCK|AT\+ERFTX|AT\+QBOOTMODE)/i.test(cmd)) {
+    const isDangerousAt =
+      /(AT\+ESBP=6|AT\+CFUN=(0|4|1,1)|AT\+EFUN=0|AT\+EBOOT|AT\+EPOC|AT\+ERFTX|AT\+EGMR=1|AT\+ESMLCK|AT\+ESIMPOWER|AT\+ECFGSET|AT\+EMODCFG|AT\+EDSBP|AT\+ECAL|AT\+CGLA|AT\+ESLBLOB|AT\+QBOOTMODE|AT\+QFOTAUPG|AT\+QPRTPARA|AT%(FACTORY|POWEROFF|REBOOT|RESTART)|AT&F)/i.test(
+        cmd
+      );
+    if (isDangerousAt) {
       confirmDanger(`Execute sensitive AT command: ${cmd}?`, exec);
     } else {
       try {
@@ -228,10 +232,20 @@ export const EngineeringPage: React.FC = () => {
   };
 
   const sendTr181 = async () => {
+    let parsedData: Record<string, unknown>;
+    try {
+      parsedData = JSON.parse(trData || '{}');
+      if (!parsedData || typeof parsedData !== 'object' || Array.isArray(parsedData)) {
+        throw new Error('JSON deve ser um objeto { ... }');
+      }
+    } catch (e) {
+      notify(`JSON inválido: ${(e as Error).message}`, 'error');
+      return;
+    }
     const exec = async () => {
       const r = await apiFetch('/api/eng/tr181', {
         method: 'POST',
-        body: JSON.stringify({ oid: trOid.trim(), operation: trOp, data: JSON.parse(trData || '{}') }),
+        body: JSON.stringify({ oid: trOid.trim(), operation: trOp, data: parsedData }),
       });
       setTrOut(JSON.stringify(r, null, 2));
     };
@@ -285,15 +299,28 @@ export const EngineeringPage: React.FC = () => {
   }, [suiteName]);
 
   const runSuite = async () => {
-    setSuiteOut(`${suiteName} ${suiteArgs}...`);
-    try {
-      const r = await apiFetch('/api/suites/cli', {
-        method: 'POST',
-        body: JSON.stringify({ suite: suiteName, args: suiteArgs.trim() }),
-      });
-      setSuiteOut(`$ ${r.cmd}\n\n${r.output}`);
-    } catch (e) {
-      setSuiteOut((e as Error).message);
+    const trimmedArgs = suiteArgs.trim();
+    const exec = async () => {
+      setSuiteOut(`${suiteName} ${trimmedArgs}...`);
+      try {
+        const r = await apiFetch('/api/suites/cli', {
+          method: 'POST',
+          body: JSON.stringify({ suite: suiteName, args: trimmedArgs }),
+        });
+        setSuiteOut(`$ ${r.cmd}\n\n${r.output}`);
+      } catch (e) {
+        setSuiteOut((e as Error).message);
+      }
+    };
+    const isDangerousSuite =
+      suiteName === 'nvram_test' ||
+      /(reboot|poweroff|sysrq|devmem|--modem_poweroff|--at_cmd|--nw_radio_state_set|--nw_change_hw_radio|--sim_verify_pin|ATESTART|\bexit\b|enter_pin|enter_puk|lock_sim|ril_request|killall|\brm\s|\bdd\s|mkfs|-a\s|-b\s|-r\s)/i.test(
+        trimmedArgs
+      );
+    if (isDangerousSuite) {
+      confirmDanger(`Executar comando sensível: ${suiteName} ${trimmedArgs}?`, exec);
+    } else {
+      await exec();
     }
   };
 
@@ -394,11 +421,6 @@ export const EngineeringPage: React.FC = () => {
                     options={CATALOG_AT_EXHAUSTIVE}
                     onEnter={() => sendAt()}
                     sx={{ flex: 1 }}
-                  />
-                  <FormControlLabel
-                    sx={{ m: 0 }}
-                    control={<Switch size="small" checked={atViaMobile} onChange={(e) => setAtViaMobile(e.target.checked)} />}
-                    label={<Typography variant="caption">atcid</Typography>}
                   />
                   <Button size="small" variant="contained" onClick={() => sendAt()}>
                     {t('common.send')}

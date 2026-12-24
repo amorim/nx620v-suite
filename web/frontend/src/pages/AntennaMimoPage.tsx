@@ -22,7 +22,7 @@ import {
 } from '@mui/material';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import { useTranslation } from 'react-i18next';
-import { apiFetch } from '../api/client';
+import { apiFetch, isApiSuccess, isModemError } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { ConsoleBox } from '../components/ConsoleBox';
 import { useApp } from '../context/AppContext';
@@ -33,8 +33,9 @@ export const AntennaMimoPage: React.FC = () => {
   const theme = useTheme();
   const { telemetry, confirmDanger, notify } = useApp();
 
-  const [fdParam, setFdParam] = useState('0');
+  const [fdParam, setFdParam] = useState('2,1');
   const [plmnManual, setPlmnManual] = useState('');
+  const [plmnRat, setPlmnRat] = useState('7');
   const [iaApn, setIaApn] = useState('zap.vivo.com.br');
   const [iaPdp, setIaPdp] = useState('1');
   const [apnOut, setApnOut] = useState('--');
@@ -54,7 +55,8 @@ export const AntennaMimoPage: React.FC = () => {
       const ant = d.antenna || {};
       const wc = d.wan_cfg || {};
       setAntType(ant.tr181_type ?? '');
-      setAntSummary(`TR-181: ${ant.tr181_type === '1' ? 'External' : 'Internal'} · MAIN=${ant.main_gpio ?? '-'} DIV=${ant.div_gpio ?? '-'}`);
+      const antLabel = ant.tr181_type === '1' ? 'External' : ant.tr181_type === '0' ? 'Internal' : 'Unknown';
+      setAntSummary(`TR-181: ${antLabel} · MAIN=${ant.main_gpio ?? '-'} DIV=${ant.div_gpio ?? '-'}`);
       setWanFlags(
         `Data=${wc.dataSwitchStatus ?? '-'} · Roaming=${wc.roamingEnabled ?? '-'} · IMS=${wc.imsSwitch ?? '-'} · NAT=${wc.NATEnabled ?? '-'} · Bridge=${wc.bridgeModeSwitch ?? '-'} · Pref=${wc.networkPreferredModeSelected || '-'}`
       );
@@ -95,28 +97,39 @@ export const AntennaMimoPage: React.FC = () => {
   const setMimo = async (tech: '4g' | '5g', mode: '4x4' | '2x2') => {
     try {
       const r = await apiFetch('/api/radio/mimo', { method: 'POST', body: JSON.stringify({ tech, mode }) });
-      notify(`MIMO ${tech} → ${mode}: ${r.verify || 'OK'}`, 'success');
+      const failed = isModemError(r.resp) || isModemError(r.verify);
+      notify(`MIMO ${tech} → ${mode}: ${r.verify || r.resp || 'OK'}`, failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
   };
 
   const applyFd = async () => {
+    if (!fdParam.trim()) {
+      notify('Parâmetro EFD obrigatório (ex.: 2,0 ou 2,1)', 'warning');
+      return;
+    }
     try {
-      const r = await apiFetch(`/api/radio/fast-dormancy?param=${encodeURIComponent(fdParam)}`, { method: 'POST' });
-      notify(`EFD: ${r.verify || 'OK'}`, 'success');
+      const r = await apiFetch(`/api/radio/fast-dormancy?param=${encodeURIComponent(fdParam.trim())}`, { method: 'POST' });
+      const failed = isModemError(r.resp) || isModemError(r.verify);
+      notify(`EFD: ${r.verify || r.resp || 'OK'}`, failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
   };
 
   const applyPlmn = async (mode: 'manual' | 'auto') => {
+    if (mode === 'manual' && !/^\d{5,6}$/.test(plmnManual.trim())) {
+      notify('PLMN inválido (informe 5 ou 6 dígitos, ex.: 72435)', 'warning');
+      return;
+    }
     try {
       const r = await apiFetch('/api/radio/plmn', {
         method: 'POST',
-        body: JSON.stringify({ mode, plmn: plmnManual.trim(), rat: 7 }),
+        body: JSON.stringify({ mode, plmn: plmnManual.trim(), rat: parseInt(plmnRat, 10) || 7 }),
       });
-      notify(`PLMN: ${r.resp}`, 'success');
+      const failed = isModemError(r.resp);
+      notify(`PLMN: ${r.resp}`, failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -132,6 +145,10 @@ export const AntennaMimoPage: React.FC = () => {
   };
 
   const applyApnIa = async () => {
+    if (!iaApn.trim()) {
+      notify('APN obrigatória', 'warning');
+      return;
+    }
     try {
       const p = parseInt(iaPdp, 10);
       const r = await apiFetch('/api/radio/apn-ia', {
@@ -139,7 +156,7 @@ export const AntennaMimoPage: React.FC = () => {
         body: JSON.stringify({ apn: iaApn.trim(), pdp_type: p, roaming_type: p }),
       });
       setApnOut(r.raw || 'OK');
-      notify('IA APN saved', 'success');
+      notify(isModemError(r.raw) ? 'IA APN error' : 'IA APN saved', isModemError(r.raw) ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -148,7 +165,8 @@ export const AntennaMimoPage: React.FC = () => {
   const setWanOpt = async (updates: Record<string, string>) => {
     try {
       const r = await apiFetch('/api/suites/wan-cfg', { method: 'POST', body: JSON.stringify({ updates }) });
-      notify(`WAN: ${r.success ? 'OK' : r.errorcode}`, r.success ? 'success' : 'error');
+      const ok = isApiSuccess(r);
+      notify(`WAN: ${ok ? 'OK' : r.error || r.errorcode}`, ok ? 'success' : 'error');
       setTimeout(loadOverview, 800);
     } catch (e) {
       notify((e as Error).message, 'error');
@@ -158,7 +176,8 @@ export const AntennaMimoPage: React.FC = () => {
   const setCemode = async (mode: number) => {
     try {
       const r = await apiFetch(`/api/suites/cemode?mode=${mode}`, { method: 'POST' });
-      notify(`AT+CEMODE=${mode}: ${r.output}`, 'success');
+      const failed = isModemError(r.output);
+      notify(`AT+CEMODE=${mode}: ${r.output}`, failed ? 'error' : 'success');
       loadPdn();
     } catch (e) {
       notify((e as Error).message, 'error');
@@ -172,7 +191,8 @@ export const AntennaMimoPage: React.FC = () => {
         body: JSON.stringify({ action, apn: pdnApn.trim() || 'zap.vivo.com.br', ip_type: parseInt(pdnIpType, 10) || 1 }),
       });
       setPdnOut(`$ ${r.cmd}\n${r.output}`);
-      notify(`PDN ${action}: OK`, 'success');
+      const failed = isModemError(r.output);
+      notify(`PDN ${action}: ${failed ? 'error' : 'OK'}`, failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -195,8 +215,9 @@ export const AntennaMimoPage: React.FC = () => {
               ) : (
                 <Stack spacing={1.25}>
                   {rxItems.map((it) => {
-                    const pct = it.val === 0 ? 0 : Math.max(2, Math.min(100, ((it.val + 140) / 80) * 100));
-                    const color = it.val === 0 ? 'inherit' : it.val >= -90 ? 'success' : it.val >= -108 ? 'warning' : 'error';
+                    const invalid = it.val >= 0 || it.val <= -141 || it.val === 255 || it.val === 32767;
+                    const pct = invalid ? 0 : Math.max(2, Math.min(100, ((it.val + 140) / 80) * 100));
+                    const color = invalid ? 'inherit' : it.val >= -90 ? 'success' : it.val >= -108 ? 'warning' : 'error';
                     return (
                       <Box key={it.label}>
                         <Stack direction="row" justifyContent="space-between" mb={0.5}>
@@ -204,7 +225,7 @@ export const AntennaMimoPage: React.FC = () => {
                             {it.label}
                           </Typography>
                           <Typography variant="caption" fontWeight={600} sx={{ fontFamily: theme.m3.monoFont }}>
-                            {it.val === 0 ? '--' : `${it.val} dBm`}
+                            {invalid ? '--' : `${it.val} dBm`}
                           </Typography>
                         </Stack>
                         <LinearProgress
@@ -286,8 +307,17 @@ export const AntennaMimoPage: React.FC = () => {
                     options={AC_PLMN}
                     placeholder="72435"
                     fullWidth={false}
-                    sx={{ width: 170 }}
+                    sx={{ width: 150 }}
                   />
+                  <FormControl size="small" sx={{ width: 105 }}>
+                    <InputLabel>RAT</InputLabel>
+                    <Select label="RAT" value={plmnRat} onChange={(e) => setPlmnRat(e.target.value)}>
+                      <MenuItem value="7">4G (7)</MenuItem>
+                      <MenuItem value="12">5G (12)</MenuItem>
+                      <MenuItem value="2">3G (2)</MenuItem>
+                      <MenuItem value="0">2G (0)</MenuItem>
+                    </Select>
+                  </FormControl>
                   <Button size="small" variant="contained" onClick={() => applyPlmn('manual')}>
                     {t('mimo.force')}
                   </Button>
@@ -492,10 +522,30 @@ export const AntennaMimoPage: React.FC = () => {
                 <Button size="small" variant="outlined" color="error" onClick={() => runPdnAction('stop')}>
                   {t('mimo.stopPdn')}
                 </Button>
-                <Button size="small" variant="outlined" onClick={() => runPdnAction('data_act')}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="warning"
+                  onClick={() =>
+                    confirmDanger(
+                      'Acionar data_call_act via mipc_wan_cli? (Pode interferir com sessão 5G SA ativa)',
+                      () => runPdnAction('data_act')
+                    )
+                  }
+                >
                   {t('mimo.mipcAct')}
                 </Button>
-                <Button size="small" variant="outlined" onClick={() => runPdnAction('data_deact')}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="warning"
+                  onClick={() =>
+                    confirmDanger(
+                      'Desativar sessão via mipc_wan_cli --data_call_deact? (Derruba conectividade WAN)',
+                      () => runPdnAction('data_deact')
+                    )
+                  }
+                >
                   {t('mimo.mipcDeact')}
                 </Button>
               </Stack>

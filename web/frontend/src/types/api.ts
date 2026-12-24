@@ -75,6 +75,7 @@ export interface BootReapplyStatus {
     privacy_locked?: boolean;
   };
   reapply_count?: number;
+  last_reapply_at?: number | null;
   last_reapplied_at?: number | null;
   last_actions?: string[];
 }
@@ -117,14 +118,14 @@ export interface ThrottlingDevice {
   id: string;
   type: string;
   label: string;
-  cur_state: number;
-  max_state: number;
+  cur_state: number | null;
+  max_state: number | null;
   active: boolean;
   trip?: string;
 }
 
 export interface ThrottlingStatus {
-  state?: 'normal' | 'warning' | 'throttling';
+  state?: 'normal' | 'warning' | 'throttling' | 'unknown';
   active_count?: number;
   total_devices?: number;
   active_labels?: string[];
@@ -150,9 +151,14 @@ export interface EstimatedTower {
 export interface TelemetryData {
   ts: number;
   connected_ssh?: boolean;
+  at_stale?: boolean;
   ubus_running?: boolean;
   mobiledog_running?: boolean;
+  mobiledog_state?: 'running' | 'paused' | 'stopped' | string;
+  wan_iface?: string;
   ipv4?: string;
+  reg_4g?: number | null;
+  reg_5g?: number | null;
   rat_active?: number;
   rat_active_name?: string;
   rat_pref?: number;
@@ -255,7 +261,7 @@ export interface BootstrapData {
   boot_reapply?: BootReapplyStatus;
   boot_all?: BootAllStatus;
   starlink_passes?: StarlinkPass[];
-  anatel: { total_sites: number; ufs: string[] };
+  anatel: { total_sites: number; ufs: Array<{ uf: string; count: number } | string> };
   anatel_sync: { running: boolean; phase: string; progress: number; error?: string };
   sessions: SessionItem[];
   recording_session_id: number | null;

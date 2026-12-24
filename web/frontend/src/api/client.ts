@@ -36,8 +36,33 @@ export async function apiFetch<T = any>(url: string, opts: RequestInit = {}): Pr
   }
   if (!res.ok) {
     const txt = await res.text();
-    throw new Error(txt || `HTTP ${res.status}`);
+    let message = txt || `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(txt);
+      if (parsed && typeof parsed === 'object') {
+        message = String(parsed.detail || parsed.message || parsed.error || message);
+      }
+    } catch {
+      // plain-text error body
+    }
+    throw new Error(message);
   }
   const ct = res.headers.get('content-type') || '';
   return (ct.includes('application/json') ? res.json() : res.text()) as Promise<T>;
+}
+
+/** Verifica se a resposta JSON de um endpoint mutável indica sucesso real (evita falsos positivos). */
+export function isApiSuccess(r: unknown): boolean {
+  if (!r || typeof r !== 'object') return true;
+  const obj = r as Record<string, unknown>;
+  if (obj.ok === false || obj.success === false) return false;
+  if (obj.errorcode !== undefined && String(obj.errorcode) !== '0' && String(obj.errorcode) !== '') return false;
+  if (typeof obj.error === 'string' && obj.error.trim().length > 0) return false;
+  return true;
+}
+
+/** Detecta erros em respostas brutas de comandos AT / CLI do roteador. */
+export function isModemError(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  return /(^|\n)\s*(\+CM[ES]\s+ERROR|ERROR\b|COMMAND NOT SUPPORT|Usage:|not found\b|Invalid|Failed\b)/i.test(raw);
 }

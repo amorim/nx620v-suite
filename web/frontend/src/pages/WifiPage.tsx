@@ -40,7 +40,7 @@ import {
 } from 'chart.js';
 import { Bar } from 'react-chartjs-2';
 import { useTranslation } from 'react-i18next';
-import { apiFetch } from '../api/client';
+import { apiFetch, isApiSuccess, isModemError } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { ConsoleBox } from '../components/ConsoleBox';
 import { useApp } from '../context/AppContext';
@@ -48,11 +48,12 @@ import { AC_IWPRIV, AC_REGDOMAIN } from '../data/catalogs';
 
 ChartJS.register(BarElement, CategoryScale, LinearScale, Legend, ChartTooltip);
 
-const CHANNELS_5G = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
+const CHANNELS_5G = [0, 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
 
 interface SsidForm {
   ssid: string;
   password: string;
+  has_password: boolean;
   mode_enabled: string;
   hidden: boolean;
   isolation: boolean;
@@ -82,6 +83,7 @@ interface Radio5Form {
   regulatoryDomain: string;
   beaconPeriod: string;
   DTIMPeriod: string;
+  RTSThreshold: string;
   IEEE80211hEnabled: string;
   ATFEnable: string;
 }
@@ -98,6 +100,7 @@ export const WifiPage: React.FC = () => {
   const [ssid2, setSsid2] = useState<SsidForm>({
     ssid: '',
     password: '',
+    has_password: false,
     mode_enabled: 'WPA2-WPA3-Personal',
     hidden: false,
     isolation: false,
@@ -105,6 +108,7 @@ export const WifiPage: React.FC = () => {
   const [ssid5, setSsid5] = useState<SsidForm>({
     ssid: '',
     password: '',
+    has_password: false,
     mode_enabled: 'WPA2-WPA3-Personal',
     hidden: false,
     isolation: false,
@@ -133,6 +137,7 @@ export const WifiPage: React.FC = () => {
     regulatoryDomain: 'BR',
     beaconPeriod: '100',
     DTIMPeriod: '1',
+    RTSThreshold: '2347',
     IEEE80211hEnabled: '0',
     ATFEnable: '1',
   });
@@ -180,27 +185,31 @@ export const WifiPage: React.FC = () => {
         const d5 = d.driver_5g || {};
         setDriver5(d5);
         setStacks((p) => ({ ...p, rai0: rad5.stack || p.rai0 }));
+        const rawCh5 = String(rad5.enable !== '0' && d5.is_160mhz && d5.channel ? d5.channel : rad5.channel || '36');
+        const safeCh5 = CHANNELS_5G.includes(Number(rawCh5)) ? rawCh5 : '36';
         setR5({
           enable: rad5.enable || '1',
           autoChannelEnable: rad5.autoChannelEnable || '0',
-          channel: String(d5.is_160mhz && d5.channel ? d5.channel : rad5.channel || '48'),
-          operatingChannelBandwidth: d5.is_160mhz ? '160MHz' : rad5.operatingChannelBandwidth || '80MHz',
-          transmitPower: rad5.transmitPower || '100',
+          channel: safeCh5,
+          operatingChannelBandwidth: rad5.enable !== '0' && d5.is_160mhz ? '160MHz' : rad5.operatingChannelBandwidth || '80MHz',
+          transmitPower: ['100', '75', '50', '25'].includes(String(rad5.transmitPower)) ? String(rad5.transmitPower) : '100',
           operatingStandards: rad5.operatingStandards || 'a,n,ac,ax',
           regulatoryDomain: (rad5.regulatoryDomain || 'BR').trim(),
           beaconPeriod: rad5.beaconPeriod || '100',
           DTIMPeriod: rad5.DTIMPeriod || '1',
+          RTSThreshold: rad5.RTSThreshold || '2347',
           IEEE80211hEnabled: rad5.IEEE80211hEnabled || '0',
           ATFEnable: rad5.ATFEnable || '1',
         });
-        setTxpLive5(parseInt(rad5.transmitPower || '100', 10));
+        setTxpLive5(parseInt(rad5.transmitPower || '100', 10) || 100);
       }
       if (d.guard_160) setWifi160Guard(d.guard_160);
       if (d.primary_networks?.ra0) {
         const pn = d.primary_networks.ra0;
         setSsid2({
           ssid: pn.ssid || '',
-          password: pn.password || '',
+          password: '',
+          has_password: Boolean(pn.has_password || pn.password),
           mode_enabled: pn.mode_enabled || 'WPA2-WPA3-Personal',
           hidden: Boolean(pn.hidden),
           isolation: Boolean(pn.isolation),
@@ -210,7 +219,8 @@ export const WifiPage: React.FC = () => {
         const pn = d.primary_networks.rai0;
         setSsid5({
           ssid: pn.ssid || '',
-          password: pn.password || '',
+          password: '',
+          has_password: Boolean(pn.has_password || pn.password),
           mode_enabled: pn.mode_enabled || 'WPA2-WPA3-Personal',
           hidden: Boolean(pn.hidden),
           isolation: Boolean(pn.isolation),
@@ -242,9 +252,22 @@ export const WifiPage: React.FC = () => {
       notify('SSID required', 'warning');
       return;
     }
-    if (f.mode_enabled !== 'None' && f.password && f.password.length < 8) {
-      notify('Password must be at least 8 characters', 'warning');
+    const ssidBytes = new TextEncoder().encode(f.ssid.trim()).length;
+    if (ssidBytes > 32) {
+      notify('SSID excede 32 bytes UTF-8', 'warning');
       return;
+    }
+    if (f.mode_enabled !== 'None') {
+      if (f.password) {
+        const pwBytes = new TextEncoder().encode(f.password).length;
+        if (pwBytes < 8 || pwBytes > 63) {
+          notify('Password must be 8–63 bytes', 'warning');
+          return;
+        }
+      } else if (!f.has_password) {
+        notify('Password required for WPA security', 'warning');
+        return;
+      }
     }
     try {
       const r = await apiFetch('/api/wifi/ssid', {
@@ -258,7 +281,13 @@ export const WifiPage: React.FC = () => {
           isolation: f.isolation,
         }),
       });
-      notify(`Wi-Fi ${iface} saved${r.reapplied_160mhz ? ' (+ 160 MHz)' : ''}`, r.success ? 'success' : 'error');
+      const ok = isApiSuccess(r);
+      notify(
+        ok
+          ? `Wi-Fi ${iface} saved${r.reapplied_160mhz ? ' (+ 160 MHz)' : ''}`
+          : `Wi-Fi ${iface} failed (${r.error || r.errorcode || 'error'})`,
+        ok ? 'success' : 'error'
+      );
       setTimeout(loadWifiFull, 1500);
     } catch (e) {
       notify((e as Error).message, 'error');
@@ -275,11 +304,15 @@ export const WifiPage: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({ stack: stacks[iface], updates }),
       });
+      if (r.guard_160) setWifi160Guard(r.guard_160);
+      const ok = isApiSuccess(r) || Boolean(r.bypass_160mhz);
       notify(
         r.bypass_160mhz
           ? `5G saved + 160 MHz (CH ${r.channel_160}, CAC ~65s)`
-          : `Wi-Fi ${iface} saved (${r.success ? 'OK' : r.errorcode})`,
-        r.success || r.bypass_160mhz ? 'success' : 'error'
+          : ok
+            ? `Wi-Fi ${iface} saved (OK)`
+            : `Wi-Fi ${iface} failed (${r.error || r.errorcode})`,
+        ok ? 'success' : 'error'
       );
       setTimeout(loadWifiFull, 1500);
     } catch (e) {
@@ -297,7 +330,7 @@ export const WifiPage: React.FC = () => {
       apiFetch('/api/suites/boot-all')
         .then((ba) => ba.boot_all && setBootAll(ba.boot_all))
         .catch(() => {});
-      notify(`160 MHz enabled on CH ${r.channel} (CAC DFS ~65s)`, 'success');
+      notify(`160 MHz enabled on CH ${r.channel} (CAC DFS ~65s)`, r.ok === false ? 'warning' : 'success');
       setTimeout(loadWifiFull, 1200);
     } catch (e) {
       notify((e as Error).message, 'error');
@@ -306,11 +339,12 @@ export const WifiPage: React.FC = () => {
 
   const toggleGuard160 = async () => {
     try {
+      const nextEnabled = !wifi160Guard?.enabled;
       const chVal = parseInt(r5.channel, 10);
-      const ch = chVal >= 100 && chVal <= 128 ? 100 : 36;
+      const ch = nextEnabled ? (chVal >= 100 && chVal <= 128 ? 100 : 36) : wifi160Guard?.channel ?? 36;
       const g = await apiFetch('/api/wifi/guard-160', {
         method: 'POST',
-        body: JSON.stringify({ enabled: !wifi160Guard?.enabled, channel: ch }),
+        body: JSON.stringify({ enabled: nextEnabled, channel: ch }),
       });
       setWifi160Guard(g);
       const ba = await apiFetch('/api/suites/boot-all');
@@ -328,7 +362,8 @@ export const WifiPage: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({ iface, param: param.trim(), value: String(value).trim() }),
       });
-      notify(`${r.cmd} → ${r.output}`, 'success');
+      const failed = r.ok === false || isModemError(r.output);
+      notify(`${r.cmd} → ${r.output}`, failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -410,6 +445,7 @@ export const WifiPage: React.FC = () => {
               size="small"
               fullWidth
               label={t('wifi.password')}
+              placeholder={form.has_password ? t('dialogs.keepCurrent') : ''}
               type={showPass ? 'text' : 'password'}
               value={form.password}
               onChange={(e) => setForm({ ...form, password: e.target.value })}
@@ -535,10 +571,11 @@ export const WifiPage: React.FC = () => {
                     <InputLabel>{t('wifi.txPower')}</InputLabel>
                     <Select
                       label={t('wifi.txPower')}
-                      value={r2.transmitPower}
+                      value={['100', '75', '50', '25'].includes(r2.transmitPower) ? r2.transmitPower : '100'}
                       onChange={(e) => setR2({ ...r2, transmitPower: e.target.value })}
                     >
                       <MenuItem value="100">100%</MenuItem>
+                      <MenuItem value="75">75%</MenuItem>
                       <MenuItem value="50">50%</MenuItem>
                       <MenuItem value="25">25%</MenuItem>
                     </Select>
@@ -573,6 +610,7 @@ export const WifiPage: React.FC = () => {
                     label={t('wifi.beacon')}
                     value={r2.beaconPeriod}
                     onChange={(e) => setR2({ ...r2, beaconPeriod: e.target.value })}
+                    slotProps={{ htmlInput: { min: 20, max: 1000 } }}
                   />
                 </Grid>
                 <Grid size={{ xs: 4, sm: 2 }}>
@@ -583,6 +621,7 @@ export const WifiPage: React.FC = () => {
                     label={t('wifi.dtim')}
                     value={r2.DTIMPeriod}
                     onChange={(e) => setR2({ ...r2, DTIMPeriod: e.target.value })}
+                    slotProps={{ htmlInput: { min: 1, max: 255 } }}
                   />
                 </Grid>
                 <Grid size={{ xs: 4, sm: 2 }}>
@@ -593,6 +632,7 @@ export const WifiPage: React.FC = () => {
                     label={t('wifi.rts')}
                     value={r2.RTSThreshold}
                     onChange={(e) => setR2({ ...r2, RTSThreshold: e.target.value })}
+                    slotProps={{ htmlInput: { min: 1, max: 2347 } }}
                   />
                 </Grid>
                 <Grid size={{ xs: 4, sm: 2 }}>
@@ -681,8 +721,9 @@ export const WifiPage: React.FC = () => {
                     <Select label={t('wifi.channel')} value={r5.channel} onChange={(e) => setR5({ ...r5, channel: e.target.value })}>
                       {CHANNELS_5G.map((ch) => (
                         <MenuItem key={ch} value={String(ch)}>
-                          {ch}
-                          {ch === 36 ? ' (160M: 36-64)' : ch === 100 ? ' (160M: 100-128)' : ch >= 52 && ch <= 144 ? ' (DFS)' : ''}
+                          {ch === 0
+                            ? '0 (Auto)'
+                            : `${ch}${ch === 36 ? ' (160M: 36-64)' : ch === 100 ? ' (160M: 100-128)' : ch >= 52 && ch <= 144 ? ' (DFS)' : ''}`}
                         </MenuItem>
                       ))}
                     </Select>
@@ -709,10 +750,11 @@ export const WifiPage: React.FC = () => {
                     <InputLabel>{t('wifi.txPower')}</InputLabel>
                     <Select
                       label={t('wifi.txPower')}
-                      value={r5.transmitPower}
+                      value={['100', '75', '50', '25'].includes(r5.transmitPower) ? r5.transmitPower : '100'}
                       onChange={(e) => setR5({ ...r5, transmitPower: e.target.value })}
                     >
                       <MenuItem value="100">100%</MenuItem>
+                      <MenuItem value="75">75%</MenuItem>
                       <MenuItem value="50">50%</MenuItem>
                       <MenuItem value="25">25%</MenuItem>
                     </Select>
@@ -747,6 +789,7 @@ export const WifiPage: React.FC = () => {
                     label={t('wifi.beacon')}
                     value={r5.beaconPeriod}
                     onChange={(e) => setR5({ ...r5, beaconPeriod: e.target.value })}
+                    slotProps={{ htmlInput: { min: 20, max: 1000 } }}
                   />
                 </Grid>
                 <Grid size={{ xs: 4, sm: 2 }}>
@@ -757,6 +800,18 @@ export const WifiPage: React.FC = () => {
                     label={t('wifi.dtim')}
                     value={r5.DTIMPeriod}
                     onChange={(e) => setR5({ ...r5, DTIMPeriod: e.target.value })}
+                    slotProps={{ htmlInput: { min: 1, max: 255 } }}
+                  />
+                </Grid>
+                <Grid size={{ xs: 4, sm: 2 }}>
+                  <TextField
+                    size="small"
+                    type="number"
+                    fullWidth
+                    label={t('wifi.rts')}
+                    value={r5.RTSThreshold}
+                    onChange={(e) => setR5({ ...r5, RTSThreshold: e.target.value })}
+                    slotProps={{ htmlInput: { min: 1, max: 2347 } }}
                   />
                 </Grid>
                 <Grid size={{ xs: 4, sm: 2 }}>

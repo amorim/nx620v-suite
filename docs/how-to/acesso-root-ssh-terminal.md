@@ -1,4 +1,4 @@
-# Acesso root via SSH e terminal web PTY
+# Acesso root via SSH e terminal web (BusyBox ash)
 
 O login SSH do NX620v com o usuário `admin` entrega privilégio total de `root` (`UID 0 / GID 0`):
 
@@ -16,7 +16,7 @@ O shell embarcado é o **BusyBox `ash` (`/bin/sh`)**, não GNU `bash`.
 
 O terminal usa `xterm.js` no navegador conectado ao WebSocket `/ws/terminal`, que abre um shell root (`open_session()` + `invoke_shell()` sem `get_pty()`) via Paramiko no backend — evitando o wrapper de login/rate-limit que o Dropbear da TP-Link aciona quando recebe `pty-req`. O serviço entrega cores ANSI, edição de linha, histórico nas setas, `Ctrl+C`, `Ctrl+L`, prompt `root@NX620v:/#` e comandos contínuos (`dmesg`, `ubus listen`, `ping`).
 
-Se o Dropbear estiver desligado (por exemplo, logo após um reboot do roteador), o backend tenta reabilitá-lo automaticamente via `/superadmin` antes de abrir a sessão PTY.
+Se o Dropbear estiver desligado (por exemplo, logo após um reboot do roteador), o backend tenta reabilitá-lo automaticamente via `/superadmin` antes de abrir a sessão SSH interativa.
 
 ## 2. Conectando pelo seu próprio terminal (OpenSSH)
 

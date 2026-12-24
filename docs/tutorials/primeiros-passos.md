@@ -23,10 +23,12 @@ Edite o `.env` com os dados do seu equipamento:
 NX620V_HOST=192.168.1.1
 NX620V_ADMIN_PASS=sua_senha_admin
 NX620V_PORT=8620
+NX620V_BIND=127.0.0.1
 NX620V_UI_PIN=
+NX620V_SSH_STRICT_HOST_KEY=1
 ```
 
-Se você pretende acessar o painel a partir de outros aparelhos na LAN, vale definir um `NX620V_UI_PIN` para exigir PIN antes de liberar as rotas da API e o terminal root.
+Por padrão o servidor escuta apenas em `127.0.0.1` (máquina local). Se você pretende acessar o painel a partir de outros aparelhos na LAN, defina `NX620V_BIND=0.0.0.0` **e** configure um `NX620V_UI_PIN` forte para proteger a API e o terminal root.
 
 ## 2. Instalar dependências e iniciar o servidor
 
@@ -36,7 +38,7 @@ uv pip install --python .\.venv\Scripts\python.exe -r web\requirements.txt
 .\.venv\Scripts\python.exe web\run.py
 ```
 
-Quando aparecer `Uvicorn running on http://0.0.0.0:8620`, abra `http://127.0.0.1:8620`.
+No Windows, você também pode iniciar com um duplo clique em `iniciar-suite.bat`. Quando aparecer `Uvicorn running on http://127.0.0.1:8620`, abra `http://127.0.0.1:8620`.
 
 Na primeira conexão, o backend faz login em `/superadmin` via TR-181 e habilita automaticamente o SSH Dropbear local com `sessionLifeTime=7200` (2 horas). Você não precisa ativar nada manualmente na página original da TP-Link.
 
