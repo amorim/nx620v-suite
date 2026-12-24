@@ -51,10 +51,10 @@ NX620V_ADMIN_PASS=sua_senha_admin
 NX620V_PORT=8620
 NX620V_BIND=127.0.0.1
 NX620V_UI_PIN=
-NX620V_SSH_STRICT_HOST_KEY=1
+NX620V_SSH_STRICT_HOST_KEY=0
 ```
 
-Nenhuma senha fica gravada no código-fonte. O arquivo `.env` e a pasta `web/data/` (SQLite local e `known_hosts` TOFU) estão no `.gitignore`. Por segurança, o servidor escuta apenas em `127.0.0.1` por padrão; para acessar pela LAN, defina `NX620V_BIND=0.0.0.0` **junto com** `NX620V_UI_PIN`.
+Nenhuma senha fica gravada no código-fonte. O arquivo `.env` e a pasta `web/data/` (SQLite local e `known_hosts` opcional) estão no `.gitignore`. Por segurança, o servidor escuta apenas em `127.0.0.1` por padrão; para acessar pela LAN, defina `NX620V_BIND=0.0.0.0` **junto com** `NX620V_UI_PIN`. `NX620V_SSH_STRICT_HOST_KEY` fica em `0` por padrão porque o Dropbear do NX620v gera uma chave RSA efêmera em RAM a cada reboot ou reinício do serviço SSH (defina `1` se quiser pinagem TOFU estrita).
 
 ### 2. Subir a interface Web NOC
 

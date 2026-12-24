@@ -128,8 +128,9 @@ class ParamikoRootShell:
                 except Exception:
                     pass
                 raise RuntimeError(
-                    f"Chave SSH do host {self.host} mudou! Remova a entrada em {KNOWN_HOSTS_PATH} "
-                    f"se você trocou/reinstalou o roteador. Detalhe: {exc}"
+                    f"Chave SSH do host {self.host} mudou! O Dropbear do NX620v regenera chave efêmera "
+                    f"em RAM a cada reboot/reinício. Defina NX620V_SSH_STRICT_HOST_KEY=0 no .env ou "
+                    f"apague {KNOWN_HOSTS_PATH}. Detalhe: {exc}"
                 ) from exc
             except paramiko.AuthenticationException as exc:
                 try:

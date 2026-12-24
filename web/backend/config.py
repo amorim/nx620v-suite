@@ -44,4 +44,6 @@ DEFAULT_USER_PASS = env_str("NX620V_USER_PASS", "")  # Legado (mantido apenas po
 DEFAULT_BIND = env_str("NX620V_BIND", "127.0.0.1")
 DEFAULT_PORT = env_int("NX620V_PORT", 8620, min_val=1, max_val=65535)
 DEFAULT_UI_PIN = env_str("NX620V_UI_PIN", "")
-SSH_STRICT_HOST_KEY = env_bool("NX620V_SSH_STRICT_HOST_KEY", True)
+# Dropbear do TP-Link NX620v gera chave RSA efêmera em RAM a cada reboot/reinício do serviço SSH.
+# Por padrão desativado (0) para não bloquear reconexões após reboot; defina =1 para pinagem TOFU estrita.
+SSH_STRICT_HOST_KEY = env_bool("NX620V_SSH_STRICT_HOST_KEY", False)

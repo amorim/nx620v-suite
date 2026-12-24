@@ -170,7 +170,8 @@ class RG500LModem:
             env["SSH_ASKPASS_REQUIRE"] = "force"
             env["DISPLAY"] = "none"
 
-            strict_env = os.environ.get("NX620V_SSH_STRICT_HOST_KEY", "1").strip().lower()
+            # Dropbear do NX620v gera chave efêmera em RAM a cada reboot/reinício; TOFU estrito é opt-in (=1).
+            strict_env = os.environ.get("NX620V_SSH_STRICT_HOST_KEY", "0").strip().lower()
             strict_tofu = strict_env not in ("0", "false", "no", "off")
             if strict_tofu:
                 KNOWN_HOSTS_PATH.touch(exist_ok=True)
@@ -235,7 +236,13 @@ class RG500LModem:
                     return self._run_ssh_script(script_lines, retry_stage=2)
 
             if proc.returncode != 0 and not stdout.strip():
-                raise ModemATError(f"Erro SSH (rc={proc.returncode}): {stderr.strip()}")
+                err_msg = stderr.strip()
+                if "host key verification failed" in low_err or "remote host identification has changed" in low_err:
+                    err_msg += (
+                        f" (O Dropbear do NX620v regenera chave SSH efêmera a cada reboot/reinício. "
+                        f"Defina NX620V_SSH_STRICT_HOST_KEY=0 ou apague {KNOWN_HOSTS_PATH}.)"
+                    )
+                raise ModemATError(f"Erro SSH (rc={proc.returncode}): {err_msg}")
             return stdout
         finally:
             for p in (askpass_path, secret_path):
