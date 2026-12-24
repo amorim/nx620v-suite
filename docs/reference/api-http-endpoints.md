@@ -47,6 +47,7 @@ O servidor FastAPI (`web/run.py`) escuta por padrão em `http://0.0.0.0:8620`. S
 |---|---|
 | `GET /api/wifi/state` | Rádios TR-181 (`ra0`/`rai0`), `iwpriv stat`, clientes associados e `driver_5g` (`devinfo` real para detectar 160 MHz). |
 | `POST /api/wifi/radio` | Salva `DEV2_WIFI_RADIO` (aplica bypass 160 MHz automático quando `operatingChannelBandwidth="160MHz"`). |
+| `POST /api/wifi/ssid` | Altera SSID, senha, modo de segurança (`WPA2`/`WPA3`/`None`), ocultar SSID e isolamento de clientes em `ra0`/`rai0`. |
 | `POST /api/wifi/iwpriv` | Executa `iwpriv <iface> set <param>=<value>`. |
 | `POST /api/wifi/survey?iface=ra0` | Executa `SiteSurvey` e retorna redes + contagem por canal. |
 | `POST /api/wifi/force-160` | Ativa 160 MHz no `rai0` (`HtBw=1`, `VhtBw=2`, `Channel`) e liga o auto-reenforço (`wifi_160_enforce`). |

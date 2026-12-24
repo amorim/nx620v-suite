@@ -370,6 +370,15 @@ class WifiGuard160Req(BaseModel):
     channel: Optional[int] = None
 
 
+class WifiSsidUpdateReq(BaseModel):
+    iface: str
+    ssid: Optional[str] = None
+    password: Optional[str] = None
+    mode_enabled: Optional[str] = None
+    hidden: Optional[bool] = None
+    isolation: Optional[bool] = None
+
+
 class CpuGovReq(BaseModel):
     governor: str
 
@@ -725,6 +734,22 @@ async def wifi_force_160(req: WifiForce160Req):
 @app.post("/api/wifi/guard-160", dependencies=[Depends(check_pin)])
 async def wifi_guard_160(req: WifiGuard160Req):
     return await asyncio.to_thread(wifi_svc.set_160_guard, req.enabled, req.channel)
+
+
+@app.post("/api/wifi/ssid", dependencies=[Depends(check_pin)])
+async def wifi_update_ssid(req: WifiSsidUpdateReq):
+    try:
+        return await asyncio.to_thread(
+            wifi_svc.update_ssid_security,
+            req.iface,
+            req.ssid,
+            req.password,
+            req.mode_enabled,
+            req.hidden,
+            req.isolation,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 # --- Hardware, LEDs, Mobiledog, Rede, Captura .pcap ---

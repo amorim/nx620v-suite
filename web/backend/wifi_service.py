@@ -248,6 +248,8 @@ class WifiEngineeringService:
     def get_full_state(self) -> Dict[str, Any]:
         radios = self.api.dm("DEV2_WIFI_RADIO", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
         ssids = self.api.dm("DEV2_WIFI_SSID", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
+        aps = self.api.dm("DEV2_WIFI_AP", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
+        secs = self.api.dm("DEV2_WIFI_SECURITY", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
         clients = self.api.dm("DEV2_WIFI_ASSOC_DEV", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
 
         shell = (
@@ -270,15 +272,109 @@ class WifiEngineeringService:
         }
         driver_5g = parse_devinfo_5g(sec("DEV5"))
         self.last_driver_5g = driver_5g
+        # Monta resumo principal das redes 2.4 GHz (ra0) e 5 GHz (rai0)
+        ap_by_stack = {a.get("stack"): a for a in aps}
+        sec_by_stack = {s.get("stack"): s for s in secs}
+        primary_networks: Dict[str, Dict[str, Any]] = {}
+        for s in ssids:
+            nm = s.get("name")
+            if nm in ("ra0", "rai0"):
+                st = s.get("stack")
+                ap = ap_by_stack.get(st, {})
+                sec_obj = sec_by_stack.get(st, {})
+                primary_networks[nm] = {
+                    "iface": nm,
+                    "stack": st,
+                    "ssid": s.get("SSID", ""),
+                    "enable": s.get("enable", "1"),
+                    "hidden": ap.get("SSIDAdvertisementEnabled") == "0",
+                    "isolation": ap.get("isolationEnable") == "1",
+                    "mode_enabled": sec_obj.get("modeEnabled", "WPA2-WPA3-Personal"),
+                    "encryption": sec_obj.get("encryptionMode", "AES"),
+                    "has_password": bool(sec_obj.get("keyPassphrase") or sec_obj.get("preSharedKey")),
+                    "password": sec_obj.get("keyPassphrase") or sec_obj.get("preSharedKey") or "",
+                }
+
         return {
             "radios": radios,
             "ssids": [s for s in ssids if s.get("enable") == "1" or s.get("SSID")],
+            "primary_networks": primary_networks,
             "clients": clients,
             "stats": stats,
             "driver_5g": driver_5g,
             "guard_160": self.get_guard_status(),
             "mac_tables": {"ra0": sec("MAC0"), "rai0": sec("MAC1")},
         }
+
+    def update_ssid_security(
+        self,
+        iface: str,
+        ssid: Optional[str] = None,
+        password: Optional[str] = None,
+        mode_enabled: Optional[str] = None,
+        hidden: Optional[bool] = None,
+        isolation: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        if iface not in ALLOWED_IFACES:
+            raise ValueError(f"Interface Wi-Fi inválida: {iface}")
+        allowed_modes = {
+            "None",
+            "WPA2-Personal",
+            "WPA-WPA2-Personal",
+            "WPA2-WPA3-Personal",
+            "WPA3-Personal",
+        }
+        if mode_enabled is not None and mode_enabled not in allowed_modes:
+            raise ValueError(f"Modo de segurança inválido: {mode_enabled}")
+        if ssid is not None:
+            ssid = ssid.strip()
+            if not (1 <= len(ssid) <= 32):
+                raise ValueError("SSID deve ter entre 1 e 32 caracteres.")
+        if password is not None and password != "" and (mode_enabled != "None"):
+            if not (8 <= len(password) <= 63):
+                raise ValueError("Senha Wi-Fi deve ter entre 8 e 63 caracteres.")
+
+        ssids = self.api.dm("DEV2_WIFI_SSID", "gl", {"stack": "0,0,0,0,0,0"}).get("data", [])
+        target = next((s for s in ssids if s.get("name") == iface), None)
+        stack = target.get("stack") if target else ("1,0,0,0,0,0" if iface == "ra0" else "3,0,0,0,0,0")
+
+        results: Dict[str, Any] = {"iface": iface, "stack": stack}
+        if ssid is not None:
+            results["ssid"] = self.api.dm(
+                "DEV2_WIFI_SSID",
+                "so",
+                {"stack": stack, "SSID": ssid, "SSIDModified": "1"},
+            )
+        if hidden is not None or isolation is not None:
+            ap_payload: Dict[str, Any] = {"stack": stack}
+            if hidden is not None:
+                ap_payload["SSIDAdvertisementEnabled"] = "0" if hidden else "1"
+            if isolation is not None:
+                ap_payload["isolationEnable"] = "1" if isolation else "0"
+            results["ap"] = self.api.dm("DEV2_WIFI_AP", "so", ap_payload)
+
+        if mode_enabled is not None or (password is not None and password != ""):
+            sec_payload: Dict[str, Any] = {"stack": stack}
+            if mode_enabled is not None:
+                sec_payload["modeEnabled"] = mode_enabled
+                if mode_enabled != "None":
+                    sec_payload["encryptionMode"] = "AES"
+                    sec_payload["X_TP_WPAWPA2EncryptionMode"] = "AES"
+            if password is not None and password != "" and mode_enabled != "None":
+                sec_payload["keyPassphrase"] = password
+                sec_payload["preSharedKey"] = password
+            results["security"] = self.api.dm("DEV2_WIFI_SECURITY", "so", sec_payload)
+
+        # Se 160 MHz estiver ativo em rai0, garante reaplicacao apos o TR-181 recarregar o VAP
+        if iface == "rai0" and self.db and self.db.get_settings().get("wifi_160_enforce") == "1":
+            ch = int(self.db.get_settings().get("wifi_160_channel") or 36)
+            time.sleep(1.5)
+            self.apply_160mhz_live(channel=ch, enable_guard=True, reason="ssid_update")
+            results["reapplied_160mhz"] = True
+
+        ok_flags = [v.get("success", True) for k, v in results.items() if isinstance(v, dict) and "success" in v]
+        results["success"] = all(ok_flags) if ok_flags else True
+        return results
 
     def update_radio_tr181(self, stack: str, updates: Dict[str, Any]) -> Dict[str, Any]:
         import time

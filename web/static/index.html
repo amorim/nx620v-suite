@@ -351,8 +351,71 @@
  <!-- ==================== TAB 3: WI-FI 6 ENGENHARIA (NOVA!) ==================== -->
  <section class="tab-panel" id="tab-wifi">
  <div class="row" style="justify-content:space-between;margin-bottom:10px;">
- <div class="mono" style="font-size:12px;color:var(--muted);">Controle completo dos rádios MediaTek 802.11ax — Persistente (TR-181) + Ajuste Fino Live (iwpriv)</div>
+ <div class="mono" style="font-size:12px;color:var(--muted);">Controle completo dos rádios MediaTek 802.11ax — SSID/Senha, Persistente (TR-181) e Ajuste Fino Live (iwpriv)</div>
  <button class="btn btn-primary btn-sm" onclick="loadWifiFull()">Ler Estado Completo Wi-Fi</button>
+ </div>
+
+ <!-- SSID & Password Controls (2.4 GHz & 5 GHz) -->
+ <div class="grid grid-2" style="margin-bottom:12px;">
+ <div class="card">
+ <div class="card-header">
+ <span class="card-title">Rede Wi-Fi 2.4 GHz (ra0) — SSID & Senha</span>
+ <button class="btn btn-primary btn-xs" onclick="saveWifiSsid('ra0')">Salvar SSID / Senha 2.4G</button>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <div class="field" style="flex:1;"><label>Nome da Rede (SSID)</label><input type="text" id="w2Ssid" maxlength="32" placeholder="SSID 2.4 GHz" class="mono" /></div>
+ <div class="field" style="flex:1;">
+ <label>Senha Wi-Fi (8–63 chars)</label>
+ <div class="row" style="gap:4px;flex-wrap:nowrap;">
+ <input type="password" id="w2Pass" maxlength="63" placeholder="(digite nova senha)" class="mono" style="flex:1;min-width:110px;" />
+ <button class="btn btn-xs" type="button" onclick="togglePassVis('w2Pass', this)">Ver</button>
+ </div>
+ </div>
+ </div>
+ <div class="row">
+ <div class="field"><label>Segurança</label>
+ <select id="w2SecMode">
+ <option value="WPA2-WPA3-Personal">WPA2 / WPA3-Personal</option>
+ <option value="WPA3-Personal">WPA3-Personal</option>
+ <option value="WPA2-Personal">WPA2-Personal (AES)</option>
+ <option value="WPA-WPA2-Personal">WPA / WPA2-Personal</option>
+ <option value="None">Aberta (Sem senha)</option>
+ </select>
+ </div>
+ <label style="margin-top:14px;"><input type="checkbox" id="w2Hidden" /> Ocultar SSID</label>
+ <label style="margin-top:14px;"><input type="checkbox" id="w2Isolate" /> Isolar Clientes</label>
+ </div>
+ </div>
+
+ <div class="card">
+ <div class="card-header">
+ <span class="card-title">Rede Wi-Fi 5 GHz (rai0) — SSID & Senha</span>
+ <button class="btn btn-primary btn-xs" onclick="saveWifiSsid('rai0')">Salvar SSID / Senha 5G</button>
+ </div>
+ <div class="row" style="margin-bottom:8px;">
+ <div class="field" style="flex:1;"><label>Nome da Rede (SSID)</label><input type="text" id="w5Ssid" maxlength="32" placeholder="SSID 5 GHz" class="mono" /></div>
+ <div class="field" style="flex:1;">
+ <label>Senha Wi-Fi (8–63 chars)</label>
+ <div class="row" style="gap:4px;flex-wrap:nowrap;">
+ <input type="password" id="w5Pass" maxlength="63" placeholder="(digite nova senha)" class="mono" style="flex:1;min-width:110px;" />
+ <button class="btn btn-xs" type="button" onclick="togglePassVis('w5Pass', this)">Ver</button>
+ </div>
+ </div>
+ </div>
+ <div class="row">
+ <div class="field"><label>Segurança</label>
+ <select id="w5SecMode">
+ <option value="WPA2-WPA3-Personal">WPA2 / WPA3-Personal</option>
+ <option value="WPA3-Personal">WPA3-Personal</option>
+ <option value="WPA2-Personal">WPA2-Personal (AES)</option>
+ <option value="WPA-WPA2-Personal">WPA / WPA2-Personal</option>
+ <option value="None">Aberta (Sem senha)</option>
+ </select>
+ </div>
+ <label style="margin-top:14px;"><input type="checkbox" id="w5Hidden" /> Ocultar SSID</label>
+ <label style="margin-top:14px;"><input type="checkbox" id="w5Isolate" /> Isolar Clientes</label>
+ </div>
+ </div>
  </div>
 
  <!-- Radio 2.4 GHz & 5 GHz TR-181 Persistent Controls -->

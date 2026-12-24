@@ -538,6 +538,22 @@ async function loadWifiFull() {
       }
     }
     if (d.guard_160) renderWifi160Guard(d.guard_160);
+    const pn2 = d.primary_networks?.ra0;
+    if (pn2) {
+      document.getElementById('w2Ssid').value = pn2.ssid || '';
+      document.getElementById('w2Pass').value = pn2.password || '';
+      document.getElementById('w2SecMode').value = pn2.mode_enabled || 'WPA2-WPA3-Personal';
+      document.getElementById('w2Hidden').checked = Boolean(pn2.hidden);
+      document.getElementById('w2Isolate').checked = Boolean(pn2.isolation);
+    }
+    const pn5 = d.primary_networks?.rai0;
+    if (pn5) {
+      document.getElementById('w5Ssid').value = pn5.ssid || '';
+      document.getElementById('w5Pass').value = pn5.password || '';
+      document.getElementById('w5SecMode').value = pn5.mode_enabled || 'WPA2-WPA3-Personal';
+      document.getElementById('w5Hidden').checked = Boolean(pn5.hidden);
+      document.getElementById('w5Isolate').checked = Boolean(pn5.isolation);
+    }
     const s2 = d.stats?.ra0 || {}, s5 = d.stats?.rai0 || {};
     document.getElementById('wf2StatHdr').textContent = `Temp ${s2.temp_c ?? '--'}°C · Util ${s2.channel_util_pct ?? '--'}% · RxPER ${s2.rx_per_pct ?? '--'}%`;
     document.getElementById('wf5StatHdr').textContent = `Temp ${s5.temp_c ?? '--'}°C · Util ${s5.channel_util_pct ?? '--'}% · RxPER ${s5.rx_per_pct ?? '--'}%`;
@@ -586,6 +602,37 @@ async function saveWifiRadio(iface) {
     } else {
       toast(`Wi-Fi ${iface} salvo (${r.success ? 'OK' : 'err ' + r.errorcode})`, r.success ? 'ok' : 'err');
     }
+    setTimeout(loadWifiFull, 1500);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function togglePassVis(inputId, btn) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  if (btn) btn.textContent = show ? 'Ocultar' : 'Ver';
+}
+
+async function saveWifiSsid(iface) {
+  try {
+    const p = iface === 'ra0' ? 'w2' : 'w5';
+    const ssid = document.getElementById(p + 'Ssid').value.trim();
+    const password = document.getElementById(p + 'Pass').value;
+    const mode_enabled = document.getElementById(p + 'SecMode').value;
+    const hidden = document.getElementById(p + 'Hidden').checked;
+    const isolation = document.getElementById(p + 'Isolate').checked;
+    if (!ssid) { toast('Informe o SSID da rede.', 'err'); return; }
+    if (mode_enabled !== 'None' && password && password.length < 8) {
+      toast('A senha Wi-Fi deve ter pelo menos 8 caracteres.', 'err');
+      return;
+    }
+    const r = await apiFetch('/api/wifi/ssid', {
+      method: 'POST',
+      body: JSON.stringify({ iface, ssid, password: password || null, mode_enabled, hidden, isolation }),
+    });
+    const extra = r.reapplied_160mhz ? ' + 160 MHz mantido' : '';
+    toast(`Wi-Fi ${iface} atualizado (${ssid}${extra})`, r.success ? 'ok' : 'err');
     setTimeout(loadWifiFull, 1500);
   } catch (e) { toast(e.message, 'err'); }
 }
