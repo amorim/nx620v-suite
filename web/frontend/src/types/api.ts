@@ -7,6 +7,7 @@ export type NavTab =
   | 'mimo'
   | 'hardware'
   | 'comms'
+  | 'esim'
   | 'eng';
 
 export interface CellInfo {
@@ -289,4 +290,22 @@ export interface CatalogItem {
   desc?: string;
   val?: string;
   values?: CatalogItem[];
+}
+
+export interface EsimProfile {
+  iccid: string;
+  iccid_raw: string;
+  state: string;
+  active: boolean;
+  class: string;
+  provider: string;
+  name: string;
+  nickname: string;
+}
+
+export interface EsimInfo {
+  eid: string;
+  aid: string;
+  profiles: EsimProfile[];
+  count: number;
 }

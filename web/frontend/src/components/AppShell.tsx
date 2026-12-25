@@ -33,6 +33,7 @@ import CellTowerRoundedIcon from '@mui/icons-material/CellTowerRounded';
 import SettingsInputAntennaRoundedIcon from '@mui/icons-material/SettingsInputAntennaRounded';
 import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
 import SmsRoundedIcon from '@mui/icons-material/SmsRounded';
+import SimCardRoundedIcon from '@mui/icons-material/SimCardRounded';
 import TerminalRoundedIcon from '@mui/icons-material/TerminalRounded';
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded';
 import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
@@ -66,6 +67,7 @@ const NAV_ITEMS: NavDef[] = [
   { id: 'mimo', labelKey: 'nav.mimo', icon: <SettingsInputAntennaRoundedIcon /> },
   { id: 'hardware', labelKey: 'nav.hardware', icon: <MemoryRoundedIcon /> },
   { id: 'comms', labelKey: 'nav.comms', icon: <SmsRoundedIcon /> },
+  { id: 'esim', labelKey: 'nav.esim', icon: <SimCardRoundedIcon /> },
   { id: 'eng', labelKey: 'nav.eng', icon: <TerminalRoundedIcon />, requiresEng: true },
 ];
 
@@ -130,6 +132,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       { label: t('nav.mimo'), category: 'Tab', run: () => setActiveTab('mimo') },
       { label: t('nav.hardware'), category: 'Tab', run: () => setActiveTab('hardware') },
       { label: t('nav.comms'), category: 'Tab', run: () => setActiveTab('comms') },
+      { label: t('nav.esim'), category: 'Tab', run: () => setActiveTab('esim') },
       {
         label: t('nav.eng'),
         category: 'Tab',

@@ -40,6 +40,7 @@ from pydantic import BaseModel
 from .anatel_service import BR_UFS, AnatelService
 from .config import DEFAULT_ADMIN_PASS, DEFAULT_HOST, DEFAULT_UI_PIN
 from .db import AppDatabase
+from .esim_service import EsimError, EsimService
 from .fan_service import FanService
 from .modem_service import ModemService
 from .rf_calc import (
@@ -85,6 +86,7 @@ wifi_svc = WifiEngineeringService(ssh_bridge, api_client, db)
 sys_svc = SystemSuitesService(ssh_bridge, api_client, db)
 starlink_svc = StarlinkHunterService(modem_svc, db)
 anatel_svc = AnatelService(db)
+esim_svc = EsimService(ssh_bridge)
 
 
 class RuntimeState:
@@ -192,7 +194,7 @@ async def _telemetry_loop() -> None:
             else:
                 interval = max(2.0, min(15.0, state.poll_interval))
                 # AT leve no máximo a cada 15s (evita saturar ttyCMIPC6 / atcid e derrubar 5G!)
-                include_at = (now - modem_svc._last_at_ts) >= 15.0
+                include_at = (not esim_svc.busy) and (now - modem_svc._last_at_ts) >= 15.0
                 # RF extra (QNWCFG/MIMO/ESBP) no máximo a cada 60s e nunca no 1º tick de boot
                 include_extra = (tick > 0) and ((now - modem_svc._last_extra_ts) >= 60.0)
 
@@ -402,6 +404,11 @@ class LedReq(BaseModel):
 class AtReq(BaseModel):
     cmd: str
     via_mobile_cli: bool = False
+
+
+class EsimEnableReq(BaseModel):
+    iccid: str
+    reset: str = "cfun4"
 
 
 class Tr181Req(BaseModel):
@@ -1282,6 +1289,22 @@ async def sim_info():
 @app.get("/api/sim/ef", dependencies=[Depends(check_pin)])
 async def sim_ef(file_id: str = Query(default="6F7B")):
     return {"file_id": file_id, "raw": await asyncio.to_thread(modem_svc.read_sim_ef, file_id)}
+
+
+@app.get("/api/esim/info", dependencies=[Depends(check_pin)])
+async def esim_info():
+    try:
+        return await asyncio.to_thread(esim_svc.read_info)
+    except EsimError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/api/esim/enable", dependencies=[Depends(check_pin)])
+async def esim_enable(req: EsimEnableReq):
+    try:
+        return await asyncio.to_thread(esim_svc.enable, req.iccid, req.reset)
+    except EsimError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/sms/list", dependencies=[Depends(check_pin)])
