@@ -843,3 +843,132 @@ class SystemSuitesService:
                     "output": f"Comando de reboot enviado (conexão encerrada pelo roteador: {exc})",
                 }
         raise ValueError(f"Ação de energia inválida: {action}")
+
+    # --- MediaTek Remote Diag Stream (TCP via built-in emdlogger1, RAM-only) ---
+
+    def _detect_lan_ip(self) -> str:
+        raw = self.ssh.run_shell(
+            "ifconfig br0 2>/dev/null | awk '/inet addr:/{sub(/addr:/,\"\",$2); print $2; exit}'",
+            timeout=5.0,
+        ).strip()
+        m = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", raw)
+        return m.group(1) if m else self.ssh.host
+
+    def get_diag_stream_status(self) -> Dict[str, Any]:
+        raw = self.ssh.run_shell(
+            'echo "__D_IP__"; '
+            'ifconfig br0 2>/dev/null | awk \'/inet addr:/{sub(/addr:/,"",$2); print $2; exit}\'; '
+            'echo "__D_PS__"; ps 2>/dev/null | grep -E "emdlogger1|log_controld" | grep -v grep; '
+            'echo "__D_NET__"; netstat -tlpn 2>/dev/null | grep emdlogger1; '
+            'echo "__D_END__"',
+            timeout=8.0,
+        )
+
+        def sec(k: str) -> str:
+            m = re.search(rf"__D_{k}__\s*(.*?)(?=__D_[A-Z0-9]+__|$)", raw, re.S)
+            return m.group(1).strip() if m else ""
+
+        ip_m = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", sec("IP"))
+        lan_ip = ip_m.group(1) if ip_m else self.ssh.host
+
+        ps_txt = sec("PS")
+        emd_pid: Optional[int] = None
+        lc_running = False
+        for ln in ps_txt.splitlines():
+            parts = ln.split()
+            if not parts:
+                continue
+            if "emdlogger1" in ln and parts[0].isdigit():
+                emd_pid = int(parts[0])
+            if "log_controld" in ln:
+                lc_running = True
+
+        listen_ip: Optional[str] = None
+        listen_port: Optional[int] = None
+        for ln in sec("NET").splitlines():
+            m = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3}):(\d+)\b", ln)
+            if m:
+                listen_ip = m.group(1)
+                listen_port = int(m.group(2))
+                break
+
+        eff_ip = listen_ip or lan_ip
+        eff_port = listen_port or 10001
+        return {
+            "running": bool(listen_port is not None or emd_pid is not None),
+            "listening": bool(listen_port is not None),
+            "ip": eff_ip,
+            "port": eff_port,
+            "pid": emd_pid,
+            "log_controld": lc_running,
+            "endpoint": f"{eff_ip}:{eff_port}",
+        }
+
+    def set_diag_stream(self, enabled: bool, port: int = 10001) -> Dict[str, Any]:
+        port_i = int(port)
+        if not (1024 <= port_i <= 65535):
+            raise ValueError("Porta TCP inválida (use 1024–65535)")
+
+        if not enabled:
+            self.ssh.run_shell(
+                "killall emdlogger1 log_controld 2>/dev/null || true; "
+                "sleep 0.5; "
+                "killall -9 emdlogger1 log_controld 2>/dev/null || true; "
+                "sleep 0.3; "
+                "if [ -f /tmp/system_diag.bak ]; then "
+                "cp /tmp/system_diag.bak /tmp/config_uci/system && rm -f /tmp/system_diag.bak; "
+                "fi",
+                timeout=10.0,
+            )
+            return self.get_diag_stream_status()
+
+        lan_ip = self._detect_lan_ip()
+
+        # Stop existing instances and snapshot original RAM config once
+        orig_cfg = self.ssh.run_shell(
+            "killall emdlogger1 log_controld 2>/dev/null || true; "
+            "sleep 0.3; "
+            "killall -9 emdlogger1 log_controld 2>/dev/null || true; "
+            "if [ ! -f /tmp/system_diag.bak ] && [ -f /tmp/config_uci/system ]; then "
+            "cp /tmp/config_uci/system /tmp/system_diag.bak; "
+            "fi; "
+            "echo '__CFG_START__'; "
+            "cat /tmp/system_diag.bak 2>/dev/null || cat /tmp/config_uci/system 2>/dev/null; "
+            "echo '__CFG_END__'",
+            timeout=10.0,
+        )
+        m = re.search(r"__CFG_START__\s*(.*?)__CFG_END__", orig_cfg, re.S)
+        cfg_text = (m.group(1) if m else "").replace("\r\n", "\n").replace("\r", "\n")
+
+        def _set_opt(text: str, key: str, val: str) -> str:
+            pat = re.compile(rf"^(\s*option\s+{re.escape(key)}\s+).*$", re.M)
+            if pat.search(text):
+                return pat.sub(rf"\g<1>'{val}'", text)
+            return text.rstrip("\n") + f"\n\toption {key} '{val}'\n"
+
+        cfg_text = _set_opt(cfg_text, "md_start", "1")
+        cfg_text = _set_opt(cfg_text, "md_save_mode", "4")
+        cfg_text = _set_opt(cfg_text, "md_log_ip", lan_ip)
+        cfg_text = _set_opt(cfg_text, "md_log_port", str(port_i))
+        if not cfg_text.endswith("\n"):
+            cfg_text += "\n"
+
+        # Write LF-clean config into RAM (/tmp/config_uci/system) and start built-in daemons
+        start_cmd = (
+            "cat <<'__DIAG_CFG__' > /tmp/config_uci/system\n"
+            f"{cfg_text}"
+            "__DIAG_CFG__\n"
+            "/usr/bin/emdlogger1 >/dev/null 2>&1 &\n"
+            "sleep 1.5\n"
+            "/usr/bin/log_controld >/dev/null 2>&1 &"
+        )
+        self.ssh.run_shell(start_cmd, timeout=12.0)
+
+        # Wait briefly until PCWiFiEngine binds the TCP listener
+        status = self.get_diag_stream_status()
+        for _ in range(8):
+            if status.get("listening"):
+                break
+            time.sleep(0.5)
+            status = self.get_diag_stream_status()
+        return status

@@ -524,6 +524,11 @@ class BootReapplyReq(BaseModel):
     enabled: bool
 
 
+class DiagStreamReq(BaseModel):
+    enabled: bool
+    port: int = 10001
+
+
 # --- Endpoints Principais ---
 
 @app.get("/api/auth/check")
@@ -1042,6 +1047,19 @@ async def suites_power(req: PowerActionReq):
         raise HTTPException(400, str(e))
 
 
+@app.get("/api/suites/diag-stream", dependencies=[Depends(check_pin)])
+async def suites_diag_stream_status():
+    return await asyncio.to_thread(sys_svc.get_diag_stream_status)
+
+
+@app.post("/api/suites/diag-stream", dependencies=[Depends(check_pin)])
+async def suites_diag_stream_toggle(req: DiagStreamReq):
+    try:
+        return await asyncio.to_thread(sys_svc.set_diag_stream, req.enabled, req.port)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get("/api/suites/privacy", dependencies=[Depends(check_pin)])
 async def suites_privacy_status():
     return await asyncio.to_thread(sys_svc.get_privacy_status)
@@ -1202,9 +1220,10 @@ def _revert_all_mods() -> Dict[str, Any]:
     except Exception as exc:
         steps["hardware"] = {"ok": False, "error": str(exc)}
 
-    # 6. Reverter Telemetria Externa / Privacidade
+    # 6. Reverter Telemetria Externa / Privacidade & Diag Stream
     try:
         r_priv = sys_svc.revert_external_telemetry()
+        sys_svc.set_diag_stream(False)
         steps["privacy"] = {
             "ok": bool(r_priv.get("ok", True)),
             "detail": "Telemetria e daemons originais restaurados",

@@ -81,6 +81,17 @@ export const HardwarePage: React.FC = () => {
   const [diagOut, setDiagOut] = useState('--');
   const [diagBusy, setDiagBusy] = useState(false);
 
+  // Remote MediaTek Diag Stream (Efira TCP)
+  const [diagStream, setDiagStream] = useState<{
+    running: boolean;
+    listening: boolean;
+    ip: string;
+    port: number;
+    endpoint: string;
+  } | null>(null);
+  const [diagStreamPort, setDiagStreamPort] = useState('10001');
+  const [diagStreamBusy, setDiagStreamBusy] = useState(false);
+
   useEffect(() => {
     if (fanCfgSyncedRef.current) return;
     const fc = telemetry?.fan?.config || bootstrap?.fan?.config;
@@ -123,11 +134,22 @@ export const HardwarePage: React.FC = () => {
     }
   }, [notify]);
 
+  const loadDiagStream = useCallback(async () => {
+    try {
+      const r = await apiFetch('/api/suites/diag-stream');
+      setDiagStream(r);
+      if (r?.port) setDiagStreamPort(String(r.port));
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  }, [notify]);
+
   useEffect(() => {
     loadLeds();
     loadPrivacy();
     loadSuitesOverview();
-  }, [loadLeds, loadPrivacy, loadSuitesOverview]);
+    loadDiagStream();
+  }, [loadLeds, loadPrivacy, loadSuitesOverview, loadDiagStream]);
 
   const fan = telemetry?.fan || bootstrap?.fan;
   const fanToggleVal = fan?.mode === 'curve' ? 'curve' : fan?.mode === 'factory' ? 'factory' : String(fan?.gear ?? 0);
@@ -343,6 +365,31 @@ export const HardwarePage: React.FC = () => {
       setDiagOut((e as Error).message);
     } finally {
       setDiagBusy(false);
+    }
+  };
+
+  const toggleDiagStream = async (enabled: boolean) => {
+    setDiagStreamBusy(true);
+    try {
+      const portNum = parseInt(diagStreamPort, 10) || 10001;
+      const r = await apiFetch('/api/suites/diag-stream', {
+        method: 'POST',
+        body: JSON.stringify({ enabled, port: portNum }),
+      });
+      setDiagStream(r);
+      if (r?.port) setDiagStreamPort(String(r.port));
+      notify(
+        r.listening
+          ? `Diag TCP → ${r.endpoint}`
+          : enabled
+            ? 'Diag stream started (waiting for port)'
+            : 'Diag stream stopped',
+        'success'
+      );
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setDiagStreamBusy(false);
     }
   };
 
@@ -850,6 +897,46 @@ export const HardwarePage: React.FC = () => {
             <CardHeader title={t('hardware.netToolsTitle')} />
             <CardContent>
               <Stack spacing={1.5}>
+                <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+                  <Typography variant="caption" fontWeight={600}>
+                    {t('hardware.diagStreamTitle')}:
+                  </Typography>
+                  <Switch
+                    size="small"
+                    disabled={diagStreamBusy}
+                    checked={Boolean(diagStream?.running)}
+                    onChange={(e) => toggleDiagStream(e.target.checked)}
+                  />
+                  <TextField
+                    size="small"
+                    type="number"
+                    label={t('hardware.diagStreamPort')}
+                    value={diagStreamPort}
+                    disabled={diagStreamBusy || Boolean(diagStream?.running)}
+                    onChange={(e) => setDiagStreamPort(e.target.value)}
+                    slotProps={{ htmlInput: { min: 1024, max: 65535 } }}
+                    sx={{ width: 96 }}
+                  />
+                  <Chip
+                    size="small"
+                    label={diagStream?.listening ? diagStream.endpoint : t('common.off')}
+                    sx={{
+                      fontFamily: theme.m3.monoFont,
+                      bgcolor: diagStream?.listening
+                        ? theme.m3.successContainer
+                        : theme.m3.surfaceContainerHigh,
+                      color: diagStream?.listening
+                        ? theme.m3.onSuccessContainer
+                        : theme.m3.onSurfaceVariant,
+                    }}
+                  />
+                  <Button size="small" onClick={loadDiagStream} disabled={diagStreamBusy}>
+                    {t('common.read')}
+                  </Button>
+                </Stack>
+
+                <Divider />
+
                 <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
                   <Typography variant="caption" fontWeight={600}>
                     mobiledog:
