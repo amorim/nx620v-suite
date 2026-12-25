@@ -351,6 +351,19 @@ const pt: TranslationSchema = {
     notVerified: 'Ainda não confirmada; aguarde alguns segundos e clique em "Ler eSIM".',
     activated: 'Perfil ativado!',
     sent: 'Enviado ao chip; confirmando…',
+    freeMemory: 'Memória livre',
+    freeMemoryUnknown: 'não informada pelo chip',
+    delete: 'Apagar',
+    deleteTitle: 'Apagar perfil eSIM',
+    deleteWarning:
+      'O perfil será removido do chip e isto não pode ser desfeito. Muitas operadoras não permitem baixar o mesmo perfil de novo.',
+    deleteNotice:
+      'A operadora não é avisada da exclusão por este painel. Se for reinstalar o perfil, fale com ela antes de apagar.',
+    deleteConfirmLabel: 'Digite os 4 últimos dígitos do ICCID',
+    cancel: 'Cancelar',
+    deleting: 'Apagando…',
+    deleted: 'Perfil "{{provider}}" apagado.',
+    freed: 'Espaço liberado: {{size}}',
   },
   eng: {
     terminalTitle: 'Terminal Root SSH (BusyBox ash · sem PTY)',

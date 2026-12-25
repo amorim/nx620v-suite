@@ -411,6 +411,11 @@ class EsimEnableReq(BaseModel):
     reset: str = "cfun4"
 
 
+class EsimDeleteReq(BaseModel):
+    iccid: str
+    confirm: str  # 4 últimos dígitos do ICCID
+
+
 class Tr181Req(BaseModel):
     oid: str
     operation: str = "go"
@@ -1303,6 +1308,14 @@ async def esim_info():
 async def esim_enable(req: EsimEnableReq):
     try:
         return await asyncio.to_thread(esim_svc.enable, req.iccid, req.reset)
+    except EsimError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/esim/delete", dependencies=[Depends(check_pin)])
+async def esim_delete(req: EsimDeleteReq):
+    try:
+        return await asyncio.to_thread(esim_svc.delete, req.iccid, req.confirm)
     except EsimError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

@@ -82,5 +82,6 @@ O servidor FastAPI (`web/run.py`) escuta por padrão em `http://127.0.0.1:8620` 
 | `POST /api/hw/ssh-renew?restart=false` | Renova/habilita Dropbear SSH via `DEV2_SSH_CFG` (`sessionLifeTime=7200`). |
 | `GET /api/hw/hwnat` / `GET /api/hw/interfaces` / `GET /api/hw/pcap` | Entradas FOE HWNAT, `ifconfig` e captura `tcpdump` (`.pcap`, com validação BPF e `-c max_packets`). |
 | `GET /api/sim/info` / `GET /api/sim/ef` / `GET/POST /api/sms/*` / `POST /api/ussd/send` / `POST /api/voice` / `GET /api/gnss/test` | SIM/EF (`AT+CRSM`), SMS, USSD, IMS/Voz (incl. DTMF) e teste GNSS. |
+| `GET /api/esim/info` / `POST /api/esim/enable` / `POST /api/esim/delete` | eSIM (eUICC) por `AT+CCHO`/`AT+CGLA`: EID, memória livre e perfis; troca de perfil; exclusão definitiva de perfil desativado (`confirm` = 4 últimos dígitos do ICCID). |
 | `POST /api/eng/at` / `POST /api/eng/esbp` / `POST /api/eng/tr181` / `GET /api/eng/ubus` | Console AT livre (`mobile_cli send_at_cmd`), `AT+ESBP`, explorador TR-181 e buffer `ubus`. |
 | `GET/POST/DELETE /api/presets/*` / `GET/POST/DELETE /api/sessions/*` / `/api/anatel/*` | Presets salvos, gravação/exclusão/exportação CSV/JSONL (incl. `dl_kbps`/`ul_kbps`) e mapa Anatel SQLite. |

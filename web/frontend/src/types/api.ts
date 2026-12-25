@@ -303,7 +303,13 @@ export interface EsimProfile {
   nickname: string;
 }
 
+export interface EsimMemory {
+  free_nvm: number;
+  free_ram: number;
+}
+
 export interface EsimInfo {
+  memory: EsimMemory | null;
   eid: string;
   aid: string;
   profiles: EsimProfile[];

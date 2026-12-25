@@ -3,8 +3,8 @@ Gestão de eSIM (eUICC) do NX620v por comandos AT.
 
 O modem do NX620v expõe o gerenciador de perfis (ISD-R) por AT+CCHO/AT+CGLA
 (o AT+CSIM para SELECT por AID é recusado neste modem). Este serviço abre o
-canal lógico, envia comandos ES10c (GET EID, lista de perfis, enable) e fecha
-o canal. Sem lpac: cobre leitura e troca de perfil. Download de perfil novo
+canal lógico, envia comandos ES10b/ES10c (GET EID, memória, lista de perfis,
+enable, delete) e fecha o canal. Sem lpac: cobre leitura, troca e exclusão. Download de perfil novo
 (ES9+) não entra aqui — exigiria o lpac.
 """
 
@@ -173,6 +173,26 @@ class EsimService:
             })
         return profiles
 
+    def _read_memory(self, ch: int) -> Optional[Dict[str, int]]:
+        """Memória livre em bytes (EUICCInfo2, extCardResource). O chip não informa o total."""
+        cla = 0x80 | ch
+        try:
+            out = self._transmit(ch, f"{cla:02X}E2910003BF2200")
+            if out[-4:] != "9000":
+                return None
+            info = _find_tag(bytes.fromhex(out[:-4]), 0xBF22) or b""
+            # Só no nível de cima: as tags 81/82/83 se repetem dentro do 84.
+            ext = dict(_parse_tlvs(info)).get(0x84)
+            res = dict(_parse_tlvs(ext)) if ext else {}
+            if 0x82 not in res:
+                return None
+            return {
+                "free_nvm": int.from_bytes(res[0x82], "big"),
+                "free_ram": int.from_bytes(res.get(0x83, b""), "big"),
+            }
+        except (EsimError, ValueError):
+            return None  # informação extra: não impede a leitura dos perfis
+
     def read_info(self) -> Dict[str, Any]:
         with self._lock:
             self.busy = True
@@ -181,7 +201,8 @@ class EsimService:
                 ch, aid = self._open_channel()
                 eid = self._read_eid(ch)
                 profiles = self._read_profiles(ch)
-                return {"eid": eid, "aid": aid, "profiles": profiles, "count": len(profiles)}
+                return {"eid": eid, "aid": aid, "profiles": profiles, "count": len(profiles),
+                        "memory": self._read_memory(ch)}
             finally:
                 if ch is not None:
                     self._close_channel(ch)
@@ -201,7 +222,7 @@ class EsimService:
     ENABLE_RESULT = {
         0: "ok", 1: "ICCID/AID não encontrado", 2: "perfil não estava desativado",
         3: "proibido por regra de política", 4: "reativação do mesmo perfil não permitida",
-        5: "cartão ocupado (CAT)", 6: "erro indefinido no eUICC",
+        5: "cartão ocupado (CAT)", 127: "erro indefinido no eUICC",
     }
 
     def enable(self, iccid: str, reset: str = "cfun4") -> Dict[str, Any]:
@@ -209,51 +230,119 @@ class EsimService:
         want = re.sub(r"\D", "", iccid)
         if len(want) < 10:
             raise EsimError("ICCID inválido")
+        log: List[str] = []
         with self._lock:
             self.busy = True
-            ch = None
-            log: List[str] = []
             try:
-                ch, _ = self._open_channel()
-                target = None
-                for p in self._read_profiles(ch):
-                    if p["iccid"] == want or p["iccid"].startswith(want) or want.startswith(p["iccid"]):
-                        target = p
-                        break
-                if not target:
-                    raise EsimError("perfil com esse ICCID não está no chip")
-                if target["active"]:
-                    return {"ok": True, "already_active": True, "iccid": target["iccid"], "log": ["Perfil já estava ativo."]}
-                raw_iccid = bytes.fromhex(target["iccid_raw"])
-                out = self._transmit(ch, self._build_enable(ch, raw_iccid, refresh=0))
-                if out[-4:] != "9000":
-                    raise EsimError(f"comando enable retornou SW {out[-4:]}")
-                res = _find_tag(bytes.fromhex(out[:-4]), 0x80)
-                code = res[0] if res else 0xFF
-                if code != 0:
-                    raise EsimError(f"eUICC recusou a troca: {self.ENABLE_RESULT.get(code, code)}")
-                log.append(f"Perfil {target['iccid']} ({target['provider']}) ativado no chip.")
+                ch = None
+                try:
+                    ch, _ = self._open_channel()
+                    target = None
+                    for p in self._read_profiles(ch):
+                        if p["iccid"] == want or p["iccid"].startswith(want) or want.startswith(p["iccid"]):
+                            target = p
+                            break
+                    if not target:
+                        raise EsimError("perfil com esse ICCID não está no chip")
+                    if target["active"]:
+                        return {"ok": True, "already_active": True, "iccid": target["iccid"], "log": ["Perfil já estava ativo."]}
+                    raw_iccid = bytes.fromhex(target["iccid_raw"])
+                    out = self._transmit(ch, self._build_enable(ch, raw_iccid, refresh=0))
+                    if out[-4:] != "9000":
+                        raise EsimError(f"comando enable retornou SW {out[-4:]}")
+                    res = _find_tag(bytes.fromhex(out[:-4]), 0x80)
+                    code = res[0] if res else 0xFF
+                    if code != 0:
+                        raise EsimError(f"eUICC recusou a troca: {self.ENABLE_RESULT.get(code, code)}")
+                    log.append(f"Perfil {target['iccid']} ({target['provider']}) ativado no chip.")
+                finally:
+                    if ch is not None:
+                        self._close_channel(ch)
+                # Reinicia o modem para reler o SIM (o painel fala por LAN, não cai com isto)
+                try:
+                    seq = {"cfun0": [("AT+CFUN=0", 10), ("AT+CFUN=1", 0)],
+                           "cfun4": [("AT+CFUN=4", 4), ("AT+CFUN=1", 0)],
+                           "cfun11": [("AT+CFUN=1,1", 20)]}.get(reset, [("AT+CFUN=4", 4), ("AT+CFUN=1", 0)])
+                    log.append("Reiniciando o modem para carregar o perfil novo...")
+                    for cmd, wait in seq:
+                        self._at(cmd, timeout=30.0)
+                        if wait:
+                            time.sleep(wait)
+                except Exception as exc:
+                    log.append(f"Aviso no reset do modem: {exc}")
             finally:
-                if ch is not None:
-                    self._close_channel(ch)
-            # Reinicia o modem para reler o SIM (o painel fala por LAN, não cai com isto)
-            try:
-                seq = {"cfun0": [("AT+CFUN=0", 10), ("AT+CFUN=1", 0)],
-                       "cfun4": [("AT+CFUN=4", 4), ("AT+CFUN=1", 0)],
-                       "cfun11": [("AT+CFUN=1,1", 20)]}.get(reset, [("AT+CFUN=4", 4), ("AT+CFUN=1", 0)])
-                log.append("Reiniciando o modem para carregar o perfil novo...")
-                for cmd, wait in seq:
-                    self._at(cmd, timeout=30.0)
-                    if wait:
-                        time.sleep(wait)
-            except Exception as exc:
-                log.append(f"Aviso no reset do modem: {exc}")
-            self.busy = False
+                self.busy = False
         # Verifica fora do lock, dando tempo ao modem
         verified, modem_iccid = self._verify(want)
         log.append("Modem agora usa o perfil novo." if verified
                    else "Modem ainda não confirmou o ICCID novo; pode levar alguns segundos ou exigir reset mais forte.")
         return {"ok": True, "verified": verified, "iccid": want, "modem_iccid": modem_iccid, "log": log}
+
+    # ---- exclusão de perfil (delete) ----
+    @staticmethod
+    def _build_delete(ch: int, raw_iccid: bytes) -> str:
+        # DeleteProfileRequest (BF33) é o próprio CHOICE: o ICCID (5A) vai direto, sem o A0 do enable.
+        pid = bytes([0x5A, len(raw_iccid)]) + raw_iccid
+        data = bytes([0xBF, 0x33]) + _der_len(len(pid)) + pid
+        return (bytes([0x80 | ch, 0xE2, 0x91, 0x00, len(data)]) + data).hex().upper()
+
+    DELETE_RESULT = {
+        1: "ICCID/AID não encontrado", 2: "o perfil não está desativado",
+        3: "proibido por regra de política do perfil", 127: "erro indefinido no eUICC",
+    }
+
+    def delete(self, iccid: str, confirm: str) -> Dict[str, Any]:
+        """Apaga um perfil desativado, de forma definitiva. `confirm` = 4 últimos dígitos do ICCID."""
+        want = iccid.strip()
+        if not re.fullmatch(r"\d{18,20}", want):
+            raise EsimError("ICCID inválido: informe o número completo")
+        if confirm.strip() != want[-4:]:
+            raise EsimError("Confirmação não confere com os 4 últimos dígitos do ICCID")
+        with self._lock:
+            self.busy = True
+            ch = None
+            try:
+                ch, _ = self._open_channel()
+                # Aqui a comparação é exata, de propósito: nada de prefixo ao apagar.
+                found = [p for p in self._read_profiles(ch) if p["iccid"] == want]
+                if len(found) != 1:
+                    raise EsimError("perfil com esse ICCID não está no chip")
+                target = found[0]
+                if target["state"] != PROFILE_STATE[0]:
+                    raise EsimError("Só dá para apagar um perfil desativado. Ative outro perfil antes.")
+                before = self._read_memory(ch)
+                problem = ""
+                try:
+                    out = self._transmit(ch, self._build_delete(ch, bytes.fromhex(target["iccid_raw"])))
+                    if out[-4:] != "9000":
+                        problem = f"comando delete retornou SW {out[-4:]}"
+                    else:
+                        res = _find_tag(bytes.fromhex(out[:-4]), 0x80)
+                        code = res[0] if res else 0xFF
+                        if code != 0:
+                            problem = f"eUICC recusou a exclusão: {self.DELETE_RESULT.get(code, code)}"
+                except Exception as exc:
+                    problem = f"sem resposta do chip: {exc}"
+                # A lista do chip decide. O SSH pode ter caído depois de o chip já ter apagado.
+                try:
+                    self._close_channel(ch)
+                    ch = None
+                    ch, _ = self._open_channel()
+                    remaining = self._read_profiles(ch)
+                except Exception as exc:
+                    raise EsimError(
+                        f"Resultado incerto, releia o eSIM antes de tentar de novo ({problem or exc})"
+                    ) from exc
+                if any(p["iccid"] == want for p in remaining):
+                    raise EsimError(problem or "O chip respondeu OK, mas o perfil continua na lista")
+                after = self._read_memory(ch)
+                freed = after["free_nvm"] - before["free_nvm"] if before and after else None
+                return {"ok": True, "iccid": want, "provider": target["provider"],
+                        "memory": after, "freed": freed, "count": len(remaining)}
+            finally:
+                if ch is not None:
+                    self._close_channel(ch)
+                self.busy = False
 
     def _verify(self, want: str, tries: int = 10) -> Tuple[bool, str]:
         cur = ""

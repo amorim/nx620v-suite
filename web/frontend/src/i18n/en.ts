@@ -349,6 +349,19 @@ const en = {
     notVerified: 'Not confirmed yet; wait a few seconds and click "Read eSIM".',
     activated: 'Profile activated!',
     sent: 'Sent to the chip; confirming…',
+    freeMemory: 'Free memory',
+    freeMemoryUnknown: 'not reported by the chip',
+    delete: 'Delete',
+    deleteTitle: 'Delete eSIM profile',
+    deleteWarning:
+      'The profile will be removed from the chip and this cannot be undone. Many carriers do not allow the same profile to be downloaded again.',
+    deleteNotice:
+      'This panel does not notify the carrier of the deletion. If you plan to reinstall the profile, contact them before deleting it.',
+    deleteConfirmLabel: 'Type the last 4 digits of the ICCID',
+    cancel: 'Cancel',
+    deleting: 'Deleting…',
+    deleted: 'Profile "{{provider}}" deleted.',
+    freed: 'Space freed: {{size}}',
   },
   eng: {
     terminalTitle: 'Root SSH Terminal (BusyBox ash · no PTY)',
