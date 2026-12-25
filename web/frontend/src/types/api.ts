@@ -7,6 +7,7 @@ export type NavTab =
   | 'mimo'
   | 'hardware'
   | 'comms'
+  | 'esim'
   | 'eng';
 
 export interface CellInfo {
@@ -289,4 +290,64 @@ export interface CatalogItem {
   desc?: string;
   val?: string;
   values?: CatalogItem[];
+}
+
+export interface EsimProfile {
+  iccid: string;
+  iccid_raw: string;
+  state: string;
+  active: boolean;
+  class: string;
+  provider: string;
+  name: string;
+  nickname: string;
+}
+
+export interface LpacStatus {
+  version: string;
+  supported: boolean;
+  installed: boolean;
+}
+
+export interface EsimNotification {
+  seq: number;
+  operation: string;
+  iccid: string;
+  provider: string;
+  address: string;
+}
+
+export interface EsimJob {
+  kind: 'download' | 'notify';
+  state: 'running' | 'preview' | 'done' | 'error';
+  phase: string;
+  pct: number;
+  log: string[];
+  error: string;
+  preview: { iccid: string; provider: string; name: string; server: string; free_nvm: number | null } | null;
+  result: {
+    iccid?: string;
+    provider?: string;
+    unconfirmed?: boolean;
+    notifications: { seq: number; operation: string; ok: boolean; error: string }[];
+  } | null;
+}
+
+export interface EsimLpacReading {
+  eid_match: boolean;
+  profiles_match: boolean;
+  notifications: EsimNotification[];
+}
+
+export interface EsimMemory {
+  free_nvm: number;
+  free_ram: number;
+}
+
+export interface EsimInfo {
+  memory: EsimMemory | null;
+  eid: string;
+  aid: string;
+  profiles: EsimProfile[];
+  count: number;
 }

@@ -4,6 +4,17 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## Próximo commit — Gestão de eSIM (eUICC)
+
+### Adicionado
+- **Aba eSIM**: leitura do EID, da memória livre e dos perfis; troca de perfil; exclusão de perfil desativado, com confirmação pelos 4 últimos dígitos do ICCID (`web/backend/esim_service.py`, `EsimPage.tsx`).
+- **Apelido do perfil**: editar ou remover pela lista de perfis, gravado no chip.
+- **Ponte com o lpac 2.2.1** (`web/backend/lpac_bridge.py`): roda no computador do painel, baixado sob demanda para `web/data/lpac/` com SHA-256 fixo. A versão 2.3.0 falha em modo `stdio`.
+- **Download de perfil** por código de ativação ou imagem de QR, com prévia e confirmação antes de instalar.
+- **Avisos à operadora (SM-DP+)**: lista e envia os pendentes. O resultado de uma instalação é enviado automaticamente; os de troca e exclusão, pelo botão.
+
+---
+
 ## Próximo commit — Compatibilidade SSH com chave efêmera do Dropbear (NX620v BBA 3.0)
 
 ### Corrigido
