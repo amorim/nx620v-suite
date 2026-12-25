@@ -3,6 +3,9 @@
 Levantamento completo das combinações de agregação de portadoras (**LTE CA**, **EN-DC** e **5G NR SA**) suportadas pelo modem do TP-Link NX620v, extraídas diretamente das tabelas compiladas na sub-imagem `md1drdi` da partição de firmware do baseband (`/dev/mtd17` `md1img_a`, idêntica a `/dev/mtd30` `md1img_b`).
 
 > Diferente da captura OTA de `UECapabilityInformation` — que só inclui combinações solicitadas pela operadora no `UECapabilityEnquiry` —, a leitura da `md1drdi` expõe o catálogo completo validado pelo front-end RF do hardware.
+>
+> - **Guia de extração + script reprodutível:** [como-extrair-combos.md](como-extrair-combos.md) e [extract_mtk_drdi_combos.py](extract_mtk_drdi_combos.py)
+> - **Exports prontos para `handymenny/uecapabilityparser`:** [nx620v-rg500l-eu-mtk-lte-ca.txt](uecapabilityparser/nx620v-rg500l-eu-mtk-lte-ca.txt) (`-t M`), [nx620v-rg500l-eu-mtk-nr-trace.txt](uecapabilityparser/nx620v-rg500l-eu-mtk-nr-trace.txt) (`-t MNR`) e [nx620v-rg500l-eu-uecapabilityparser.json](uecapabilityparser/nx620v-rg500l-eu-uecapabilityparser.json) (`Capabilities` JSON)
 
 ## 1. Perfil do Hardware, Firmware e SBP
 
