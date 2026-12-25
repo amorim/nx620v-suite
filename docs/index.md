@@ -20,6 +20,8 @@ A documentação deste repositório segue a divisão **Diátaxis**: cada seção
 - [Catálogo de suítes e comandos do NX620v](reference/suites-e-comandos.md)
 - [API HTTP e WebSockets da Web NOC](reference/api-http-endpoints.md)
 - [Mapa de hardware, `/proc`, `/sys`, sensores térmicos, LEDs e MTD](reference/hardware-proc-sysfs.md)
+- [Combos LTE CA, EN-DC e 5G NR SA (RG500L-EU / MT6890)](combos/combos-lte-endc-nr-sa.md) — catálogo completo + exports para `uecapabilityparser` em `docs/combos/`
+- [Como extrair combos da `md1drdi`](combos/como-extrair-combos.md) — guia passo a passo e script reprodutível (`extract_mtk_drdi_combos.py`)
 
 ## Explicação (entender o porquê)
 
