@@ -40,6 +40,7 @@ from pydantic import BaseModel
 from .anatel_service import BR_UFS, AnatelService
 from .config import DEFAULT_ADMIN_PASS, DEFAULT_HOST, DEFAULT_UI_PIN
 from .db import AppDatabase
+from . import lpac_bridge
 from .esim_service import EsimError, EsimService
 from .fan_service import FanService
 from .modem_service import ModemService
@@ -408,12 +409,31 @@ class AtReq(BaseModel):
 
 class EsimEnableReq(BaseModel):
     iccid: str
-    reset: str = "cfun4"
+    reset: str = "cfun0"
 
 
 class EsimDeleteReq(BaseModel):
     iccid: str
     confirm: str  # 4 últimos dígitos do ICCID
+
+
+class EsimNicknameReq(BaseModel):
+    iccid: str
+    nickname: str = ""
+
+
+class EsimNotifyReq(BaseModel):
+    seqs: List[int]
+
+
+class EsimDownloadReq(BaseModel):
+    code: str
+    confirm: str = ""
+    send_imei: bool = False
+
+
+class EsimDecisionReq(BaseModel):
+    accept: bool
 
 
 class Tr181Req(BaseModel):
@@ -1308,6 +1328,64 @@ async def esim_info():
 async def esim_enable(req: EsimEnableReq):
     try:
         return await asyncio.to_thread(esim_svc.enable, req.iccid, req.reset)
+    except EsimError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/esim/lpac", dependencies=[Depends(check_pin)])
+async def esim_lpac_status():
+    return lpac_bridge.status()
+
+
+@app.post("/api/esim/lpac/install", dependencies=[Depends(check_pin)])
+async def esim_lpac_install():
+    try:
+        return await asyncio.to_thread(lpac_bridge.install)
+    except (lpac_bridge.LpacError, OSError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.get("/api/esim/notifications", dependencies=[Depends(check_pin)])
+async def esim_notifications():
+    try:
+        return await asyncio.to_thread(esim_svc.read_with_lpac)
+    except EsimError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/api/esim/job", dependencies=[Depends(check_pin)])
+async def esim_job():
+    return {"job": esim_svc.job_status()}
+
+
+@app.post("/api/esim/notifications/send", dependencies=[Depends(check_pin)])
+async def esim_send_notifications(req: EsimNotifyReq):
+    try:
+        return {"job": esim_svc.start_send_notifications(req.seqs)}
+    except EsimError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/esim/download", dependencies=[Depends(check_pin)])
+async def esim_download(req: EsimDownloadReq):
+    try:
+        return {"job": esim_svc.start_download(req.code, req.confirm, req.send_imei)}
+    except EsimError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/esim/download/decision", dependencies=[Depends(check_pin)])
+async def esim_download_decision(req: EsimDecisionReq):
+    try:
+        return {"job": esim_svc.decide_download(req.accept)}
+    except EsimError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/esim/nickname", dependencies=[Depends(check_pin)])
+async def esim_nickname(req: EsimNicknameReq):
+    try:
+        return await asyncio.to_thread(esim_svc.set_nickname, req.iccid, req.nickname)
     except EsimError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
