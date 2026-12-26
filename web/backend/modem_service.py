@@ -388,13 +388,62 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
 
             dl_state: Optional[int] = None
             ul_state: Optional[int] = None
+            dl_rank: Optional[int] = None
+            ul_rank: Optional[int] = None
+            dl_mod: Optional[int] = None
+            ul_mod: Optional[int] = None
+            dl_mcs: Optional[int] = None
+            ul_mcs: Optional[int] = None
+            cqi_ca: Optional[int] = None
+            tx_pwr_ca: Optional[int] = None
+            dl_prb: Optional[int] = None
             if is_pcc:
                 if len(vals) < 5:
                     continue
                 band_num, pci, arfcn, dl_bw_code, ul_bw_code = vals[0], vals[1], vals[2], vals[3], vals[4]
                 dl_state = 2
                 ul_state = 2 if (ul_bw_code is not None and ul_bw_code in bw_table) else 0
-                scs_khz = vals[11] if (is_nr and len(vals) > 11 and vals[11] in (15, 30, 60, 120, 240)) else None
+                if is_nr and len(vals) >= 13:
+                    if vals[5] is not None and 1 <= vals[5] <= 4:
+                        dl_rank = vals[5]
+                    if vals[6] is not None and 1 <= vals[6] <= 4:
+                        ul_rank = vals[6]
+                    if vals[7] is not None and 0 <= vals[7] <= 4:
+                        ul_mod = vals[7]
+                    if vals[8] is not None and 0 <= vals[8] <= 4:
+                        dl_mod = vals[8]
+                    if vals[11] is not None and 0 <= vals[11] <= 31:
+                        ul_mcs = vals[11]
+                    if vals[12] is not None and 0 <= vals[12] <= 31:
+                        dl_mcs = vals[12]
+                    if len(vals) > 13 and vals[13] is not None and -50 <= vals[13] <= 35:
+                        tx_pwr_ca = vals[13]
+                    if len(vals) > 16 and vals[16] is not None and 0 <= vals[16] <= 15:
+                        cqi_ca = vals[16]
+                    if len(vals) > 18 and vals[18] is not None and 0 <= vals[18] <= 275:
+                        dl_prb = vals[18]
+                    scs_map = {0: 15, 1: 30, 2: 30, 3: 60, 4: 120}
+                    if vals[10] in (15, 30, 60, 120, 240):
+                        scs_khz = vals[10]
+                    elif vals[10] in scs_map:
+                        scs_khz = scs_map[vals[10]]
+                    else:
+                        scs_khz = None
+                else:
+                    if len(vals) >= 13:
+                        if vals[5] is not None and 1 <= vals[5] <= 4:
+                            dl_rank = vals[5]
+                        if vals[6] is not None and 1 <= vals[6] <= 4:
+                            ul_rank = vals[6]
+                        if vals[7] is not None and 0 <= vals[7] <= 4:
+                            ul_mod = vals[7]
+                        if vals[8] is not None and 0 <= vals[8] <= 4:
+                            dl_mod = vals[8]
+                        if vals[11] is not None and 0 <= vals[11] <= 31:
+                            ul_mcs = vals[11]
+                        if vals[12] is not None and 0 <= vals[12] <= 31:
+                            dl_mcs = vals[12]
+                    scs_khz = None
             else:
                 if len(vals) < 7:
                     continue
@@ -455,9 +504,17 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
                     "rsrq": m_info.get("rsrq"),
                     "sinr": m_info.get("sinr"),
                     "rssi": m_info.get("rssi"),
-                    "cqi": m_info.get("cqi"),
-                    "ri": m_info.get("ri"),
-                    "tx_pwr": m_info.get("tx_pwr"),
+                    "cqi": cqi_ca if cqi_ca is not None else m_info.get("cqi"),
+                    "ri": dl_rank if dl_rank is not None else m_info.get("ri"),
+                    "ul_ri": ul_rank,
+                    "dl_mod": dl_mod,
+                    "dl_mod_name": EDMFAPP_MOD_NAMES.get(dl_mod) if dl_mod is not None else None,
+                    "ul_mod": ul_mod,
+                    "ul_mod_name": EDMFAPP_MOD_NAMES.get(ul_mod) if ul_mod is not None else None,
+                    "dl_mcs": dl_mcs,
+                    "ul_mcs": ul_mcs,
+                    "dl_prb": dl_prb,
+                    "tx_pwr": tx_pwr_ca if tx_pwr_ca is not None else m_info.get("tx_pwr"),
                 }
             )
 
@@ -502,6 +559,14 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
         "summary": summary_text,
         "cqi": pcc_primary.get("cqi") if pcc_primary else None,
         "ri": pcc_primary.get("ri") if pcc_primary else None,
+        "ul_ri": pcc_primary.get("ul_ri") if pcc_primary else None,
+        "dl_mod": pcc_primary.get("dl_mod") if pcc_primary else None,
+        "dl_mod_name": pcc_primary.get("dl_mod_name") if pcc_primary else None,
+        "ul_mod": pcc_primary.get("ul_mod") if pcc_primary else None,
+        "ul_mod_name": pcc_primary.get("ul_mod_name") if pcc_primary else None,
+        "dl_mcs": pcc_primary.get("dl_mcs") if pcc_primary else None,
+        "ul_mcs": pcc_primary.get("ul_mcs") if pcc_primary else None,
+        "dl_prb": pcc_primary.get("dl_prb") if pcc_primary else None,
         "tx_pwr": pcc_primary.get("tx_pwr") if pcc_primary else None,
         "scs_khz": pcc_primary.get("scs_khz") if pcc_primary else None,
         "carriers": carriers,
@@ -1388,6 +1453,13 @@ class ModemService:
                         matched_ecell["ul_bw_mhz"] = car.get("ul_bw_mhz")
                         matched_ecell["cqi"] = car.get("cqi")
                         matched_ecell["ri"] = car.get("ri")
+                        matched_ecell["dl_mod"] = car.get("dl_mod")
+                        matched_ecell["dl_mod_name"] = car.get("dl_mod_name")
+                        matched_ecell["ul_mod"] = car.get("ul_mod")
+                        matched_ecell["ul_mod_name"] = car.get("ul_mod_name")
+                        matched_ecell["dl_mcs"] = car.get("dl_mcs")
+                        matched_ecell["ul_mcs"] = car.get("ul_mcs")
+                        matched_ecell["dl_prb"] = car.get("dl_prb")
                         matched_ecell["tx_pwr"] = car.get("tx_pwr")
                         matched_ecell["scs_khz"] = car.get("scs_khz")
                         if matched_ecell.get("band") in ("-", "", None, "NR") or "/" in str(matched_ecell.get("band") or ""):

@@ -38,6 +38,14 @@ export interface CellInfo {
   sinr?: number | null;
   cqi?: number | null;
   ri?: number | null;
+  ul_ri?: number | null;
+  dl_mod?: number | null;
+  dl_mod_name?: string | null;
+  ul_mod?: number | null;
+  ul_mod_name?: string | null;
+  dl_mcs?: number | null;
+  ul_mcs?: number | null;
+  dl_prb?: number | null;
   tx_pwr?: number | null;
   ca_combo?: string;
   ca_count?: number;
@@ -71,6 +79,14 @@ export interface CaCarrier {
   rssi?: number | null;
   cqi?: number | null;
   ri?: number | null;
+  ul_ri?: number | null;
+  dl_mod?: number | null;
+  dl_mod_name?: string | null;
+  ul_mod?: number | null;
+  ul_mod_name?: string | null;
+  dl_mcs?: number | null;
+  ul_mcs?: number | null;
+  dl_prb?: number | null;
   tx_pwr?: number | null;
 }
 
@@ -89,6 +105,14 @@ export interface CaInfo {
   summary?: string;
   cqi?: number | null;
   ri?: number | null;
+  ul_ri?: number | null;
+  dl_mod?: number | null;
+  dl_mod_name?: string | null;
+  ul_mod?: number | null;
+  ul_mod_name?: string | null;
+  dl_mcs?: number | null;
+  ul_mcs?: number | null;
+  dl_prb?: number | null;
   tx_pwr?: number | null;
   scs_khz?: number | null;
   carriers?: CaCarrier[];
@@ -477,6 +501,69 @@ export interface SpeedtestRunRecord {
   result: Record<string, any>;
 }
 
+export interface DetectedLanInfo {
+  iface: string;
+  kind: 'wifi_5g' | 'wifi_2g' | 'ethernet' | string;
+  label: string;
+  client_ip?: string;
+  client_mac?: string;
+  detected?: boolean;
+}
+
+export interface RfTimelineSample {
+  t_s: number;
+  phase?: string;
+  ri?: number | null;
+  ul_ri?: number | null;
+  dl_mod?: number | null;
+  dl_mod_name?: string | null;
+  ul_mod?: number | null;
+  ul_mod_name?: string | null;
+  dl_mcs?: number | null;
+  ul_mcs?: number | null;
+  dl_prb?: number | null;
+  cqi?: number | null;
+  rsrp?: number | null;
+  rsrq?: number | null;
+  sinr?: number | null;
+  tx_pwr?: number | null;
+  soc_temp?: number | null;
+  pa_temp?: number | null;
+  wifi_temp?: number | null;
+  peak_temp?: number | null;
+}
+
+export interface RankDistribution {
+  '1': number;
+  '2': number;
+  '3': number;
+  '4': number;
+  counts?: Record<string, number>;
+  samples: number;
+  avg_rank?: number | null;
+  max_rank?: number | null;
+}
+
+export interface ModDistribution {
+  BPSK: number;
+  QPSK: number;
+  '16QAM': number;
+  '64QAM': number;
+  '256QAM': number;
+  samples: number;
+}
+
+export interface ThermalProfile {
+  start_soc?: number | null;
+  peak_soc?: number | null;
+  end_soc?: number | null;
+  start_pa?: number | null;
+  peak_pa?: number | null;
+  end_pa?: number | null;
+  peak_wifi?: number | null;
+  peak_overall?: number | null;
+}
+
 export interface SpeedtestActiveState {
   run_id: string;
   kind: 'wan' | 'lan';
@@ -488,6 +575,10 @@ export interface SpeedtestActiveState {
   ping?: { latency_ms?: number; jitter_ms?: number; progress?: number } | null;
   dl_curve: SpeedtestCurvePoint[];
   ul_curve: SpeedtestCurvePoint[];
+  rf_timeline?: RfTimelineSample[];
+  rank_distribution?: RankDistribution | null;
+  dl_mod_distribution?: ModDistribution | null;
+  ul_mod_distribution?: ModDistribution | null;
   saved_run?: SpeedtestRunRecord | null;
   error?: string;
 }
@@ -505,6 +596,8 @@ export interface SpeedtestStatusData {
   wan_iface: string;
   router_reachable: boolean;
   csv_catalog_count: number;
+  last_server?: OoklaServerItem | null;
+  detected_lan?: DetectedLanInfo | null;
   running: boolean;
   active: SpeedtestActiveState | null;
 }

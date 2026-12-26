@@ -29,6 +29,23 @@ export interface TelemetryHistory {
   w2Util: (number | null)[];
   w5Util: (number | null)[];
   mbps: number[];
+  ri: (number | null)[];
+  dlMod: (number | null)[];
+  ulMod: (number | null)[];
+  dlMcs: (number | null)[];
+  ulMcs: (number | null)[];
+  cqi: (number | null)[];
+}
+
+export type ModNameKey = 'BPSK' | 'QPSK' | '16QAM' | '64QAM' | '256QAM';
+
+export interface RfSessionStats {
+  rankCounts: Record<1 | 2 | 3 | 4, number>;
+  rankSamples: number;
+  dlModCounts: Record<ModNameKey, number>;
+  dlModSamples: number;
+  ulModCounts: Record<ModNameKey, number>;
+  ulModSamples: number;
 }
 
 export interface ConfirmRequest {
@@ -47,6 +64,8 @@ interface AppContextValue {
   bootstrap: BootstrapData | null;
   telemetry: TelemetryData | null;
   history: TelemetryHistory;
+  rfStats: RfSessionStats;
+  resetRfStats: () => void;
   ubusEvents: UbusEvent[];
   clearUbusEvents: () => void;
   presets: PresetItem[];
@@ -85,7 +104,7 @@ interface AppContextValue {
   restoreNormalQuick: (rat?: string) => Promise<void>;
 }
 
-const HIST_MAX = 40;
+const HIST_MAX = 60;
 const EMPTY_HIST: TelemetryHistory = {
   labels: [],
   rsrp: [],
@@ -97,7 +116,24 @@ const EMPTY_HIST: TelemetryHistory = {
   w2Util: [],
   w5Util: [],
   mbps: [],
+  ri: [],
+  dlMod: [],
+  ulMod: [],
+  dlMcs: [],
+  ulMcs: [],
+  cqi: [],
 };
+
+const EMPTY_RF_STATS: RfSessionStats = {
+  rankCounts: { 1: 0, 2: 0, 3: 0, 4: 0 },
+  rankSamples: 0,
+  dlModCounts: { BPSK: 0, QPSK: 0, '16QAM': 0, '64QAM': 0, '256QAM': 0 },
+  dlModSamples: 0,
+  ulModCounts: { BPSK: 0, QPSK: 0, '16QAM': 0, '64QAM': 0, '256QAM': 0 },
+  ulModSamples: 0,
+};
+
+const VALID_MOD_KEYS = new Set<string>(['BPSK', 'QPSK', '16QAM', '64QAM', '256QAM']);
 
 const AppContext = createContext<AppContextValue | null>(null);
 
@@ -116,6 +152,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
   const [history, setHistory] = useState<TelemetryHistory>(EMPTY_HIST);
+  const [rfStats, setRfStats] = useState<RfSessionStats>(EMPTY_RF_STATS);
   const [ubusEvents, setUbusEvents] = useState<UbusEvent[]>([]);
   const [presets, setPresets] = useState<PresetItem[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
@@ -247,11 +284,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const srv = tel.serving;
+      const ca = tel.ca;
       const th = tel.thermals || {};
       const sys = tel.system || {};
       const wl2 = tel.wifi_live?.ra0 || {};
       const wl5 = tel.wifi_live?.rai0 || {};
       const lbl = new Date((tel.ts || Date.now() / 1000) * 1000).toLocaleTimeString(undefined, { hour12: false });
+
+      const riRaw = ca?.ri ?? srv?.ri ?? null;
+      const riVal = typeof riRaw === 'number' && riRaw >= 1 && riRaw <= 4 ? riRaw : null;
+      const dlModVal = ca?.dl_mod ?? srv?.dl_mod ?? null;
+      const ulModVal = ca?.ul_mod ?? srv?.ul_mod ?? null;
+      const dlModName = ca?.dl_mod_name ?? srv?.dl_mod_name ?? null;
+      const ulModName = ca?.ul_mod_name ?? srv?.ul_mod_name ?? null;
+      const dlMcsVal = ca?.dl_mcs ?? srv?.dl_mcs ?? null;
+      const ulMcsVal = ca?.ul_mcs ?? srv?.ul_mcs ?? null;
+      const cqiVal = ca?.cqi ?? srv?.cqi ?? null;
 
       setHistory((prev) => {
         const push = <T,>(arr: T[], val: T) => {
@@ -270,8 +318,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           w2Util: push(prev.w2Util, wl2.util_pct ?? null),
           w5Util: push(prev.w5Util, wl5.util_pct ?? null),
           mbps: push(prev.mbps, Number(((sys.dl_mbps || 0) + (sys.ul_mbps || 0)).toFixed(2))),
+          ri: push(prev.ri, riVal),
+          dlMod: push(prev.dlMod, dlModVal),
+          ulMod: push(prev.ulMod, ulModVal),
+          dlMcs: push(prev.dlMcs, dlMcsVal),
+          ulMcs: push(prev.ulMcs, ulMcsVal),
+          cqi: push(prev.cqi, cqiVal),
         };
       });
+
+      const hasDlMod = Boolean(dlModName && VALID_MOD_KEYS.has(dlModName));
+      const hasUlMod = Boolean(ulModName && VALID_MOD_KEYS.has(ulModName));
+      if (riVal != null || hasDlMod || hasUlMod) {
+        setRfStats((prev) => {
+          const rankCounts = { ...prev.rankCounts };
+          let rankSamples = prev.rankSamples;
+          if (riVal != null) {
+            const k = riVal as 1 | 2 | 3 | 4;
+            rankCounts[k] = (rankCounts[k] || 0) + 1;
+            rankSamples += 1;
+          }
+          const dlModCounts = { ...prev.dlModCounts };
+          let dlModSamples = prev.dlModSamples;
+          if (hasDlMod && dlModName) {
+            const mk = dlModName as ModNameKey;
+            dlModCounts[mk] = (dlModCounts[mk] || 0) + 1;
+            dlModSamples += 1;
+          }
+          const ulModCounts = { ...prev.ulModCounts };
+          let ulModSamples = prev.ulModSamples;
+          if (hasUlMod && ulModName) {
+            const mk = ulModName as ModNameKey;
+            ulModCounts[mk] = (ulModCounts[mk] || 0) + 1;
+            ulModSamples += 1;
+          }
+          return {
+            rankCounts,
+            rankSamples,
+            dlModCounts,
+            dlModSamples,
+            ulModCounts,
+            ulModSamples,
+          };
+        });
+      }
     },
     [notify]
   );
@@ -514,6 +604,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const clearUbusEvents = useCallback(() => setUbusEvents([]), []);
+  const resetRfStats = useCallback(() => setRfStats(EMPTY_RF_STATS), []);
 
   return (
     <AppContext.Provider
@@ -528,6 +619,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bootstrap,
         telemetry,
         history,
+        rfStats,
+        resetRfStats,
         ubusEvents,
         clearUbusEvents,
         presets,
