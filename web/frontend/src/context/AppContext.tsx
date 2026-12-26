@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AlertColor } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import { apiFetch, getUiPin, PinRequiredError, registerPinRequiredHandler, setUiPin } from '../api/client';
@@ -39,6 +39,13 @@ export interface TelemetryHistory {
 
 export type ModNameKey = 'BPSK' | 'QPSK' | '16QAM' | '64QAM' | '256QAM';
 
+export interface RfWindowSample {
+  ts: number;
+  ri: 1 | 2 | 3 | 4 | null;
+  dlMod: ModNameKey | null;
+  ulMod: ModNameKey | null;
+}
+
 export interface RfSessionStats {
   rankCounts: Record<1 | 2 | 3 | 4, number>;
   rankSamples: number;
@@ -46,6 +53,7 @@ export interface RfSessionStats {
   dlModSamples: number;
   ulModCounts: Record<ModNameKey, number>;
   ulModSamples: number;
+  windowSec: number;
 }
 
 export interface ConfirmRequest {
@@ -105,6 +113,8 @@ interface AppContextValue {
 }
 
 const HIST_MAX = 60;
+const RF_WINDOW_SEC = 60;
+const RF_WINDOW_MAX_SAMPLES = 60;
 const EMPTY_HIST: TelemetryHistory = {
   labels: [],
   rsrp: [],
@@ -124,16 +134,41 @@ const EMPTY_HIST: TelemetryHistory = {
   cqi: [],
 };
 
-const EMPTY_RF_STATS: RfSessionStats = {
-  rankCounts: { 1: 0, 2: 0, 3: 0, 4: 0 },
-  rankSamples: 0,
-  dlModCounts: { BPSK: 0, QPSK: 0, '16QAM': 0, '64QAM': 0, '256QAM': 0 },
-  dlModSamples: 0,
-  ulModCounts: { BPSK: 0, QPSK: 0, '16QAM': 0, '64QAM': 0, '256QAM': 0 },
-  ulModSamples: 0,
-};
-
 const VALID_MOD_KEYS = new Set<string>(['BPSK', 'QPSK', '16QAM', '64QAM', '256QAM']);
+
+function computeRfStats(samples: RfWindowSample[]): RfSessionStats {
+  const rankCounts: Record<1 | 2 | 3 | 4, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
+  const dlModCounts: Record<ModNameKey, number> = { BPSK: 0, QPSK: 0, '16QAM': 0, '64QAM': 0, '256QAM': 0 };
+  const ulModCounts: Record<ModNameKey, number> = { BPSK: 0, QPSK: 0, '16QAM': 0, '64QAM': 0, '256QAM': 0 };
+  let rankSamples = 0;
+  let dlModSamples = 0;
+  let ulModSamples = 0;
+
+  for (const s of samples) {
+    if (s.ri != null) {
+      rankCounts[s.ri] += 1;
+      rankSamples += 1;
+    }
+    if (s.dlMod != null) {
+      dlModCounts[s.dlMod] += 1;
+      dlModSamples += 1;
+    }
+    if (s.ulMod != null) {
+      ulModCounts[s.ulMod] += 1;
+      ulModSamples += 1;
+    }
+  }
+
+  return {
+    rankCounts,
+    rankSamples,
+    dlModCounts,
+    dlModSamples,
+    ulModCounts,
+    ulModSamples,
+    windowSec: RF_WINDOW_SEC,
+  };
+}
 
 const AppContext = createContext<AppContextValue | null>(null);
 
@@ -152,7 +187,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
   const [history, setHistory] = useState<TelemetryHistory>(EMPTY_HIST);
-  const [rfStats, setRfStats] = useState<RfSessionStats>(EMPTY_RF_STATS);
+  const [rfWindow, setRfWindow] = useState<RfWindowSample[]>([]);
+  const rfStats = useMemo(() => computeRfStats(rfWindow), [rfWindow]);
   const [ubusEvents, setUbusEvents] = useState<UbusEvent[]>([]);
   const [presets, setPresets] = useState<PresetItem[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
@@ -330,36 +366,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const hasDlMod = Boolean(dlModName && VALID_MOD_KEYS.has(dlModName));
       const hasUlMod = Boolean(ulModName && VALID_MOD_KEYS.has(ulModName));
       if (riVal != null || hasDlMod || hasUlMod) {
-        setRfStats((prev) => {
-          const rankCounts = { ...prev.rankCounts };
-          let rankSamples = prev.rankSamples;
-          if (riVal != null) {
-            const k = riVal as 1 | 2 | 3 | 4;
-            rankCounts[k] = (rankCounts[k] || 0) + 1;
-            rankSamples += 1;
-          }
-          const dlModCounts = { ...prev.dlModCounts };
-          let dlModSamples = prev.dlModSamples;
-          if (hasDlMod && dlModName) {
-            const mk = dlModName as ModNameKey;
-            dlModCounts[mk] = (dlModCounts[mk] || 0) + 1;
-            dlModSamples += 1;
-          }
-          const ulModCounts = { ...prev.ulModCounts };
-          let ulModSamples = prev.ulModSamples;
-          if (hasUlMod && ulModName) {
-            const mk = ulModName as ModNameKey;
-            ulModCounts[mk] = (ulModCounts[mk] || 0) + 1;
-            ulModSamples += 1;
-          }
-          return {
-            rankCounts,
-            rankSamples,
-            dlModCounts,
-            dlModSamples,
-            ulModCounts,
-            ulModSamples,
-          };
+        const sampleTs = typeof tel.ts === 'number' && Number.isFinite(tel.ts) ? tel.ts : Date.now() / 1000;
+        const entry: RfWindowSample = {
+          ts: sampleTs,
+          ri: riVal != null ? (riVal as 1 | 2 | 3 | 4) : null,
+          dlMod: hasDlMod && dlModName ? (dlModName as ModNameKey) : null,
+          ulMod: hasUlMod && ulModName ? (ulModName as ModNameKey) : null,
+        };
+        setRfWindow((prev) => {
+          const cutoff = sampleTs - RF_WINDOW_SEC;
+          const filtered = prev.filter((s) => s.ts >= cutoff && s.ts <= sampleTs + 5);
+          filtered.push(entry);
+          return filtered.length > RF_WINDOW_MAX_SAMPLES
+            ? filtered.slice(-RF_WINDOW_MAX_SAMPLES)
+            : filtered;
         });
       }
     },
@@ -604,7 +624,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const clearUbusEvents = useCallback(() => setUbusEvents([]), []);
-  const resetRfStats = useCallback(() => setRfStats(EMPTY_RF_STATS), []);
+  const resetRfStats = useCallback(() => setRfWindow([]), []);
 
   return (
     <AppContext.Provider

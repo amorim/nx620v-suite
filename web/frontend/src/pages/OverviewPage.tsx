@@ -105,7 +105,7 @@ export const OverviewPage: React.FC = () => {
     notify,
   } = useApp();
 
-  const [chartMode, setChartMode] = useState<'rf' | 'temp' | 'mod'>('rf');
+  const [chartMode, setChartMode] = useState<'rf' | 'temp'>('rf');
 
   const srv = telemetry?.serving;
   const ca = telemetry?.ca;
@@ -812,7 +812,6 @@ export const OverviewPage: React.FC = () => {
                   >
                     <ToggleButton value="rf">{t('overview.rfChart')}</ToggleButton>
                     <ToggleButton value="temp">{t('overview.thermalChart')}</ToggleButton>
-                    <ToggleButton value="mod">{t('overview.modChart')}</ToggleButton>
                   </ToggleButtonGroup>
                   <IconButton size="small" onClick={refreshNow}>
                     <RefreshRoundedIcon fontSize="small" />
@@ -821,27 +820,15 @@ export const OverviewPage: React.FC = () => {
               }
             />
             <CardContent>
-              {chartMode === 'mod' ? (
-                <ModulationRankChart
-                  labels={history.labels}
-                  dlMod={history.dlMod}
-                  ulMod={history.ulMod}
-                  ri={history.ri}
-                  dlMcs={history.dlMcs}
-                  ulMcs={history.ulMcs}
-                  height={205}
-                />
-              ) : (
-                <Box sx={{ height: 205 }}>
-                  <Line data={chartData} options={chartOptions} />
-                </Box>
-              )}
+              <Box sx={{ height: 205 }}>
+                <Line data={chartData} options={chartOptions} />
+              </Box>
             </CardContent>
           </Card>
         </Grid>
       </Grid>
 
-      {/* Row 2.5: Efira/NSG-style Rank Index & Modulation Shift Card */}
+      {/* Row 2.5: Rank Index & Modulation Shift Card */}
       <Card>
         <CardHeader
           title={
@@ -905,7 +892,11 @@ export const OverviewPage: React.FC = () => {
           <Grid container spacing={2} alignItems="center">
             <Grid size={{ xs: 12, md: 5 }}>
               <Stack spacing={1.25}>
-                <RankDistributionBars dist={liveRankDist} title={t('overview.rankDistTitle')} />
+                <RankDistributionBars
+                  dist={liveRankDist}
+                  title={t('overview.rankDistTitle')}
+                  windowLabel={`${rfStats.windowSec}s`}
+                />
                 <Stack spacing={0.5}>
                   <ModulationDistributionChips label="DL Mod" dist={liveDlModDist} />
                   <ModulationDistributionChips label="UL Mod" dist={liveUlModDist} />

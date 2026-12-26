@@ -27,7 +27,8 @@ export const RankDistributionBars: React.FC<{
   dist: RankDistribution | null | undefined;
   title?: string;
   compact?: boolean;
-}> = ({ dist, title, compact = false }) => {
+  windowLabel?: string;
+}> = ({ dist, title, compact = false, windowLabel }) => {
   const theme = useTheme();
   const samples = dist?.samples ?? 0;
   const rows: Array<{ rank: '1' | '2' | '3' | '4'; label: string; color: string }> = [
@@ -46,7 +47,7 @@ export const RankDistributionBars: React.FC<{
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
             {samples > 0
-              ? `Avg RI ${dist?.avg_rank != null ? dist.avg_rank.toFixed(2) : '—'} · Max R${dist?.max_rank ?? '—'} · ${samples} smp`
+              ? `Avg RI ${dist?.avg_rank != null ? dist.avg_rank.toFixed(2) : '—'} · Max R${dist?.max_rank ?? '—'} · ${windowLabel ? `${windowLabel} (${samples} smp)` : `${samples} smp`}`
               : '—'}
           </Typography>
         </Stack>
