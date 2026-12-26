@@ -37,6 +37,14 @@ import ShowChartRoundedIcon from '@mui/icons-material/ShowChartRounded';
 import CellTowerRoundedIcon from '@mui/icons-material/CellTowerRounded';
 import PlaceRoundedIcon from '@mui/icons-material/PlaceRounded';
 import SpeedRoundedIcon from '@mui/icons-material/SpeedRounded';
+import GraphicEqRoundedIcon from '@mui/icons-material/GraphicEqRounded';
+import RestartAltRoundedIcon from '@mui/icons-material/RestartAltRounded';
+import {
+  ModulationDistributionChips,
+  ModulationRankChart,
+  RankDistributionBars,
+} from '../components/RfModulationWidgets';
+import type { ModDistribution, RankDistribution } from '../types/api';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -83,6 +91,8 @@ export const OverviewPage: React.FC = () => {
   const {
     telemetry,
     history,
+    rfStats,
+    resetRfStats,
     sessions,
     setSessions,
     setRecordingId,
@@ -95,7 +105,7 @@ export const OverviewPage: React.FC = () => {
     notify,
   } = useApp();
 
-  const [chartMode, setChartMode] = useState<'rf' | 'temp'>('rf');
+  const [chartMode, setChartMode] = useState<'rf' | 'temp' | 'mod'>('rf');
 
   const srv = telemetry?.serving;
   const ca = telemetry?.ca;
@@ -124,11 +134,60 @@ export const OverviewPage: React.FC = () => {
     const riVal = ca?.ri ?? wc?.RI;
     if (cqiVal != null && cqiVal !== '' && cqiVal !== '0') parts.push(`CQI ${cqiVal}`);
     if (riVal != null && riVal !== '' && riVal !== '0') parts.push(`RI ${riVal}`);
+    if (ca?.dl_mod_name || ca?.ul_mod_name) {
+      parts.push(`Mod ${ca.dl_mod_name ?? '-'}/${ca.ul_mod_name ?? '-'}`);
+    } else if (wc?.downlinkModType) {
+      parts.push(`${wc.downlinkModType}/${wc.uplinkModType ?? '-'}`);
+    }
+    if (ca?.dl_mcs != null || ca?.ul_mcs != null) parts.push(`MCS ${ca.dl_mcs ?? '-'}/${ca.ul_mcs ?? '-'}`);
+    if (ca?.dl_prb != null) parts.push(`PRB ${ca.dl_prb}`);
     if (ca?.scs_khz) parts.push(`SCS ${ca.scs_khz} kHz`);
     if (ca?.tx_pwr != null) parts.push(`TX ${ca.tx_pwr} dBm`);
-    if (wc?.downlinkModType) parts.push(`${wc.downlinkModType}/${wc.uplinkModType ?? '-'}`);
     return parts.length ? parts.join(' · ') : undefined;
   }, [ca, wc]);
+
+  const liveRankDist = useMemo<RankDistribution>(() => {
+    const n = rfStats.rankSamples;
+    const c = rfStats.rankCounts;
+    const weighted = c[1] * 1 + c[2] * 2 + c[3] * 3 + c[4] * 4;
+    const maxR = c[4] > 0 ? 4 : c[3] > 0 ? 3 : c[2] > 0 ? 2 : c[1] > 0 ? 1 : null;
+    return {
+      '1': n > 0 ? (100 * c[1]) / n : 0,
+      '2': n > 0 ? (100 * c[2]) / n : 0,
+      '3': n > 0 ? (100 * c[3]) / n : 0,
+      '4': n > 0 ? (100 * c[4]) / n : 0,
+      counts: { '1': c[1], '2': c[2], '3': c[3], '4': c[4] },
+      samples: n,
+      avg_rank: n > 0 ? weighted / n : null,
+      max_rank: maxR,
+    };
+  }, [rfStats]);
+
+  const liveDlModDist = useMemo<ModDistribution>(() => {
+    const n = rfStats.dlModSamples;
+    const c = rfStats.dlModCounts;
+    return {
+      BPSK: n > 0 ? (100 * c.BPSK) / n : 0,
+      QPSK: n > 0 ? (100 * c.QPSK) / n : 0,
+      '16QAM': n > 0 ? (100 * c['16QAM']) / n : 0,
+      '64QAM': n > 0 ? (100 * c['64QAM']) / n : 0,
+      '256QAM': n > 0 ? (100 * c['256QAM']) / n : 0,
+      samples: n,
+    };
+  }, [rfStats]);
+
+  const liveUlModDist = useMemo<ModDistribution>(() => {
+    const n = rfStats.ulModSamples;
+    const c = rfStats.ulModCounts;
+    return {
+      BPSK: n > 0 ? (100 * c.BPSK) / n : 0,
+      QPSK: n > 0 ? (100 * c.QPSK) / n : 0,
+      '16QAM': n > 0 ? (100 * c['16QAM']) / n : 0,
+      '64QAM': n > 0 ? (100 * c['64QAM']) / n : 0,
+      '256QAM': n > 0 ? (100 * c['256QAM']) / n : 0,
+      samples: n,
+    };
+  }, [rfStats]);
 
   const cellScore = useMemo<number | null>(() => {
     if (!srv) return null;
@@ -753,6 +812,7 @@ export const OverviewPage: React.FC = () => {
                   >
                     <ToggleButton value="rf">{t('overview.rfChart')}</ToggleButton>
                     <ToggleButton value="temp">{t('overview.thermalChart')}</ToggleButton>
+                    <ToggleButton value="mod">{t('overview.modChart')}</ToggleButton>
                   </ToggleButtonGroup>
                   <IconButton size="small" onClick={refreshNow}>
                     <RefreshRoundedIcon fontSize="small" />
@@ -761,13 +821,114 @@ export const OverviewPage: React.FC = () => {
               }
             />
             <CardContent>
-              <Box sx={{ height: 205 }}>
-                <Line data={chartData} options={chartOptions} />
-              </Box>
+              {chartMode === 'mod' ? (
+                <ModulationRankChart
+                  labels={history.labels}
+                  dlMod={history.dlMod}
+                  ulMod={history.ulMod}
+                  ri={history.ri}
+                  dlMcs={history.dlMcs}
+                  ulMcs={history.ulMcs}
+                  height={205}
+                />
+              ) : (
+                <Box sx={{ height: 205 }}>
+                  <Line data={chartData} options={chartOptions} />
+                </Box>
+              )}
             </CardContent>
           </Card>
         </Grid>
       </Grid>
+
+      {/* Row 2.5: Efira/NSG-style Rank Index & Modulation Shift Card */}
+      <Card>
+        <CardHeader
+          title={
+            <Stack direction="row" spacing={0.75} alignItems="center">
+              <GraphicEqRoundedIcon sx={{ fontSize: 18, color: 'primary.main' }} />
+              <span>{t('overview.rankModTitle')}</span>
+            </Stack>
+          }
+          action={
+            <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+              {(ca?.ri ?? srv?.ri) != null && (
+                <Chip
+                  size="small"
+                  color={(ca?.ri ?? srv?.ri ?? 0) >= 3 ? 'success' : 'primary'}
+                  label={`RI R${ca?.ri ?? srv?.ri} (${ca?.ri ?? srv?.ri}×${ca?.ri ?? srv?.ri})`}
+                  sx={{ fontFamily: theme.m3.monoFont, fontWeight: 700 }}
+                />
+              )}
+              {(ca?.dl_mod_name ?? srv?.dl_mod_name) && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  color="primary"
+                  label={`DL ${ca?.dl_mod_name ?? srv?.dl_mod_name}${ca?.dl_mcs != null ? ` · MCS ${ca.dl_mcs}` : ''}`}
+                  sx={{ fontFamily: theme.m3.monoFont }}
+                />
+              )}
+              {(ca?.ul_mod_name ?? srv?.ul_mod_name) && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`UL ${ca?.ul_mod_name ?? srv?.ul_mod_name}${ca?.ul_mcs != null ? ` · MCS ${ca.ul_mcs}` : ''}`}
+                  sx={{ fontFamily: theme.m3.monoFont }}
+                />
+              )}
+              {(ca?.cqi ?? srv?.cqi) != null && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`CQI ${ca?.cqi ?? srv?.cqi}`}
+                  sx={{ fontFamily: theme.m3.monoFont }}
+                />
+              )}
+              {ca?.dl_prb != null && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`PRB ${ca.dl_prb}`}
+                  sx={{ fontFamily: theme.m3.monoFont }}
+                />
+              )}
+              <Tooltip title={t('overview.resetStats')}>
+                <IconButton size="small" onClick={resetRfStats}>
+                  <RestartAltRoundedIcon fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            </Stack>
+          }
+        />
+        <CardContent sx={{ pt: 0 }}>
+          <Grid container spacing={2} alignItems="center">
+            <Grid size={{ xs: 12, md: 5 }}>
+              <Stack spacing={1.25}>
+                <RankDistributionBars dist={liveRankDist} title={t('overview.rankDistTitle')} />
+                <Stack spacing={0.5}>
+                  <ModulationDistributionChips label="DL Mod" dist={liveDlModDist} />
+                  <ModulationDistributionChips label="UL Mod" dist={liveUlModDist} />
+                </Stack>
+              </Stack>
+            </Grid>
+            <Grid size={{ xs: 12, md: 7 }}>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }} display="block" mb={0.5}>
+                {t('overview.modShiftTitle')}
+              </Typography>
+              <ModulationRankChart
+                labels={history.labels}
+                dlMod={history.dlMod}
+                ulMod={history.ulMod}
+                ri={history.ri}
+                dlMcs={history.dlMcs}
+                ulMcs={history.ulMcs}
+                height={185}
+              />
+            </Grid>
+          </Grid>
+        </CardContent>
+      </Card>
 
       {/* Row 3: Cells Table */}
       <Card>

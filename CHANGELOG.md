@@ -4,6 +4,22 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## 2026-12-26 — Speedtest avançado (LAN autodetectada, persistência de servidor, histórico expansível com gráficos) e Rank Index / Modulação estilo Efira/NSG
+
+### Adicionado & Melhorado (`web/backend/modem_service.py`, `speedtest_service.py`, `db.py`, `app.py`, `web/frontend/`)
+- **Rank Index (% tempo em R1–R4) e Mudança de Modulação estilo Efira/NSG no Dashboard e no Speedtest WAN:**
+  - `modem_service.parse_edmfapp_ca()` agora decodifica integralmente as colunas de modulação e MCS do `AT+EDMFAPP=6,4` (validadas contra a tabela 256QAM da 3GPP TS 38.214): `ri` (DL Rank 1–4), `ul_ri`, `dl_mod`/`dl_mod_name`, `ul_mod`/`ul_mod_name` (`BPSK → QPSK → 16QAM → 64QAM → 256QAM`), `dl_mcs`, `ul_mcs`, `dl_prb` e `cqi`.
+  - **Dashboard (`OverviewPage.tsx`, `AppContext.tsx`, `RfModulationWidgets.tsx`):** novo card **Rank Index & Modulação (Efira/NSG)** com barras percentuais acumuladas de tempo em **R1 (1×1), R2 (2×2), R3 (3×3), R4 (4×4)**, chips de distribuição percentual de modulação DL/UL, gráfico em degrau de mudança de modulação + Rank Index ao vivo (com tooltip de MCS) e 3ª opção `RI / Mod.` no gráfico de telemetria ao vivo. Cadência AT ajustada para `5 s` na aba Visão Geral.
+  - **Sampler RF/Térmico de 1 s durante Speedtest WAN (`speedtest_service.py`):** coleta `AT+EDMFAPP=6,4`, `AT+EDMFAPP=6,10` e `/sys/class/thermal/thermal_zone*` em paralelo ao teste Ookla, emitindo eventos SSE `rf_sample` ao vivo e gravando `rf_timeline`, `rank_distribution`, `dl_mod_distribution`, `ul_mod_distribution` e `thermal_profile` (SoC/PA início → pico → fim) no SQLite.
+- **Autodetecção da interface LAN no Speedtest (`speedtest_service.py`, `app.py`, `SpeedtestPage.tsx`):**
+  - Removido o seletor manual de interface (`rai0`/`ra0`) do bloco LAN; `detect_lan_client_interface()` cruza IP local + `/proc/net/arp` + `brctl showmacs br0` + `brctl show` para identificar automaticamente se o cliente está em **Wi-Fi 5 GHz (`rai0`)**, **Wi-Fi 2.4 GHz (`ra0`)** ou **Ethernet (`eth0`/`eth1`)**, exibindo chip informativo e pulando `iwpriv` quando Ethernet.
+- **Persistência do último servidor Ookla + "Automático" sempre em 1º (`db.py`, `app.py`, `SpeedtestPage.tsx`):**
+  - Nova configuração `speedtest_last_server_json` em SQLite e endpoint `POST /api/speedtest/server-pref`: o último servidor escolhido fica salvo e pré-selecionado automaticamente nos testes seguintes até o usuário trocar ou selecionar **Automático (melhor servidor próximo)** (sempre fixado como 1º item da lista).
+- **Histórico expansível com gráficos completos (`SpeedtestPage.tsx`):**
+  - Cada linha da tabela de histórico agora possui dropdown expansível exibindo curva de throughput DL/UL, gráfico de perfil térmico + RF (SoC °C, PA/Wi-Fi °C, SINR, RSRP), barras de % Rank Index R1–R4, chips de modulação DL/UL, gráfico de mudança de modulação & Rank (WAN) e métricas Wi-Fi PER / B/MPDU / `stainfo` (LAN).
+
+---
+
 ## 2026-12-26 — Refinamento `E1` do Wi-Fi 160 MHz (apenas `0x197=0x00`, preservação dos trims eFuse de fábrica e `TxBurst=0`)
 
 ### Melhorado (`web/backend/wifi_service.py`, `cli/nx620v_suite.py`, `web/frontend/src/pages/WifiPage.tsx`, `docs/`)

@@ -43,8 +43,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 try:
-    from .ssh_session import PersistentSSHBridge, _create_askpass_file, _remove_askpass_file, _ssh_cmd
+    from .ssh_session import MP_CLNT_CLEANUP_SH, PersistentSSHBridge, _create_askpass_file, _remove_askpass_file, _ssh_cmd
+    from .modem_service import EDMFAPP_MOD_NAMES, parse_edmfapp_ca
 except ImportError:
+    MP_CLNT_CLEANUP_SH = ""
+    EDMFAPP_MOD_NAMES = {0: "BPSK", 1: "QPSK", 2: "16QAM", 3: "64QAM", 4: "256QAM"}
+    parse_edmfapp_ca = None  # type: ignore[assignment]
     # Modo standalone quando carregado via importlib por cli/nx620v_suite.py (stdlib pura)
     PersistentSSHBridge = Any  # type: ignore[misc,assignment]
 
@@ -667,17 +671,22 @@ def _parse_stainfo_lines(raw: str) -> List[Dict[str, Any]]:
 
 
 def _sample_stat_and_cpu(run_shell_fn: Callable[[str, float], str], iface: str) -> Tuple[Dict[str, Any], List[int]]:
-    raw = run_shell_fn(
-        f'_c=""; read -r _c < /proc/stat 2>/dev/null; echo "$_c"; echo __NXST__; /usr/sbin/iwpriv {iface} stat 2>&1',
-        8.0,
-    )
-    parts = raw.split("__NXST__", 1)
-    cpu = _parse_cpu_line(parts[0])
-    st = _parse_stat_counters(parts[1] if len(parts) > 1 else "")
-    return st, cpu
+    if iface in ("rai0", "ra0"):
+        raw = run_shell_fn(
+            f'_c=""; read -r _c < /proc/stat 2>/dev/null; echo "$_c"; echo __NXST__; /usr/sbin/iwpriv {iface} stat 2>&1',
+            8.0,
+        )
+        parts = raw.split("__NXST__", 1)
+        cpu = _parse_cpu_line(parts[0])
+        st = _parse_stat_counters(parts[1] if len(parts) > 1 else "")
+        return st, cpu
+    raw = run_shell_fn('_c=""; read -r _c < /proc/stat 2>/dev/null; echo "$_c"', 6.0)
+    return {}, _parse_cpu_line(raw)
 
 
 def _sample_stainfo(run_shell_fn: Callable[[str, float], str], iface: str) -> str:
+    if iface not in ("rai0", "ra0"):
+        return ""
     mark = f"NXSPD_{uuid.uuid4().hex[:6]}"
     raw = run_shell_fn(
         f'echo "{mark}" > /dev/kmsg 2>/dev/null || true; '
@@ -685,6 +694,246 @@ def _sample_stainfo(run_shell_fn: Callable[[str, float], str], iface: str) -> st
         10.0,
     )
     return raw.rsplit(mark, 1)[-1].strip() if mark in raw else raw.strip()
+
+
+def _resolve_local_ip_to_router(router_host: str, client_ip: str = "") -> str:
+    ip = (client_ip or "").strip()
+    if ip and ip not in ("127.0.0.1", "::1", "localhost"):
+        return ip
+    s: Optional[socket.socket] = None
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect((router_host, DEFAULT_SPEEDD_PORT))
+        return s.getsockname()[0]
+    except OSError:
+        return ""
+    finally:
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+
+def detect_lan_client_interface(
+    ssh_bridge: PersistentSSHBridge,
+    client_ip: str = "",
+) -> Dict[str, Any]:
+    """
+    Detecta automaticamente por qual interface do NX620v o cliente está conectado
+    (`rai0` Wi-Fi 5 GHz, `ra0` Wi-Fi 2.4 GHz ou `eth0` Ethernet) cruzando ARP + FDB `br0`.
+    """
+    pc_ip = _resolve_local_ip_to_router(getattr(ssh_bridge, "host", "192.168.1.1"), client_ip)
+    fallback = {
+        "iface": "rai0",
+        "kind": "wifi_5g",
+        "label": "Wi-Fi 5 GHz (rai0)",
+        "client_ip": pc_ip,
+        "client_mac": "",
+        "detected": False,
+    }
+    try:
+        raw = ssh_bridge.run_shell(
+            'export PATH=/sbin:/usr/sbin:/bin:/usr/bin; '
+            'echo "__ARP__"; cat /proc/net/arp 2>/dev/null; '
+            'echo "__MACS__"; brctl showmacs br0 2>/dev/null; '
+            'echo "__BRSHOW__"; brctl show 2>/dev/null; '
+            'echo "__IFUP__"; '
+            'for i in rai0 ra0 eth0 eth1; do '
+            '  [ -d "/sys/class/net/$i" ] || continue; '
+            '  _f=""; _m=""; read -r _f < "/sys/class/net/$i/flags" 2>/dev/null; '
+            '  read -r _m < "/sys/class/net/$i/address" 2>/dev/null; '
+            '  echo "$i:$_f:$_m"; '
+            'done',
+            timeout=8.0,
+            retry=True,
+        )
+    except Exception:
+        return fallback
+
+    def _sec(tag: str) -> str:
+        m = re.search(rf"__{tag}__\s*\n(.*?)(?=\n__[A-Z]+__|\Z)", raw, re.S)
+        return m.group(1) if m else ""
+
+    pc_mac = ""
+    for ln in _sec("ARP").splitlines():
+        parts = ln.split()
+        if len(parts) >= 4 and parts[0] == pc_ip and re.fullmatch(r"[0-9a-fA-F:]{17}", parts[3]):
+            pc_mac = parts[3].lower()
+            break
+
+    # Ordem de portas do br0 em `brctl show` (1-based)
+    br_ifaces: List[str] = []
+    in_br0 = False
+    for ln in _sec("BRSHOW").splitlines():
+        if ln.startswith("br0"):
+            in_br0 = True
+            cols = ln.split()
+            if len(cols) >= 4:
+                br_ifaces.append(cols[3].strip())
+        elif in_br0:
+            if ln and not ln[0].isspace():
+                break
+            tok = ln.strip()
+            if tok:
+                br_ifaces.append(tok)
+
+    # MACs locais por porta no FDB e porta do cliente
+    client_port: Optional[int] = None
+    port_local_mac: Dict[int, str] = {}
+    for ln in _sec("MACS").splitlines():
+        parts = ln.split()
+        if len(parts) >= 3 and parts[0].isdigit():
+            pno = int(parts[0])
+            mac = parts[1].lower()
+            is_local = parts[2].lower() == "yes"
+            if is_local and pno not in port_local_mac:
+                port_local_mac[pno] = mac
+            elif not is_local and pc_mac and mac == pc_mac:
+                client_port = pno
+
+    if_macs: Dict[str, str] = {}
+    if_up: Dict[str, bool] = {}
+    for ln in _sec("IFUP").splitlines():
+        parts = ln.strip().split(":", 2)
+        if len(parts) == 3:
+            name, fl_s, mac_s = parts
+            if_macs[name] = mac_s.lower()
+            try:
+                if_up[name] = (int(fl_s, 0) & 1) != 0
+            except ValueError:
+                if_up[name] = False
+
+    resolved_if = ""
+    if client_port is not None:
+        if 1 <= client_port <= len(br_ifaces):
+            resolved_if = br_ifaces[client_port - 1]
+        elif client_port in port_local_mac:
+            lmac = port_local_mac[client_port]
+            for nm in ("rai0", "ra0", "eth0", "eth1"):
+                if if_macs.get(nm) == lmac and if_up.get(nm, True):
+                    resolved_if = nm
+                    break
+
+    if not resolved_if:
+        if if_up.get("rai0"):
+            resolved_if = "rai0"
+        elif if_up.get("ra0"):
+            resolved_if = "ra0"
+        else:
+            resolved_if = "eth0"
+
+    if resolved_if.startswith("rai"):
+        return {"iface": "rai0", "kind": "wifi_5g", "label": "Wi-Fi 5 GHz (rai0)", "client_ip": pc_ip, "client_mac": pc_mac, "detected": client_port is not None}
+    if resolved_if.startswith("ra"):
+        return {"iface": "ra0", "kind": "wifi_2g", "label": "Wi-Fi 2.4 GHz (ra0)", "client_ip": pc_ip, "client_mac": pc_mac, "detected": client_port is not None}
+    eth_name = "eth1" if resolved_if.startswith("eth1") else "eth0"
+    return {"iface": eth_name, "kind": "ethernet", "label": f"Ethernet ({eth_name})", "client_ip": pc_ip, "client_mac": pc_mac, "detected": client_port is not None}
+
+
+def _read_thermal_snapshot_shell(run_shell_fn: Callable[[str, float], str]) -> Dict[str, Optional[float]]:
+    raw = run_shell_fn(
+        'for _z in /sys/class/thermal/thermal_zone*; do '
+        '[ -d "$_z" ] || continue; _t=""; _v=""; '
+        'read -r _t < "$_z/type" 2>/dev/null; read -r _v < "$_z/temp" 2>/dev/null; '
+        'echo "$_t:$_v"; done',
+        6.0,
+    )
+    return _parse_thermal_lines(raw)
+
+
+def _parse_thermal_lines(raw: str) -> Dict[str, Optional[float]]:
+    temps: Dict[str, float] = {}
+    for ln in (raw or "").splitlines():
+        if ":" not in ln:
+            continue
+        k, v = ln.split(":", 1)
+        k = k.strip()
+        v = v.strip()
+        if not k or not re.fullmatch(r"-?\d+", v):
+            continue
+        iv = int(v)
+        c = round(iv / 1000.0, 1) if abs(iv) >= 1000 else round(float(iv), 1)
+        if -20.0 <= c <= 140.0:
+            temps[k] = c
+    pa_vals = [temps[k] for k in ("nrpa_ntc", "ltepa_ntc", "md_5g", "md_4g") if k in temps]
+    peak_vals = [v for v in temps.values()]
+    return {
+        "soc_temp": temps.get("soc_max"),
+        "pa5_temp": temps.get("nrpa_ntc"),
+        "pa4_temp": temps.get("ltepa_ntc"),
+        "md5_temp": temps.get("md_5g"),
+        "pa_temp": round(max(pa_vals), 1) if pa_vals else None,
+        "peak_temp": round(max(peak_vals), 1) if peak_vals else None,
+    }
+
+
+def _summarize_rf_timeline(samples: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Calcula distribuição % de Rank Index (1..4), modulações DL/UL e perfil térmico."""
+    ri_counts = {1: 0, 2: 0, 3: 0, 4: 0}
+    ri_vals: List[int] = []
+    dl_mod_counts: Dict[str, int] = {"BPSK": 0, "QPSK": 0, "16QAM": 0, "64QAM": 0, "256QAM": 0}
+    ul_mod_counts: Dict[str, int] = {"BPSK": 0, "QPSK": 0, "16QAM": 0, "64QAM": 0, "256QAM": 0}
+    soc_list: List[float] = []
+    pa_list: List[float] = []
+    peak_list: List[float] = []
+
+    for s in samples:
+        ri = s.get("ri")
+        if isinstance(ri, int) and 1 <= ri <= 4:
+            ri_counts[ri] += 1
+            ri_vals.append(ri)
+        dm = s.get("dl_mod_name")
+        if dm in dl_mod_counts:
+            dl_mod_counts[dm] += 1
+        um = s.get("ul_mod_name")
+        if um in ul_mod_counts:
+            ul_mod_counts[um] += 1
+        if isinstance(s.get("soc_temp"), (int, float)):
+            soc_list.append(float(s["soc_temp"]))
+        if isinstance(s.get("pa_temp"), (int, float)):
+            pa_list.append(float(s["pa_temp"]))
+        if isinstance(s.get("peak_temp"), (int, float)):
+            peak_list.append(float(s["peak_temp"]))
+
+    ri_total = len(ri_vals)
+    rank_dist = {
+        "1": round(100.0 * ri_counts[1] / ri_total, 1) if ri_total else 0.0,
+        "2": round(100.0 * ri_counts[2] / ri_total, 1) if ri_total else 0.0,
+        "3": round(100.0 * ri_counts[3] / ri_total, 1) if ri_total else 0.0,
+        "4": round(100.0 * ri_counts[4] / ri_total, 1) if ri_total else 0.0,
+        "counts": {str(k): v for k, v in ri_counts.items()},
+        "samples": ri_total,
+        "avg_rank": round(sum(ri_vals) / ri_total, 2) if ri_total else None,
+        "max_rank": max(ri_vals) if ri_vals else None,
+    }
+
+    dl_m_tot = sum(dl_mod_counts.values())
+    ul_m_tot = sum(ul_mod_counts.values())
+    dl_mod_dist = {
+        **{k: (round(100.0 * v / dl_m_tot, 1) if dl_m_tot else 0.0) for k, v in dl_mod_counts.items()},
+        "samples": dl_m_tot,
+    }
+    ul_mod_dist = {
+        **{k: (round(100.0 * v / ul_m_tot, 1) if ul_m_tot else 0.0) for k, v in ul_mod_counts.items()},
+        "samples": ul_m_tot,
+    }
+
+    thermal_profile = {
+        "start_soc": soc_list[0] if soc_list else None,
+        "peak_soc": max(soc_list) if soc_list else None,
+        "end_soc": soc_list[-1] if soc_list else None,
+        "start_pa": pa_list[0] if pa_list else None,
+        "peak_pa": max(pa_list) if pa_list else None,
+        "end_pa": pa_list[-1] if pa_list else None,
+        "peak_overall": max(peak_list) if peak_list else None,
+    }
+    return {
+        "rank_distribution": rank_dist,
+        "dl_mod_distribution": dl_mod_dist,
+        "ul_mod_distribution": ul_mod_dist,
+        "thermal_profile": thermal_profile,
+    }
 
 
 def run_lan_speedtest(
@@ -704,8 +953,11 @@ def run_lan_speedtest(
     clean_mode = (mode or "both").strip().lower()
     if clean_mode not in ("both", "dl", "ul"):
         raise ValueError("Modo inválido: use 'both', 'dl' ou 'ul'.")
-    if iface not in ("rai0", "ra0"):
-        raise ValueError("Interface inválida: use 'rai0' (5 GHz) ou 'ra0' (2.4 GHz).")
+    clean_iface = (iface or "rai0").strip()
+    if clean_iface not in ("rai0", "ra0", "eth0", "eth1"):
+        raise ValueError("Interface inválida: use 'rai0', 'ra0', 'eth0' ou 'eth1'.")
+    iface = clean_iface
+    is_wifi = iface in ("rai0", "ra0")
     secs = max(2, min(15, int(duration_secs or 5)))
     n_streams = max(1, min(8, int(streams or 4)))
 
@@ -740,6 +992,11 @@ def run_lan_speedtest(
                 dl_block: Optional[Dict[str, Any]] = None
                 ul_block: Optional[Dict[str, Any]] = None
                 sta_clients: List[Dict[str, Any]] = []
+                therm_start = _read_thermal_snapshot_shell(run_shell_fn)
+                lan_t0 = time.perf_counter()
+                rf_timeline: List[Dict[str, Any]] = [
+                    {"t_s": 0.0, "phase": "ping", "soc_temp": therm_start.get("soc_temp"), "peak_temp": therm_start.get("peak_temp")}
+                ]
 
                 if clean_mode in ("both", "dl"):
                     if cancel_event and cancel_event.is_set():
@@ -763,10 +1020,18 @@ def run_lan_speedtest(
                     if cancel_event and cancel_event.is_set():
                         raise SpeedtestError("Teste cancelado pelo usuário.")
                     st_post, cpu_post = _sample_stat_and_cpu(run_shell_fn, iface)
+                    th_dl = _read_thermal_snapshot_shell(run_shell_fn)
+                    rf_timeline.append({
+                        "t_s": round(time.perf_counter() - lan_t0, 1),
+                        "phase": "download",
+                        "soc_temp": th_dl.get("soc_temp"),
+                        "wifi_temp": st_post.get("temp_c"),
+                        "peak_temp": max([x for x in (th_dl.get("peak_temp"), st_post.get("temp_c")) if x is not None], default=None),
+                    })
                     d_tx_ok = max(0, (st_post.get("tx_success") or 0) - (st_pre.get("tx_success") or 0))
                     d_tx_fail = max(0, (st_post.get("tx_fail") or 0) - (st_pre.get("tx_fail") or 0))
-                    tx_per = round(100.0 * d_tx_fail / (d_tx_ok + d_tx_fail), 2) if (d_tx_ok + d_tx_fail) > 0 else None
-                    b_per_mpdu = round(burst["bytes"] / d_tx_ok, 1) if (burst["bytes"] > 0 and d_tx_ok > 0) else None
+                    tx_per = round(100.0 * d_tx_fail / (d_tx_ok + d_tx_fail), 2) if (is_wifi and (d_tx_ok + d_tx_fail) > 0) else None
+                    b_per_mpdu = round(burst["bytes"] / d_tx_ok, 1) if (is_wifi and burst["bytes"] > 0 and d_tx_ok > 0) else None
                     if isinstance(burst.get("midpoint"), str):
                         sta_clients = _parse_stainfo_lines(burst["midpoint"])
                     dl_block = {
@@ -806,9 +1071,17 @@ def run_lan_speedtest(
                     if cancel_event and cancel_event.is_set():
                         raise SpeedtestError("Teste cancelado pelo usuário.")
                     st_post, cpu_post = _sample_stat_and_cpu(run_shell_fn, iface)
+                    th_ul = _read_thermal_snapshot_shell(run_shell_fn)
+                    rf_timeline.append({
+                        "t_s": round(time.perf_counter() - lan_t0, 1),
+                        "phase": "upload",
+                        "soc_temp": th_ul.get("soc_temp"),
+                        "wifi_temp": st_post.get("temp_c"),
+                        "peak_temp": max([x for x in (th_ul.get("peak_temp"), st_post.get("temp_c")) if x is not None], default=None),
+                    })
                     d_rx_ok = max(0, (st_post.get("rx_success") or 0) - (st_pre.get("rx_success") or 0))
                     d_rx_crc = max(0, (st_post.get("rx_crc") or 0) - (st_pre.get("rx_crc") or 0))
-                    rx_per = round(100.0 * d_rx_crc / (d_rx_ok + d_rx_crc), 2) if (d_rx_ok + d_rx_crc) > 0 else None
+                    rx_per = round(100.0 * d_rx_crc / (d_rx_ok + d_rx_crc), 2) if (is_wifi and (d_rx_ok + d_rx_crc) > 0) else None
                     if not sta_clients and isinstance(burst.get("midpoint"), str):
                         sta_clients = _parse_stainfo_lines(burst["midpoint"])
                     ul_block = {
@@ -825,10 +1098,21 @@ def run_lan_speedtest(
                         "curve": burst.get("curve", []),
                     }
 
+                soc_vals = [x["soc_temp"] for x in rf_timeline if x.get("soc_temp") is not None]
+                wifi_vals = [x["wifi_temp"] for x in rf_timeline if x.get("wifi_temp") is not None]
+                peak_vals = [x["peak_temp"] for x in rf_timeline if x.get("peak_temp") is not None]
+                thermal_profile = {
+                    "start_soc": soc_vals[0] if soc_vals else None,
+                    "peak_soc": max(soc_vals) if soc_vals else None,
+                    "end_soc": soc_vals[-1] if soc_vals else None,
+                    "peak_wifi": max(wifi_vals) if wifi_vals else None,
+                    "peak_overall": max(peak_vals) if peak_vals else None,
+                }
                 return {
                     "host": host,
                     "port": port,
                     "iface": iface,
+                    "is_wifi": is_wifi,
                     "mode": clean_mode,
                     "duration_secs": secs,
                     "streams": n_streams,
@@ -839,6 +1123,8 @@ def run_lan_speedtest(
                     "download": dl_block,
                     "upload": ul_block,
                     "sta_clients": sta_clients,
+                    "rf_timeline": rf_timeline,
+                    "thermal_profile": thermal_profile,
                 }
             finally:
                 stop_speedd(run_shell_fn)
@@ -1451,9 +1737,70 @@ def run_wan_speedtest(
             )
             dl_curve: List[Dict[str, Any]] = []
             ul_curve: List[Dict[str, Any]] = []
+            rf_timeline: List[Dict[str, Any]] = []
+            phase_box = ["preparing"]
+            sampler_stop = threading.Event()
+            wan_t0 = time.perf_counter()
             final_obj: Optional[Dict[str, Any]] = None
             start_obj: Optional[Dict[str, Any]] = None
             err_lines: List[str] = []
+
+            def _rf_sampler_loop() -> None:
+                while not sampler_stop.is_set():
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    try:
+                        raw_s = _run_shell(
+                            'echo "__CA__"; /usr/sbin/mobile_cli send_at_cmd "AT+EDMFAPP=6,4"; '
+                            'echo "__MS__"; /usr/sbin/mobile_cli send_at_cmd "AT+EDMFAPP=6,10"; '
+                            'echo "__TH__"; for _z in /sys/class/thermal/thermal_zone*; do '
+                            '[ -d "$_z" ] || continue; _t=""; _v=""; '
+                            'read -r _t < "$_z/type" 2>/dev/null; read -r _v < "$_z/temp" 2>/dev/null; '
+                            'echo "$_t:$_v"; done',
+                            8.0,
+                        )
+                        m_ca = re.search(r"__CA__\s*\n(.*?)(?=\n__MS__|\Z)", raw_s, re.S)
+                        m_ms = re.search(r"__MS__\s*\n(.*?)(?=\n__TH__|\Z)", raw_s, re.S)
+                        m_th = re.search(r"__TH__\s*\n(.*)", raw_s, re.S)
+                        ca_p = parse_edmfapp_ca(m_ca.group(1) if m_ca else "", m_ms.group(1) if m_ms else "") if parse_edmfapp_ca else {}
+                        th_p = _parse_thermal_lines(m_th.group(1) if m_th else "")
+                        pcc = next((c for c in (ca_p.get("carriers") or []) if c.get("is_pcc")), (ca_p.get("carriers") or [{}])[0] if ca_p.get("carriers") else {})
+                        sample = {
+                            "t_s": round(time.perf_counter() - wan_t0, 1),
+                            "phase": phase_box[0],
+                            "ri": ca_p.get("ri"),
+                            "ul_ri": ca_p.get("ul_ri"),
+                            "dl_mod": ca_p.get("dl_mod"),
+                            "dl_mod_name": ca_p.get("dl_mod_name"),
+                            "ul_mod": ca_p.get("ul_mod"),
+                            "ul_mod_name": ca_p.get("ul_mod_name"),
+                            "dl_mcs": ca_p.get("dl_mcs"),
+                            "ul_mcs": ca_p.get("ul_mcs"),
+                            "dl_prb": ca_p.get("dl_prb"),
+                            "cqi": ca_p.get("cqi"),
+                            "rsrp": pcc.get("rsrp"),
+                            "rsrq": pcc.get("rsrq"),
+                            "sinr": pcc.get("sinr"),
+                            "tx_pwr": ca_p.get("tx_pwr"),
+                            "soc_temp": th_p.get("soc_temp"),
+                            "pa_temp": th_p.get("pa_temp"),
+                            "peak_temp": th_p.get("peak_temp"),
+                        }
+                        rf_timeline.append(sample)
+                        agg = _summarize_rf_timeline(rf_timeline)
+                        emit({
+                            "type": "rf_sample",
+                            "sample": sample,
+                            "rank_distribution": agg["rank_distribution"],
+                            "dl_mod_distribution": agg["dl_mod_distribution"],
+                            "ul_mod_distribution": agg["ul_mod_distribution"],
+                        })
+                    except Exception:
+                        pass
+                    sampler_stop.wait(1.0)
+
+            sampler_thread = threading.Thread(target=_rf_sampler_loop, daemon=True, name="wan-rf-sampler")
+            sampler_thread.start()
 
             cmd_parts = [
                 REMOTE_OOKLA_BIN,
@@ -1532,6 +1879,7 @@ def run_wan_speedtest(
                             },
                         })
                     elif ev_type == "ping":
+                        phase_box[0] = "ping"
                         p = obj.get("ping") or {}
                         emit({
                             "type": "ping",
@@ -1540,6 +1888,7 @@ def run_wan_speedtest(
                             "progress": round(float(p.get("progress") or 0.0), 3),
                         })
                     elif ev_type == "download":
+                        phase_box[0] = "download"
                         d = obj.get("download") or {}
                         bw = float(d.get("bandwidth") or 0.0)
                         mbps = round(bw * 8.0 / 1_000_000.0, 2)
@@ -1554,6 +1903,7 @@ def run_wan_speedtest(
                         dl_curve.append(pt)
                         emit({"type": "download", **pt})
                     elif ev_type == "upload":
+                        phase_box[0] = "upload"
                         u = obj.get("upload") or {}
                         bw = float(u.get("bandwidth") or 0.0)
                         mbps = round(bw * 8.0 / 1_000_000.0, 2)
@@ -1578,6 +1928,13 @@ def run_wan_speedtest(
                 except subprocess.TimeoutExpired:
                     proc.kill()
             finally:
+                sampler_stop.set()
+                sampler_thread.join(timeout=3.0)
+                if MP_CLNT_CLEANUP_SH:
+                    try:
+                        _run_shell(MP_CLNT_CLEANUP_SH, 6.0)
+                    except Exception:
+                        pass
                 if proc_holder is not None:
                     proc_holder[0] = None
                 if proc is not None:
@@ -1613,6 +1970,15 @@ def run_wan_speedtest(
             cpu_busy_pct = _calc_cpu_pct(cpu_pre, cpu_post)
             tel_now = get_telemetry_fn() if get_telemetry_fn is not None else {}
             rf_snap, rf_summary = _build_wan_rf_snapshot(tel_now, cpu_busy_pct)
+            rf_agg = _summarize_rf_timeline(rf_timeline)
+            if rf_agg["rank_distribution"]["avg_rank"] is not None:
+                rf_summary = (rf_summary + f" · RI {rf_agg['rank_distribution']['avg_rank']}").strip(" ·")
+            if rf_timeline:
+                last_mod = next((s.get("dl_mod_name") for s in reversed(rf_timeline) if s.get("dl_mod_name")), None)
+                if last_mod:
+                    rf_snap["dl_mod_name"] = last_mod
+                rf_snap["avg_rank"] = rf_agg["rank_distribution"]["avg_rank"]
+                rf_snap["max_rank"] = rf_agg["rank_distribution"]["max_rank"]
 
             ping_d = final_obj.get("ping") or {}
             dl_d = final_obj.get("download") or {}
@@ -1678,6 +2044,11 @@ def run_wan_speedtest(
                 "boost": boost_meta,
                 "rf_snapshot": rf_snap,
                 "rf_summary": rf_summary,
+                "rf_timeline": rf_timeline,
+                "rank_distribution": rf_agg["rank_distribution"],
+                "dl_mod_distribution": rf_agg["dl_mod_distribution"],
+                "ul_mod_distribution": rf_agg["ul_mod_distribution"],
+                "thermal_profile": rf_agg["thermal_profile"],
             }
 
 
@@ -1723,6 +2094,10 @@ class SpeedtestRunManager:
                 "ping": self._active.get("ping"),
                 "dl_curve": list(self._active.get("dl_curve") or []),
                 "ul_curve": list(self._active.get("ul_curve") or []),
+                "rf_timeline": list(self._active.get("rf_timeline") or []),
+                "rank_distribution": self._active.get("rank_distribution"),
+                "dl_mod_distribution": self._active.get("dl_mod_distribution"),
+                "ul_mod_distribution": self._active.get("ul_mod_distribution"),
                 "saved_run": self._active.get("saved_run"),
                 "error": self._active.get("error") or "",
             }
@@ -1784,6 +2159,15 @@ class SpeedtestRunManager:
                         "progress": event.get("progress"),
                         "latency_iqm": event.get("latency_iqm"),
                     })
+                elif ev_type == "rf_sample":
+                    if event.get("sample"):
+                        self._active.setdefault("rf_timeline", []).append(event["sample"])
+                    if event.get("rank_distribution") is not None:
+                        self._active["rank_distribution"] = event["rank_distribution"]
+                    if event.get("dl_mod_distribution") is not None:
+                        self._active["dl_mod_distribution"] = event["dl_mod_distribution"]
+                    if event.get("ul_mod_distribution") is not None:
+                        self._active["ul_mod_distribution"] = event["ul_mod_distribution"]
             subs = list(self._subscribers)
         for q in subs:
             try:
@@ -1823,6 +2207,10 @@ class SpeedtestRunManager:
                 "ping": None,
                 "dl_curve": [],
                 "ul_curve": [],
+                "rf_timeline": [],
+                "rank_distribution": None,
+                "dl_mod_distribution": None,
+                "ul_mod_distribution": None,
                 "saved_run": None,
                 "error": "",
             }
@@ -1908,6 +2296,10 @@ class SpeedtestRunManager:
                 "ping": None,
                 "dl_curve": [],
                 "ul_curve": [],
+                "rf_timeline": [],
+                "rank_distribution": None,
+                "dl_mod_distribution": None,
+                "ul_mod_distribution": None,
                 "saved_run": None,
                 "error": "",
             }

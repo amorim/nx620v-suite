@@ -183,6 +183,7 @@ class AppDatabase:
                 "admin_pass": DEFAULT_ADMIN_PASS,
                 "user_pass": DEFAULT_USER_PASS,
                 "ookla_eula_accepted": "0",
+                "speedtest_last_server_json": "",
                 "antenna_lat": "",
                 "antenna_lon": "",
                 "poll_interval_sec": "2.0",

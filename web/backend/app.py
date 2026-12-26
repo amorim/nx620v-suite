@@ -363,8 +363,9 @@ async def _telemetry_loop() -> None:
                 speedtest_busy = speedtest_mgr.is_running()
                 interval = max(2.0, min(15.0, state.poll_interval))
                 want_cell = recording_on or bool(vis_tabs & {"live", "starlink", "radio", "anatel", "speedtest"})
+                at_cadence = 5.0 if ("live" in vis_tabs) else 15.0
                 include_at = (not esim_svc.busy) and (not speedtest_busy) and want_cell and (
-                    (modem_svc._last_at_ts == 0.0) or ((now - modem_svc._last_at_ts) >= 15.0)
+                    (modem_svc._last_at_ts == 0.0) or ((now - modem_svc._last_at_ts) >= at_cadence)
                 )
                 include_ca = include_at and (recording_on or bool(vis_tabs & {"live", "speedtest"}))
                 include_bands = (not esim_svc.busy) and (not speedtest_busy) and ("radio" in vis_tabs) and (
@@ -757,7 +758,7 @@ class WifiSpeedtestReq(BaseModel):
     duration_secs: int = 5
     streams: int = 4
     mode: str = "both"  # both | dl | ul
-    iface: str = "rai0"
+    iface: str = "auto"
     note: str = ""
 
 
@@ -769,8 +770,13 @@ class SpeedtestInstallReq(BaseModel):
     force: bool = False
 
 
+class SpeedtestServerPrefReq(BaseModel):
+    server: Optional[Dict[str, Any]] = None
+
+
 class SpeedtestWanStartReq(BaseModel):
     server_id: Optional[int] = None
+    server: Optional[Dict[str, Any]] = None
     iface: str = ""
     note: str = ""
 
@@ -1314,12 +1320,42 @@ async def wifi_lan_speedtest(req: WifiSpeedtestReq):
 # --- Speedtest Unificado (WAN Quectel / Ookla CLI + LAN Wi-Fi / nx_speedd + Histórico SQLite) ---
 
 @app.get("/api/speedtest/status", dependencies=[Depends(check_pin)])
-async def speedtest_status():
-    eula_ok = db.get_settings().get("ookla_eula_accepted") == "1"
+async def speedtest_status(request: Request):
+    settings = db.get_settings()
+    eula_ok = settings.get("ookla_eula_accepted") == "1"
+    raw_srv = settings.get("speedtest_last_server_json", "")
+    last_server: Optional[Dict[str, Any]] = None
+    if raw_srv:
+        try:
+            parsed = json.loads(raw_srv)
+            if isinstance(parsed, dict) and parsed.get("id"):
+                last_server = parsed
+        except ValueError:
+            last_server = None
+    client_ip = request.client.host if request.client else ""
     st = await asyncio.to_thread(speedtest_service.get_ookla_status, ssh_bridge, eula_ok)
+    detected_lan = await asyncio.to_thread(speedtest_service.detect_lan_client_interface, ssh_bridge, client_ip)
+    st["last_server"] = last_server
+    st["detected_lan"] = detected_lan
     st["active"] = speedtest_mgr.get_active_state()
     st["running"] = speedtest_mgr.is_running()
     return st
+
+
+@app.post("/api/speedtest/server-pref", dependencies=[Depends(check_pin)])
+async def speedtest_set_server_pref(req: SpeedtestServerPrefReq):
+    if req.server and req.server.get("id"):
+        clean = {
+            "id": int(req.server["id"]),
+            "name": str(req.server.get("name") or ""),
+            "location": str(req.server.get("location") or ""),
+            "country": str(req.server.get("country") or ""),
+            "host": str(req.server.get("host") or ""),
+        }
+        db.set_settings({"speedtest_last_server_json": json.dumps(clean, ensure_ascii=False)})
+        return {"ok": True, "last_server": clean}
+    db.set_settings({"speedtest_last_server_json": ""})
+    return {"ok": True, "last_server": None}
 
 
 @app.post("/api/speedtest/eula", dependencies=[Depends(check_pin)])
@@ -1365,7 +1401,22 @@ async def speedtest_servers_sync(req: SpeedtestInstallReq):
 @app.post("/api/speedtest/wan/start", dependencies=[Depends(check_pin)])
 async def speedtest_wan_start(req: SpeedtestWanStartReq):
     try:
-        return speedtest_mgr.start_wan(server_id=req.server_id, iface=req.iface, note=req.note)
+        # Persiste o último servidor usado (ou limpa para Automático se server_id=None)
+        if req.server_id is None or int(req.server_id) <= 0:
+            db.set_settings({"speedtest_last_server_json": ""})
+            eff_server_id = None
+        else:
+            eff_server_id = int(req.server_id)
+            if req.server and req.server.get("id"):
+                clean = {
+                    "id": eff_server_id,
+                    "name": str(req.server.get("name") or ""),
+                    "location": str(req.server.get("location") or ""),
+                    "country": str(req.server.get("country") or ""),
+                    "host": str(req.server.get("host") or ""),
+                }
+                db.set_settings({"speedtest_last_server_json": json.dumps(clean, ensure_ascii=False)})
+        return speedtest_mgr.start_wan(server_id=eff_server_id, iface=req.iface, note=req.note)
     except speedtest_service.SpeedtestError as exc:
         msg = str(exc)
         code = 409 if "em execução" in msg else 400
@@ -1373,15 +1424,24 @@ async def speedtest_wan_start(req: SpeedtestWanStartReq):
 
 
 @app.post("/api/speedtest/lan/start", dependencies=[Depends(check_pin)])
-async def speedtest_lan_start(req: WifiSpeedtestReq):
+async def speedtest_lan_start(req: WifiSpeedtestReq, request: Request):
     try:
-        return speedtest_mgr.start_lan(
+        eff_iface = (req.iface or "").strip()
+        det = None
+        if not eff_iface or eff_iface == "auto":
+            client_ip = request.client.host if request.client else ""
+            det = await asyncio.to_thread(speedtest_service.detect_lan_client_interface, ssh_bridge, client_ip)
+            eff_iface = det.get("iface") or "rai0"
+        res = speedtest_mgr.start_lan(
             duration_secs=req.duration_secs,
             streams=req.streams,
             mode=req.mode,
-            iface=req.iface,
+            iface=eff_iface,
             note=req.note,
         )
+        if det is not None and isinstance(res, dict):
+            res["detected_lan"] = det
+        return res
     except speedtest_service.SpeedtestError as exc:
         msg = str(exc)
         code = 409 if "em execução" in msg else 400
