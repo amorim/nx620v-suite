@@ -453,11 +453,10 @@ if [ "$FORCE_REPRIME" = "1" ] || [ ! -f "$PRIMED_BLK_FLAG" ]; then
 fi
 set_status "APPLYING_160" "aplicando 160 MHz CH $TARGET_CH"
 cp "$DAT_BASE" "$DAT_FILE"; cp "$E2P_ORIG" "$E2P_FILE"; chmod 644 "$E2P_FILE"
-echo -ne "\\x96" | dd of="$E2P_FILE" bs=1 seek=$((0x52)) conv=notrunc 2>/dev/null
 echo -ne "\\x00" | dd of="$E2P_FILE" bs=1 seek=$((0x197)) conv=notrunc 2>/dev/null
 set_kv AutoChannelSelect 0; set_kv Channel "$TARGET_CH"; set_kv HT_BW 1; set_kv VHT_BW "2;2;2;2;2;2;2"
-set_kv HT_TxStream 2; set_kv HT_RxStream 2; set_kv IEEE80211H 1; set_kv DfsEnable 1; set_kv DisableCalFree 1
-set_kv HT_MpduDensity 0; set_kv MuOfdmaDlEnable 0; set_kv MuMimoDlEnable 0; set_kv TxBurst 1
+set_kv HT_TxStream 2; set_kv HT_RxStream 2; set_kv IEEE80211H 1; set_kv DfsEnable 1; set_kv DisableCalFree 0
+set_kv HT_MpduDensity 0; set_kv MuOfdmaDlEnable 0; set_kv MuMimoDlEnable 0; set_kv TxBurst 0
 down_all_5g "$UP_IFACES"; sleep 2; up_all_5g "$UP_IFACES"; sleep 3
 MARK="NX160CHK_$$"
 echo "$MARK" > /dev/kmsg 2>/dev/null || true
@@ -725,15 +724,16 @@ def _diag_build_hints(bundle: Dict[str, Any]) -> List[str]:
     e197 = e2p.get("0x0197", "")
     if d5.get("is_160mhz") and e197 and not e197.endswith("00"):
         hints.append(f"eTSSI ainda ativo (e2p 0x0197={e197}) — pode causar oscilação de ganho/PER alto em 160 MHz.")
-    if d5.get("is_160mhz") and dat.get("DisableCalFree") != "1":
-        hints.append(f"DisableCalFree={dat.get('DisableCalFree', 'ausente')} (esperado '1' para manter 0x52=0x96).")
+    if d5.get("is_160mhz") and dat.get("DisableCalFree") == "1":
+        hints.append("DisableCalFree=1 está ativo — recomenda-se DisableCalFree=0 (fábrica) para preservar os trims individuais de eFuse da unidade.")
     if d5.get("is_160mhz") and (
         dat.get("HT_MpduDensity") != "0"
         or dat.get("MuOfdmaDlEnable") != "0"
         or dat.get("MuMimoDlEnable") != "0"
-        or dat.get("TxBurst") != "1"
     ):
-        hints.append("Otimizações MAC 160 MHz (+150 Mbps: HT_MpduDensity=0, MuOfdmaDl/MuMimoDl=0, TxBurst=1) não estão todas aplicadas.")
+        hints.append("Otimizações MAC 160 MHz (HT_MpduDensity=0, MuOfdmaDl/MuMimoDl=0) não estão todas aplicadas.")
+    if d5.get("is_160mhz") and dat.get("TxBurst") == "1":
+        hints.append("TxBurst=1 está ativo — recomenda-se TxBurst=0 (menor PER em 2S-M10 e melhor coexistência com APs vizinhos).")
     if dk.get("rd_mode") == 2:
         hints.append("Rádio está em RD_SILENCE_MODE (CAC DFS de 65s em andamento).")
     if lw.get("delta_tx_per_pct") is not None and lw["delta_tx_per_pct"] > 5.0:

@@ -7,8 +7,8 @@ Combina:
   1. Controles persistentes via TR-181 (DEV2_ADT_WIFI_COMMON / DEV2_WIFI_RADIO / DEV2_WIFI_SSID / DEV2_WIFI_ASSOC_DEV)
   2. Receita 100% em RAM e 100% legal com DFS ativo para 160 MHz (~1.35–1.47 Gbps, PER < 1%, zero escrita na flash):
      - Destravamento pós-CAC **E0 (padrão)**: sobe `rai0` 1× em 160 MHz com `DfsEnable=1` + `IEEE80211H=1`, aguarda 1 único CAC DFS legal (~65 s até `RDMode=0`) e injeta LUT DPD Identidade + Flatness Unitária sintéticas (`2048 B`, zero dados de iPA por unidade) via `nx_precal_bridge.ko` com guarda composta (6 palavras DLM N9 + build N9 + SHA-256 `mt_wifi.ko`), limpando `0x002456ac=0` e disparando `PhyChannel 80M→160M` (~6,7 s; fallback automático para primer legal `T4` se `E0` não estiver disponível)
-     - EEPROM 5 GHz em `tmpfs` com `0x197=0x00` (eTSSI OFF) e `0x052=0x96` + `DisableCalFree=1` no `.dat` (mantém base 22 dBm intacta para alcance à distância)
-     - Otimizações MAC: `HT_MpduDensity=0`, `MuOfdmaDlEnable=0`, `MuMimoDlEnable=0`, `TxBurst=1`, `VHT_BW=2;2;2;2;2;2;2`
+     - EEPROM 5 GHz em `tmpfs` alterando **apenas 1 byte** (`0x197=0x00`, `eTSSI` OFF — único fator de determinismo 5/5 boots vs 1/4 de `0x15`), mantendo **`0x052` original e `DisableCalFree=0` de fábrica** para preservar 100% os trims individuais do eFuse de cada unidade (base 22 dBm intacta para alcance à distância)
+     - Otimizações MAC: `HT_MpduDensity=0`, `MuOfdmaDlEnable=0`, `MuMimoDlEnable=0`, **`TxBurst=0`** (fábrica — reduz PER em ~2× e melhora coexistência co-canal), `VHT_BW=2;2;2;2;2;2;2`
      - Mantém 4×4 (`0x190=0x64`) na EEPROM com anúncio 2×2 (`HT_TxStream=2`/`HT_RxStream=2`), `TxPower=100%`, Explicit/Implicit Beamforming ON e `SKUCtrl=1`; canal padrão recomendado: **CH 36 (`cen50`)**
   3. Controles finos em tempo real via `iwpriv <iface> set <Param>=<Valor>`
   4. Telemetria RF (`iwpriv <iface> stat`: temperatura do chip, Channel Utilization %, TX/RX PER %)
@@ -285,7 +285,8 @@ apply_160_profile() {{
     cp "$DAT_BASE" "$DAT_FILE"
     cp "$E2P_ORIG" "$E2P_FILE"
     chmod 644 "$E2P_FILE"
-    echo -ne "\\x96" | dd of="$E2P_FILE" bs=1 seek=$((0x52)) conv=notrunc 2>/dev/null
+    # Apenas 1 byte em RAM: eTSSI OFF (0x197=0x00, determinismo 5/5 boots em 160 MHz);
+    # preserva 0x52 original e DisableCalFree=0 (trims individuais de fabrica do eFuse da unidade).
     echo -ne "\\x00" | dd of="$E2P_FILE" bs=1 seek=$((0x197)) conv=notrunc 2>/dev/null
 
     set_kv AutoChannelSelect 0
@@ -296,11 +297,11 @@ apply_160_profile() {{
     set_kv HT_RxStream 2
     set_kv IEEE80211H 1
     set_kv DfsEnable 1
-    set_kv DisableCalFree 1
+    set_kv DisableCalFree 0
     set_kv HT_MpduDensity 0
     set_kv MuOfdmaDlEnable 0
     set_kv MuMimoDlEnable 0
-    set_kv TxBurst 1
+    set_kv TxBurst 0
 
     down_all_5g "$UP_IFACES"
     sleep 2
@@ -713,10 +714,9 @@ def parse_base2_status(raw: str) -> Dict[str, Any]:
     dcf_on = (m_dcf.group(1) == "1") if m_dcf else False
     state = m_state.group(1).strip() if m_state else ""
     detail = m_detail.group(1).strip() if m_detail else ""
-    # e2p 52 retorna word 16-bit (ex.: 0x0096); e2p 197 retorna 0x0D00 (byte baixo 0x00 = eTSSI OFF)
-    e2p_52_ok = e2p_52.endswith("96")
+    # e2p 197 retorna 0x0D00 (byte baixo 0x00 = eTSSI OFF); e2p 52 e preservado de fabrica (CalFree=0)
     e2p_197_ok = e2p_197.endswith("00")
-    active = bool(tmpfs_mounted and (t4_primed or primed_blocks or e0_primed) and e2p_52_ok and e2p_197_ok and not applying)
+    active = bool(tmpfs_mounted and (t4_primed or primed_blocks or e0_primed) and e2p_197_ok and not applying)
     cal_mode = "E0" if e0_primed else ("T4" if (t4_primed or primed_blocks) else "NONE")
     return {
         "active": active,
@@ -1126,14 +1126,14 @@ class WifiEngineeringService:
                     chk_cmd = (
                         f'mount | grep -q "tmpfs on {MISC_RO_DIR}" && echo "T=1" || echo "T=0"; '
                         f'[ -f /tmp/nx620v_160_e0_primed_cen{target_cen} -o -f /tmp/nx620v_160_t4_primed_cen{target_cen} -o -f {T4_PRIMED_FLAG} ] && echo "P=1" || echo "P=0"; '
-                        f'grep -q "^DisableCalFree=1" {DAT_5G_PATH} 2>/dev/null && echo "D=1" || echo "D=0"; '
+                        f'grep -q "^HT_MpduDensity=0" {DAT_5G_PATH} 2>/dev/null && echo "M=1" || echo "M=0"; '
                         f'grep -q "^VHT_BW=2" {DAT_5G_PATH} 2>/dev/null && echo "B=1" || echo "B=0"; '
                         f'if [ -d {LOCK_160_DIR} ] && kill -0 "$(cat {LOCK_160_DIR}/pid 2>/dev/null)" 2>/dev/null; then echo "L=1"; else echo "L=0"; fi'
                     )
                     fast_raw = self.ssh.run_shell(chk_cmd, timeout=8.0, retry=True)
                     if "L=1" in fast_raw:
                         return self.get_guard_status()
-                    if all(tok in fast_raw for tok in ("T=1", "P=1", "D=1", "B=1")):
+                    if all(tok in fast_raw for tok in ("T=1", "P=1", "M=1", "B=1")):
                         return self.get_guard_status()
 
                 b2 = self.read_base2_status()
@@ -2368,15 +2368,16 @@ def build_wifi_diag_hints(bundle: Dict[str, Any]) -> List[str]:
     e197 = e2p.get("0x0197", "")
     if d5.get("is_160mhz") and e197 and not e197.endswith("00"):
         hints.append(f"eTSSI ainda ativo (e2p 0x0197={e197}) — pode causar oscilação de ganho/PER alto em 160 MHz.")
-    if d5.get("is_160mhz") and dat.get("DisableCalFree") != "1":
-        hints.append(f"DisableCalFree={dat.get('DisableCalFree', 'ausente')} (esperado '1' para manter 0x52=0x96).")
+    if d5.get("is_160mhz") and dat.get("DisableCalFree") == "1":
+        hints.append("DisableCalFree=1 está ativo — recomenda-se DisableCalFree=0 (fábrica) para preservar os trims individuais de eFuse da unidade.")
     if d5.get("is_160mhz") and (
         dat.get("HT_MpduDensity") != "0"
         or dat.get("MuOfdmaDlEnable") != "0"
         or dat.get("MuMimoDlEnable") != "0"
-        or dat.get("TxBurst") != "1"
     ):
-        hints.append("Otimizações MAC 160 MHz (+150 Mbps: HT_MpduDensity=0, MuOfdmaDl/MuMimoDl=0, TxBurst=1) não estão todas aplicadas.")
+        hints.append("Otimizações MAC 160 MHz (HT_MpduDensity=0, MuOfdmaDl/MuMimoDl=0) não estão todas aplicadas.")
+    if d5.get("is_160mhz") and dat.get("TxBurst") == "1":
+        hints.append("TxBurst=1 está ativo — recomenda-se TxBurst=0 (menor PER em 2S-M10 e melhor coexistência com APs vizinhos).")
     if dk.get("rd_mode") == 2:
         hints.append("Rádio está em RD_SILENCE_MODE (CAC DFS de 65s em andamento).")
     if lw.get("delta_tx_per_pct") is not None and lw["delta_tx_per_pct"] > 5.0:

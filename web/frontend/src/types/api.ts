@@ -122,7 +122,9 @@ export interface Wifi160Base2Status {
   applying?: boolean;
   state?: string;
   detail?: string;
+  calibration_mode?: string;
   tmpfs_mounted?: boolean;
+  e0_primed?: boolean;
   t4_primed?: boolean;
   e2p_52?: string;
   e2p_190?: string;

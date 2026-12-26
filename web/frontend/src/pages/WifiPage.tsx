@@ -828,7 +828,7 @@ export const WifiPage: React.FC = () => {
                       label={`160 MHz · CH ${driver5.channel || 36}`}
                       title={
                         (base2.active || wifi160Guard?.base2?.active)
-                          ? `160 MHz calibrado em RAM (e2p 0x52=${base2.e2p_52 || wifi160Guard?.base2?.e2p_52 || '0x0096'} · 0x197=${base2.e2p_197 || wifi160Guard?.base2?.e2p_197 || '0x0D00'})`
+                          ? `160 MHz calibrado em RAM (${base2.calibration_mode || 'E0'} · e2p 0x197=${base2.e2p_197 || wifi160Guard?.base2?.e2p_197 || '0x0D00'} · CalFree fábrica)`
                           : '160 MHz ativo no driver'
                       }
                       sx={{ bgcolor: theme.m3.tertiaryContainer, color: theme.m3.onTertiaryContainer }}
