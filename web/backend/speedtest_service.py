@@ -404,28 +404,42 @@ def _dl_worker(
     secs: int,
     counter: Optional[_AtomicCounter] = None,
     cancel_event: Optional[threading.Event] = None,
-) -> Tuple[int, str]:
+    deadline: Optional[float] = None,
+) -> Tuple[int, str, float]:
     total = 0
     s: Optional[socket.socket] = None
+    end_t = time.perf_counter()
     try:
-        s = socket.create_connection((host, port), timeout=8.0)
+        s = socket.create_connection((host, port), timeout=5.0)
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
         except OSError:
             pass
-        s.settimeout(1.0 if cancel_event is not None else max(8.0, float(secs) + 5.0))
-        s.sendall(f"DL {secs}\n".encode("ascii"))
+        # Timeout curto para respeitar o deadline exato no lado cliente sem depender do FIN do servidor
+        s.settimeout(0.15)
+        # Pede +1s ao nx_speedd para manter os 8 fluxos saturados até o corte exato em `deadline`
+        req_secs = min(20, max(2, int(secs) + 1))
+        s.sendall(f"DL {req_secs}\n".encode("ascii"))
         buf = bytearray(262144)
         mv = memoryview(buf)
-        deadline = time.perf_counter() + float(secs) + 5.0
+        hard_deadline = deadline if deadline is not None else (time.perf_counter() + float(secs))
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 break
+            now = time.perf_counter()
+            if now >= hard_deadline:
+                break
+            rem = hard_deadline - now
+            if rem < 0.15:
+                try:
+                    s.settimeout(max(0.02, rem))
+                except OSError:
+                    pass
             try:
                 n = s.recv_into(mv)
             except socket.timeout:
-                if time.perf_counter() >= deadline:
+                if time.perf_counter() >= hard_deadline:
                     break
                 continue
             if n <= 0:
@@ -433,9 +447,11 @@ def _dl_worker(
             total += n
             if counter is not None:
                 counter.add(n)
-        return total, ""
+        end_t = time.perf_counter()
+        return total, "", end_t
     except Exception as exc:
-        return total, str(exc)
+        end_t = time.perf_counter()
+        return total, str(exc), end_t
     finally:
         if s is not None:
             try:
@@ -450,35 +466,48 @@ def _ul_worker(
     secs: int,
     counter: Optional[_AtomicCounter] = None,
     cancel_event: Optional[threading.Event] = None,
-) -> Tuple[int, str]:
+    deadline: Optional[float] = None,
+) -> Tuple[int, str, float]:
     sent = 0
     s: Optional[socket.socket] = None
+    end_t = time.perf_counter()
     try:
-        s = socket.create_connection((host, port), timeout=8.0)
+        s = socket.create_connection((host, port), timeout=5.0)
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024 * 1024)
         except OSError:
             pass
-        s.settimeout(max(8.0, float(secs) + 5.0))
+        s.settimeout(0.5)
         s.sendall(b"UL\n")
-        deadline = time.perf_counter() + float(secs)
-        while time.perf_counter() < deadline:
+        hard_deadline = deadline if deadline is not None else (time.perf_counter() + float(secs))
+        while time.perf_counter() < hard_deadline:
             if cancel_event is not None and cancel_event.is_set():
                 break
-            s.sendall(_UL_PAYLOAD)
+            try:
+                s.sendall(_UL_PAYLOAD)
+            except socket.timeout:
+                if time.perf_counter() >= hard_deadline:
+                    break
+                continue
             chunk_len = len(_UL_PAYLOAD)
             sent += chunk_len
             if counter is not None:
                 counter.add(chunk_len)
         if cancel_event is not None and cancel_event.is_set():
-            return sent, "cancelled"
+            return sent, "cancelled", time.perf_counter()
         s.shutdown(socket.SHUT_WR)
-        resp = s.recv(128).decode("ascii", "ignore").strip()
+        s.settimeout(0.8)
+        try:
+            resp = s.recv(128).decode("ascii", "ignore").strip()
+        except socket.timeout:
+            resp = ""
+        end_t = time.perf_counter()
         m = re.search(r"OK\s+(\d+)", resp)
-        return (int(m.group(1)) if m else sent), ""
+        return (int(m.group(1)) if m else sent), "", end_t
     except Exception as exc:
-        return sent, str(exc)
+        end_t = time.perf_counter()
+        return sent, str(exc), end_t
     finally:
         if s is not None:
             try:
@@ -500,20 +529,30 @@ def run_tcp_burst(
     progress_interval: float = 0.25,
     cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
-    """Executa rajada TCP paralela (`dl` ou `ul`) com streaming de progresso opcional e callbacks."""
+    """Executa rajada TCP paralela (`dl` ou `ul`) com corte preciso em `secs` e streaming sem cauda morta."""
     d_secs = max(1, min(15, int(secs)))
     n_streams = max(1, min(8, int(streams)))
     worker = _dl_worker if direction == "dl" else _ul_worker
     counter = _AtomicCounter()
 
     t0 = time.perf_counter()
-    mid_val: Any = None
-    mid_done = False
+    burst_deadline = t0 + float(d_secs)
+    mid_box: List[Any] = [None]
+    mid_thread: Optional[threading.Thread] = None
+    mid_started = False
     samples: List[Any] = []
     curve_points: List[Dict[str, Any]] = []
 
+    def _run_midpoint_async() -> None:
+        if on_midpoint is None:
+            return
+        try:
+            mid_box[0] = on_midpoint()
+        except Exception:
+            mid_box[0] = None
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=n_streams) as ex:
-        futs = [ex.submit(worker, host, port, d_secs, counter, cancel_event) for _ in range(n_streams)]
+        futs = [ex.submit(worker, host, port, d_secs, counter, cancel_event, burst_deadline) for _ in range(n_streams)]
 
         if on_progress is not None:
             p_int = max(0.15, float(progress_interval))
@@ -523,9 +562,12 @@ def run_tcp_burst(
             while not all(f.done() for f in futs):
                 if cancel_event is not None and cancel_event.is_set():
                     break
-                time.sleep(p_int)
+                rem_to_end = burst_deadline - time.perf_counter()
+                if rem_to_end <= 0.0:
+                    break
+                time.sleep(min(p_int, rem_to_end))
                 now = time.perf_counter()
-                elapsed = max(0.01, now - t0)
+                elapsed = max(0.01, min(now - t0, float(d_secs)))
                 cur_b = counter.get()
                 dt = max(0.01, now - prev_t)
                 db = max(0, cur_b - prev_b)
@@ -546,17 +588,15 @@ def run_tcp_burst(
                     pass
                 prev_t = now
                 prev_b = cur_b
-                if on_midpoint is not None and not mid_done and now >= mid_at:
-                    mid_done = True
-                    try:
-                        mid_val = on_midpoint()
-                    except Exception:
-                        mid_val = None
+                if on_midpoint is not None and not mid_started and now >= mid_at:
+                    mid_started = True
+                    mid_thread = threading.Thread(target=_run_midpoint_async, daemon=True, name="lan-midpoint")
+                    mid_thread.start()
         elif on_sample is not None:
             interval = max(0.6, float(sample_interval))
-            deadline = t0 + max(0.8, d_secs - 0.3)
+            sample_deadline = t0 + max(0.8, d_secs - 0.3)
             time.sleep(min(interval, max(0.5, d_secs / 3.0)))
-            while time.perf_counter() < deadline:
+            while time.perf_counter() < sample_deadline:
                 if all(f.done() for f in futs):
                     break
                 try:
@@ -565,22 +605,27 @@ def run_tcp_burst(
                         samples.append(s_val)
                 except Exception:
                     pass
-                rem = deadline - time.perf_counter()
+                rem = sample_deadline - time.perf_counter()
                 if rem <= 0.2:
                     break
                 time.sleep(min(interval, rem))
             if samples:
-                mid_val = samples[len(samples) // 2]
+                mid_box[0] = samples[len(samples) // 2]
         elif on_midpoint is not None:
             time.sleep(max(0.5, d_secs / 2.0))
-            try:
-                mid_val = on_midpoint()
-            except Exception:
-                mid_val = None
+            _run_midpoint_async()
 
         results = [f.result() for f in futs]
 
-    elapsed = max(0.01, time.perf_counter() - t0)
+    if mid_thread is not None:
+        mid_thread.join(timeout=2.5)
+
+    # Usa o instante real de término dos workers (evita incluir sono do loop ou FIN atrasado)
+    worker_ends = [r[2] for r in results if len(r) >= 3 and r[2] > t0]
+    raw_elapsed = (max(worker_ends) - t0) if worker_ends else (time.perf_counter() - t0)
+    # Em DL o corte é exato em burst_deadline; em UL permite pequena drenagem de buffer TCP (até +0,35s)
+    max_allowed = float(d_secs) + (0.15 if direction == "dl" else 0.35)
+    elapsed = max(0.01, min(raw_elapsed, max_allowed))
     total_bytes = sum(r[0] for r in results)
     errs = [r[1] for r in results if r[1] and r[1] != "cancelled"]
     return {
@@ -591,7 +636,7 @@ def run_tcp_burst(
         "bytes": total_bytes,
         "mbps": round(total_bytes * 8.0 / (elapsed * 1_000_000.0), 1),
         "errors": errs[:4],
-        "midpoint": mid_val,
+        "midpoint": mid_box[0],
         "samples": samples,
         "curve": curve_points,
     }

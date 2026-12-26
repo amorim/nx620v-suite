@@ -17,6 +17,9 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
   - Nova configuração `speedtest_last_server_json` em SQLite e endpoint `POST /api/speedtest/server-pref`: o último servidor escolhido fica salvo e pré-selecionado automaticamente nos testes seguintes até o usuário trocar ou selecionar **Automático (melhor servidor próximo)** (sempre fixado como 1º item da lista).
 - **Histórico expansível com gráficos completos (`SpeedtestPage.tsx`):**
   - Cada linha da tabela de histórico agora possui dropdown expansível exibindo curva de throughput DL/UL, gráfico de perfil térmico + RF (SoC °C, PA/Wi-Fi °C, SINR, RSRP), barras de % Rank Index R1–R4, chips de modulação DL/UL, gráfico de mudança de modulação & Rank (WAN) e métricas Wi-Fi PER / B/MPDU / `stainfo` (LAN).
+- **Corte preciso de duração e eliminação de cauda morta no Speedtest LAN (`speedtest_service.py`):**
+  - Corrigido o bug em `_dl_worker()` / `_ul_worker()` / `run_tcp_burst()` em que um fluxo TCP com FIN atrasado fazia o teste LAN continuar até `secs + 6 s` com `0,0 Mbps` na cauda (diluindo ex.: `1.210 Mbps` em `8 s` para `710,3 Mbps` em `14,01 s`), além de `time.sleep(0.25)` e `on_midpoint()` síncrono esticarem o `elapsed` em `250–500 ms`.
+  - Agora todos os workers compartilham o mesmo `burst_deadline = t0 + secs`, `_dl_worker` solicita `DL (secs + 1)` ao `nx_speedd` e corta exatamente em `t0 + secs` com timeout de `150 ms`, `on_midpoint()` (`stainfo`) roda em thread paralela sem travar a curva, e o `elapsed` final usa o término real dos workers (`8,00 s` exatos no DL em validação ao vivo).
 
 ---
 
