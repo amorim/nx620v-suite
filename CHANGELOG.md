@@ -4,6 +4,16 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## 2026-12-26 — Refinamento `E1` do Wi-Fi 160 MHz (apenas `0x197=0x00`, preservação dos trims eFuse de fábrica e `TxBurst=0`)
+
+### Melhorado (`web/backend/wifi_service.py`, `cli/nx620v_suite.py`, `web/frontend/src/pages/WifiPage.tsx`, `docs/`)
+- **Preservação integral dos trims individuais de eFuse (`0x52` intocado + `DisableCalFree=0`):** revalidação fatorial 2×2 fora da saturação na posição desfavorável `P07` comprovou que `e2p[0x197]=0x00` (`eTSSI` OFF) é o único fator decisivo de determinismo em 160 MHz (**5/5 boots independentes limpos** vs **1/4** com `eTSSI=0x15` fechado), enquanto `0x52=0x96 + DisableCalFree=1` não acrescentava ganho (`2S-M10` `3,10%` vs `2,81%`). O patch em RAM agora altera **somente 1 byte da EEPROM (`0x197=0x00`)**, preservando a calibração individual de fábrica de cada unidade NX620v.
+- **`TxBurst=0` como padrão em 160 MHz:** na mesma revalidação na `P07`, `TxBurst=1` dobrou o PER de `2S-M10` (`2,45–3,10% → 5,97%` com `eTSSI=0` e `7,05% → 17,98%` com `eTSSI=0x15`) e ativava rajadas TXOP de `3,1–4,1 ms` em `AC_BE`. Manter `TxBurst=0` reduz o PER pela metade e melhora a coexistência co-canal com APs vizinhos, mantendo `HT_MpduDensity=0`, `MuOfdmaDlEnable=0` e `MuMimoDlEnable=0`.
+- **Detecção de estado, Guard 160M e pistas do Diagnóstico v2 atualizados:** `parse_base2_status()` não exige mais `e2p 0x52=0x96`, o fast-check passivo do `check_and_enforce_160mhz()` verifica `HT_MpduDensity=0` em vez de `DisableCalFree=1`, e `build_wifi_diag_hints()` (Web + CLI) passa a recomendar `DisableCalFree=0` e `TxBurst=0`.
+- **Documentação pública atualizada:** registrados em `docs/how-to/wifi-160mhz-mt7915.md`, `docs/explanation/arquitetura-e-engenharia-reversa.md` e `README.md` a escada proporcional medida `20 → 40 → 80 → 160 MHz` na `P07` (`2S-M9 0,07–0,12%`, `2S-M10 2,45–3,10%`, `AUTO 1.054–1.096 Mbps` / `0,44–0,80%` PER) e a prova de determinismo 5/5.
+
+---
+
 ## 2026-12-26 — Isolamento de guards/telemetria e remoção de carga de `fan_speed.ko` durante Speedtest
 
 ### Corrigido (`web/backend/fan_service.py`, `speedtest_service.py`, `app.py`)
