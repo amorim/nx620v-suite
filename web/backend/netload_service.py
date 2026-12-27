@@ -360,7 +360,7 @@ class NetloadService:
                 res = self.ssh.run_shell(
                     f"chmod 755 {shlex.quote(tmp_bin)} && "
                     f"MD5=$(md5sum {shlex.quote(tmp_bin)} 2>/dev/null | awk '{{print $1}}') && "
-                    f"if [ \"$MD5\" = {shlex.quote(want_md5)} ]; then mv -f {shlex.quote(tmp_bin)} {REMOTE_NETLOAD_BIN}; else rm -f {shlex.quote(tmp_bin)}; fi && "
+                    f"if [ \"$MD5\" = {shlex.quote(want_md5)} ]; then ln -f {shlex.quote(tmp_bin)} {REMOTE_NETLOAD_BIN} && rm -f {shlex.quote(tmp_bin)}; else rm -f {shlex.quote(tmp_bin)}; fi && "
                     f"echo \"$MD5\"",
                     timeout=8.0,
                 ).strip().lower()

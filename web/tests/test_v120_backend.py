@@ -240,6 +240,75 @@ class TestV120Backend(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             svc.start(custom_url="https://example.com/test.bin")
 
+    def test_rf_perf_queries_only_esbp7_nvram(self):
+        ssh = MagicMock()
+        api = MagicMock()
+        svc = ModemService(ssh, api)
+
+        target_map = {fn: opt for entries in RF_PERF_BLOCKS.values() for fn, opt, _ in entries}
+        for gf, gv in RF_PERF_GUARD_FLAGS.items():
+            target_map[gf] = gv
+
+        sent = []
+
+        def fake_at_batch(cmds, retry=False):
+            sent.extend(cmds)
+            return [f"+ESBP: {target_map[c.split('\"')[1]]}\nOK" for c in cmds]
+
+        ssh.at_batch.side_effect = fake_at_batch
+        res = svc.get_rf_perf_profile()
+        self.assertTrue(all(c.startswith("AT+ESBP=7,") for c in sent))
+        self.assertFalse(res["runtime_read_supported"])
+        self.assertEqual(res["active_blocks"], 4)
+        self.assertEqual(res["state"], "max")
+        for blk in res["blocks"].values():
+            self.assertTrue(blk["nvram_active"])
+            self.assertTrue(blk["active"])
+
+    def test_boot_profile_rf_perf_and_fast_reboot_clears_dismissed(self):
+        items = _build_saved_boot_items({"boot_rf_perf_blocks": "srs,qam,invalid"})
+        self.assertEqual(items, [{
+            "key": "rf_perf",
+            "label": "Capacidades Avançadas 5G/4G",
+            "detail": "2 bloco(s) AT+ESBP · CFUN 4→1",
+        }])
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_db = AppDatabase(Path(td) / "boot_rf.db")
+            now_sec = 1_700_000_060
+            tmp_db.set_settings({
+                "boot_rf_perf_blocks": "srs,qam",
+                "last_router_uptime": "60",
+                "last_boot_epoch": str(now_sec - 60),
+                "dismissed_boot_epoch": str(now_sec - 60),
+            })
+            fake_modem = MagicMock()
+            fake_modem.apply_rf_perf_profile.return_value = {"ok": True}
+            with (
+                patch.object(web_app, "db", tmp_db),
+                patch.object(web_app, "modem_svc", fake_modem),
+                patch.object(web_app.time, "time", return_value=float(now_sec)),
+            ):
+                # Fast reboot (< 90s shift): uptime 60 -> 15 must clear dismissed_boot_epoch and raise pending
+                prompt = web_app._evaluate_reboot_prompt(15)
+                self.assertTrue(prompt["reboot_detected"])
+                self.assertTrue(prompt["pending"])
+                self.assertEqual(tmp_db.get_settings()["dismissed_boot_epoch"], "")
+
+                # Failed apply keeps prompt pending
+                fake_modem.apply_rf_perf_profile.return_value = {"ok": False, "errors": ["AT error"]}
+                res_err = web_app._apply_boot_profile_keys(["rf_perf"])
+                self.assertFalse(res_err["ok"])
+                self.assertIn("rf_perf", res_err["errors"])
+                self.assertEqual(tmp_db.get_settings()["dismissed_boot_epoch"], "")
+
+                # Successful apply calls renegotiate=True and dismisses current boot epoch
+                fake_modem.apply_rf_perf_profile.return_value = {"ok": True}
+                res_ok = web_app._apply_boot_profile_keys(["rf_perf"])
+                self.assertTrue(res_ok["ok"])
+                fake_modem.apply_rf_perf_profile.assert_called_with({"qam": True, "srs": True}, renegotiate=True)
+                self.assertEqual(tmp_db.get_settings()["dismissed_boot_epoch"], str(now_sec - 15))
+
 
 if __name__ == "__main__":
     unittest.main()

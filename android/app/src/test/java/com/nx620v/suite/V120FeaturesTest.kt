@@ -2,6 +2,7 @@ package com.nx620v.suite
 
 import com.nx620v.suite.core.BootProfileDetector
 import com.nx620v.suite.data.CommandCatalogs
+import com.nx620v.suite.data.ModemRepository
 import com.nx620v.suite.data.NetloadRepository
 import com.nx620v.suite.data.OoklaServer
 import com.nx620v.suite.data.SavedBootProfile
@@ -295,5 +296,44 @@ class V120FeaturesTest {
         assertEquals(0, AppUpdater.parseVersionCode("v1.2.100"))
         assertEquals(0, AppUpdater.parseVersionCode("foo-2026.12.27-v1.3.0"))
         assertNull(AppUpdater.parseGitHubReleaseJson("""{"tag_name":"v1.3.0","body":null,"assets":[{"name":"a.apk","browser_download_url":"http://insecure/a.apk","size":123}]}"""))
+    }
+
+    @Test
+    fun fastRebootClearsDismissedAndRfPerfParsesNvramFlags() {
+        val profile = SavedBootProfile(rfPerfBlocks = setOf("srs", "ca_endc"))
+        assertEquals(listOf("rf_perf"), profile.toPromptItems().map { it.key })
+
+        // Fast reboot (< 90s epoch shift): uptime dropped 60 -> 15 must clear dismissed and trigger prompt
+        val fastReboot = BootProfileDetector.evaluate(
+            uptimeSec = 15L,
+            nowEpochSec = 1_700_000_060L,
+            lastUptimeSec = 60L,
+            lastBootEpochSec = 1_700_000_000L,
+            dismissedBootEpochSec = 1_700_000_000L,
+            profile = profile,
+        )
+        assertTrue(fastReboot.rebootDetected)
+        assertTrue(fastReboot.clearDismissed)
+        assertNull(fastReboot.newDismissedBootEpochSec)
+        assertTrue(fastReboot.prompt.pending)
+        assertEquals(listOf("rf_perf"), fastReboot.prompt.items.map { it.key })
+
+        val allFlags = ModemRepository.RF_PERF_BLOCKS.values.flatMap { it.flags.keys } + ModemRepository.RF_PERF_GUARD_FLAG
+        val nvramTarget = mutableMapOf<String, Int>()
+        ModemRepository.RF_PERF_BLOCKS.forEach { (_, def) ->
+            def.flags.forEach { (flag, pair) ->
+                nvramTarget[flag] = pair.first
+            }
+        }
+        nvramTarget[ModemRepository.RF_PERF_GUARD_FLAG] = 0
+
+        val parsed = ModemRepository.parseRfPerfProfile(
+            allFlags = allFlags,
+            nvramOuts = allFlags.map { "+ESBP: ${nvramTarget[it]}\nOK" },
+        )
+        assertEquals(4, parsed.activeBlocks)
+        assertEquals("max", parsed.state)
+        assertEquals(0, parsed.puschLbrmDisabled)
+        assertTrue(parsed.blocks.all { it.nvramActive && it.active })
     }
 }

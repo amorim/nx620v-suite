@@ -542,6 +542,7 @@ data class RfPerfBlockState(
     val label: String,
     val description: String,
     val active: Boolean,
+    val nvramActive: Boolean = active,
 )
 
 data class RfPerfProfile(
@@ -576,15 +577,25 @@ data class SavedBootProfile(
     val ethLedOff: Boolean = false,
     val privacyLocked: Boolean = false,
     val mimo4g2x2: Boolean = false,
+    val rfPerfBlocks: Set<String> = emptySet(),
 ) {
     fun toPromptItems(): List<RebootPromptItem> = buildList {
+        if (rfPerfBlocks.isNotEmpty()) {
+            add(
+                RebootPromptItem(
+                    "rf_perf",
+                    "Capacidades Avançadas 5G/4G",
+                    "${rfPerfBlocks.size} bloco(s) AT+ESBP · CFUN 4→1",
+                ),
+            )
+        }
         if (wifi160Enabled) {
             add(RebootPromptItem("wifi_160", "Wi-Fi 5 GHz 160 MHz", "Canal $wifi160Channel"))
         }
-        wifiTxpRai0?.takeIf { it in 10..99 }?.let {
+        wifiTxpRai0?.takeIf { it in 1..99 }?.let {
             add(RebootPromptItem("wifi_txp_rai0", "Wi-Fi 5 GHz Live TxP", "$it%"))
         }
-        wifiTxpRa0?.takeIf { it in 10..99 }?.let {
+        wifiTxpRa0?.takeIf { it in 1..99 }?.let {
             add(RebootPromptItem("wifi_txp_ra0", "Wi-Fi 2.4 GHz Live TxP", "$it%"))
         }
         if (fanMode == "manual") {

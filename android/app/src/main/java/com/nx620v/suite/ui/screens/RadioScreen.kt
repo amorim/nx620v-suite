@@ -193,19 +193,23 @@ fun RadioScreen(
         // Advanced 5G/4G RF Capabilities (AT+ESBP)
         item {
             val rfPerf = state.rfPerf
+            val needsReneg = state.rfPerfPendingRenegotiation ||
+                (state.rebootPrompt.pending && state.rebootPrompt.items.any { it.key == "rf_perf" })
             var rfDraft by remember(rfPerf) {
                 mutableStateOf(rfPerf?.blocks?.associate { it.key to it.active } ?: emptyMap())
             }
             val rfDirty = rfPerf != null && rfPerf.blocks.any { (rfDraft[it.key] ?: it.active) != it.active }
-            val stateLabel = when (rfPerf?.state) {
-                "max" -> "MÁXIMO"
-                "partial" -> "PARCIAL ${rfPerf.activeBlocks}/${rfPerf.totalBlocks}"
-                "default" -> "PADRÃO"
+            val stateLabel = when {
+                needsReneg -> "PENDENTE"
+                rfPerf?.state == "max" -> "MÁXIMO"
+                rfPerf?.state == "partial" -> "PARCIAL ${rfPerf.activeBlocks}/${rfPerf.totalBlocks}"
+                rfPerf?.state == "default" -> "PADRÃO"
                 else -> "LER"
             }
-            val stateColor = when (rfPerf?.state) {
-                "max" -> SignalGood
-                "partial" -> SignalFair
+            val stateColor = when {
+                needsReneg -> SignalFair
+                rfPerf?.state == "max" -> SignalGood
+                rfPerf?.state == "partial" -> SignalFair
                 else -> MaterialTheme.colorScheme.outline
             }
             SectionCard(
@@ -221,7 +225,7 @@ fun RadioScreen(
                 },
             ) {
                 Text(
-                    text = "Flags AT+ESBP auditadas no baseband T750 (NVRAM) com renegociação RRC automática (CFUN 4→1).",
+                    text = "Flags AT+ESBP=7 (NVRAM) no baseband T750, com renegociação RRC (CFUN 4→1).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -243,7 +247,20 @@ fun RadioScreen(
                         Text("Padrão")
                     }
                 }
-                if (rfPerf != null) {
+                if (rfPerf == null) {
+                    Text(
+                        text = "Consultando estado real no modem…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    if (needsReneg) {
+                        Text(
+                            "Reboot detectado: as flags AT+ESBP=7 podem continuar salvas na NVRAM, mas o modem pode exigir reaplicação/renegociação (CFUN 4→1).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SignalFair,
+                        )
+                    }
                     if (rfPerf.puschLbrmDisabled == 1) {
                         Text(
                             "Aviso: SBP_NR_CAP_DISABLE_PUSCH_LBRM está em 1 (pode degradar UL 5G SA). Aplique ou restaure o perfil para corrigir para 0.",
@@ -274,13 +291,20 @@ fun RadioScreen(
                             )
                         }
                     }
-                    if (rfDirty) {
+                    if (rfDirty || needsReneg) {
                         FilledTonalButton(
-                            onClick = { vm.applyRfPerfProfile(rfDraft) },
+                            onClick = {
+                                val targetMap = if (rfDirty) {
+                                    rfDraft
+                                } else {
+                                    rfPerf.blocks.associate { it.key to it.nvramActive }
+                                }
+                                vm.applyRfPerfProfile(targetMap)
+                            },
                             enabled = !state.busy,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Aplicar Blocos Selecionados")
+                            Text(if (rfDirty) "Aplicar Blocos Selecionados" else "Reaplicar NVRAM no Modem")
                         }
                     }
                 }

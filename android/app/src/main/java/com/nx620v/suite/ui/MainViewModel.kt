@@ -95,6 +95,7 @@ data class AppUiState(
     val txpDrop5gDbm: Int? = null,
     val txpDrop2gDbm: Int? = null,
     val rfPerf: RfPerfProfile? = null,
+    val rfPerfPendingRenegotiation: Boolean = false,
     val rebootPrompt: RebootPromptState = RebootPromptState(),
     val siteSurveyOutput: String = "",
     val bandScanResults: List<BandScanEntry> = emptyList(),
@@ -268,7 +269,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (dest != Destination.SPEEDTEST) stopNetloadPolling()
         if (!hasLocalNetworkAccess()) return
         when (dest) {
-            Destination.RADIO -> if (_state.value.rfPerf == null) loadRfPerfProfile()
+            Destination.RADIO -> loadRfPerfProfile()
             Destination.ANTENNA -> refreshTelemetryNow(includeExtraRf = true)
             Destination.HARDWARE -> refreshHardware()
             Destination.WIFI -> refreshWifi()
@@ -332,6 +333,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     txpDrop5gDbm = null,
                     txpDrop2gDbm = null,
                     rfPerf = null,
+                    rfPerfPendingRenegotiation = false,
                     rebootPrompt = RebootPromptState(),
                     siteSurveyOutput = "",
                     esim = null,
@@ -481,6 +483,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 } else null
                 val cutoffMs = snap.timestampMs - 60_000L
                 val slStatus = withContext(Dispatchers.IO) { starlinkRepo.evaluateAndTick(snap) }
+                val wasConnected = _state.value.connected
                 val prevDismissed = settingsStore.loadDismissedBootEpochSec()
                 val bootOutcome = BootProfileDetector.evaluate(
                     uptimeSec = snap.uptimeSec,
@@ -497,7 +500,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     bootOutcome.newLastUptimeSec,
                     bootOutcome.newLastBootEpochSec,
                     saveDismissed,
+                    clearDismissed = bootOutcome.clearDismissed,
                 )
+                if (bootOutcome.rebootDetected) {
+                    modemRepo.resetCache()
+                }
                 _state.update { prev ->
                     val updatedHistory = (prev.signalHistory + sample).takeLast(45)
                     val updatedModRank = (if (modRankSample != null) prev.modRankHistory + modRankSample else prev.modRankHistory)
@@ -509,12 +516,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         telemetry = snap,
                         starlink = slStatus,
                         rebootPrompt = bootOutcome.prompt,
+                        rfPerf = if (bootOutcome.rebootDetected) null else prev.rfPerf,
+                        rfPerfPendingRenegotiation = if (bootOutcome.rebootDetected) {
+                            settingsStore.loadBootProfile().rfPerfBlocks.isNotEmpty() || (prev.rfPerf?.activeBlocks ?: 0) > 0
+                        } else prev.rfPerfPendingRenegotiation,
+                        txpDrop5gDbm = if (bootOutcome.rebootDetected) null else prev.txpDrop5gDbm,
+                        txpDrop2gDbm = if (bootOutcome.rebootDetected) null else prev.txpDrop2gDbm,
                         signalHistory = updatedHistory,
                         modRankHistory = updatedModRank,
                         rankDistribution = ModemRepository.computeRankDistribution(updatedModRank),
                         dlModDistribution = ModemRepository.computeModDistribution(updatedModRank.map { it.dlMod }),
                         ulModDistribution = ModemRepository.computeModDistribution(updatedModRank.map { it.ulMod }),
                     )
+                }
+                if (bootOutcome.rebootDetected) {
+                    // Re-query real hardware state immediately after detecting reboot while app stayed open
+                    loadRfPerfProfile()
+                    if (_state.value.destination == Destination.WIFI) {
+                        refreshWifi()
+                    }
+                } else if (!wasConnected && _state.value.destination == Destination.RADIO) {
+                    loadRfPerfProfile()
                 }
             }.onFailure { err ->
                 _state.update {
@@ -641,6 +663,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         runCatching { modemRepo.setMimo("4g", "2x2") }
                             .onSuccess { applied.add("4G MIMO") }.onFailure { failed.add("4G MIMO") }
                     }
+                    if ("rf_perf" in selectedKeys && profile.rfPerfBlocks.isNotEmpty()) {
+                        val blocksMap = ModemRepository.RF_PERF_BLOCKS.keys.associateWith { it in profile.rfPerfBlocks }
+                        runCatching { modemRepo.applyRfPerfProfile(blocksMap, renegotiate = true) }
+                            .onSuccess { p ->
+                                applied.add("5G/4G Avançado")
+                                _state.update { it.copy(rfPerf = p, rfPerfPendingRenegotiation = false) }
+                            }
+                            .onFailure { failed.add("5G/4G Avançado") }
+                    }
                 }
                 if (failed.isEmpty()) {
                     settingsStore.saveBootTracking(null, null, epoch)
@@ -671,7 +702,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             beginBusy()
             try {
                 val res = runCatchingNonCancel { withContext(Dispatchers.IO) { modemRepo.readRfPerfProfile() } }
-                res.onSuccess { p -> _state.update { it.copy(rfPerf = p) } }
+                res.onSuccess { p ->
+                    val nvramEnabled = p.blocks.filter { it.nvramActive }.map { it.key }.toSet()
+                    if (nvramEnabled.isNotEmpty() && settingsStore.loadBootProfile().rfPerfBlocks.isEmpty()) {
+                        updateBootProfile { it.copy(rfPerfBlocks = nvramEnabled) }
+                    }
+                    _state.update { it.copy(rfPerf = p) }
+                }
                     .onFailure { err -> _state.update { it.copy(snackbarMessage = "Falha ao ler perfil RF 5G: ${err.message}") } }
             } finally {
                 endBusy()
@@ -686,12 +723,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val res = runCatchingNonCancel { withContext(Dispatchers.IO) { modemRepo.applyRfPerfProfile(blocks, renegotiate = true) } }
                 res.onSuccess { p ->
+                    val enabledKeys = p.blocks.filter { it.nvramActive }.map { it.key }.toSet()
+                    updateBootProfile { it.copy(rfPerfBlocks = enabledKeys) }
                     val lbl = when (p.state) {
                         "max" -> "Máximo (4/4)"
                         "default" -> "Padrão de fábrica"
                         else -> "Parcial (${p.activeBlocks}/${p.totalBlocks})"
                     }
-                    _state.update { it.copy(rfPerf = p, snackbarMessage = "Capacidades 5G/4G → $lbl") }
+                    _state.update {
+                        it.copy(
+                            rfPerf = p,
+                            rfPerfPendingRenegotiation = false,
+                            snackbarMessage = "Capacidades 5G/4G → $lbl",
+                        )
+                    }
                     pollOnce(false)
                 }.onFailure { err ->
                     _state.update { it.copy(snackbarMessage = "Erro RF 5G/4G: ${err.message}") }
@@ -879,7 +924,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val nextCfg = _state.value.config.copy(fanMode = "factory")
         settingsStore.save(nextCfg)
         settingsStore.saveBootProfile(SavedBootProfile())
-        _state.update { it.copy(config = nextCfg, rfPerf = null, txpDrop5gDbm = null, txpDrop2gDbm = null) }
+        _state.update { it.copy(config = nextCfg, rfPerf = null, rfPerfPendingRenegotiation = false, txpDrop5gDbm = null, txpDrop2gDbm = null) }
         hardwareRepo.revertAllMods(modemRepo, wifiRepo, starlinkRepo)
     }
     fun setTelemetryPrivacy(block: Boolean) {
@@ -926,6 +971,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         "mobiledog: $action"
     }
     fun powerAction(action: String) = runAction("Power: $action", refreshAfter = action != "router_reboot") {
+        if (action == "router_reboot") {
+            modemRepo.resetCache()
+            _state.update {
+                it.copy(
+                    rfPerf = null,
+                    rfPerfPendingRenegotiation = settingsStore.loadBootProfile().rfPerfBlocks.isNotEmpty(),
+                    txpDrop5gDbm = null,
+                    txpDrop2gDbm = null,
+                )
+            }
+        }
         hardwareRepo.powerAction(action)
         "Power action '$action' sent"
     }

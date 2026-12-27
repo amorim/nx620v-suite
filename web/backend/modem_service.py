@@ -2561,7 +2561,11 @@ class ModemService:
     }
 
     def get_rf_perf_profile(self) -> Dict[str, Any]:
-        """Lê ao vivo as 12 flags AT+ESBP=7 dos 4 blocos de desempenho 5G/4G + salvaguarda LBRM."""
+        """Lê ao vivo as 12 flags AT+ESBP=7 (NVRAM) dos 4 blocos 5G/4G + salvaguarda LBRM.
+
+        No NX620v (T750) testado, AT+ESBP=8 retorna +CME ERROR: 100 para essas 13 flags
+        (enquanto responde em SBP_NR_SA_RX_DOWNGRADE).
+        """
         flag_names: List[str] = []
         for entries in self.RF_PERF_BLOCKS.values():
             for fname, _, _ in entries:
@@ -2569,26 +2573,34 @@ class ModemService:
         for fname in self.RF_PERF_GUARD_FLAGS:
             flag_names.append(fname)
 
-        cmds = [f'AT+ESBP=7,"{fn}"' for fn in flag_names]
-        outs = self.ssh.at_batch(cmds, retry=True)
-        raw_vals: Dict[str, Optional[int]] = {}
-        for fn, out in zip(flag_names, outs):
-            m = re.search(r"\+ESBP:\s*(-?\d+)", out or "")
-            raw_vals[fn] = int(m.group(1)) if m else None
+        nvram_cmds = [f'AT+ESBP=7,"{fn}"' for fn in flag_names]
+        nvram_outs = self.ssh.at_batch(nvram_cmds, retry=True)
+
+        nvram_vals: Dict[str, Optional[int]] = {}
+        for idx, fn in enumerate(flag_names):
+            nout = nvram_outs[idx] if idx < len(nvram_outs) else ""
+            nm = re.search(r"\+ESBP:\s*(-?\d+)", nout or "")
+            nvram_vals[fn] = int(nm.group(1)) if nm else None
 
         blocks: Dict[str, Dict[str, Any]] = {}
         active_count = 0
         for bid, entries in self.RF_PERF_BLOCKS.items():
-            all_opt = all(raw_vals.get(fn) == opt for fn, opt, _ in entries)
-            if all_opt:
+            nvram_active = all(nvram_vals.get(fn) == opt for fn, opt, _ in entries)
+            if nvram_active:
                 active_count += 1
             meta = self.RF_PERF_BLOCK_META.get(bid, {"label": bid, "description": ""})
             blocks[bid] = {
                 "label": meta["label"],
                 "description": meta["description"],
-                "active": all_opt,
+                "active": nvram_active,
+                "nvram_active": nvram_active,
                 "flags": {
-                    fn: {"current": raw_vals.get(fn), "target": opt, "default": stk}
+                    fn: {
+                        "current": nvram_vals.get(fn),
+                        "nvram_value": nvram_vals.get(fn),
+                        "target": opt,
+                        "default": stk,
+                    }
                     for fn, opt, stk in entries
                 },
             }
@@ -2600,12 +2612,14 @@ class ModemService:
         else:
             profile_state = "partial"
 
+        guard_flag = next(iter(self.RF_PERF_GUARD_FLAGS))
         return {
             "ok": True,
             "state": profile_state,
             "active_blocks": active_count,
             "total_blocks": len(blocks),
-            "pusch_lbrm_disabled": raw_vals.get("SBP_NR_CAP_DISABLE_PUSCH_LBRM"),
+            "pusch_lbrm_disabled": nvram_vals.get(guard_flag),
+            "runtime_read_supported": False,
             "blocks": blocks,
         }
 

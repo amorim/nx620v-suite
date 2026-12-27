@@ -708,36 +708,10 @@ class ModemRepository(
 
     fun readRfPerfProfile(): RfPerfProfile {
         val allFlags = RF_PERF_BLOCKS.values.flatMap { it.flags.keys } + RF_PERF_GUARD_FLAG
-        val cmds = allFlags.map { """AT+ESBP=7,"$it"""" }
-        val outs = ssh.atBatch(cmds, timeoutMs = 20_000L, retry = true)
-        val cur = mutableMapOf<String, Int?>()
-        allFlags.forEachIndexed { idx, flag ->
-            val raw = outs.getOrElse(idx) { "" }
-            val m = Regex("""\+ESBP:\s*(-?\d+)""").find(raw)
-            cur[flag] = m?.groupValues?.get(1)?.toIntOrNull()
-        }
-        val blockStates = RF_PERF_BLOCKS.map { (key, def) ->
-            val active = def.flags.all { (flag, pair) -> cur[flag] == pair.first }
-            RfPerfBlockState(
-                key = key,
-                label = def.label,
-                description = def.description,
-                active = active,
-            )
-        }
-        val activeCount = blockStates.count { it.active }
-        val state = when (activeCount) {
-            blockStates.size -> "max"
-            0 -> "default"
-            else -> "partial"
-        }
-        return RfPerfProfile(
-            state = state,
-            activeBlocks = activeCount,
-            totalBlocks = blockStates.size,
-            puschLbrmDisabled = cur[RF_PERF_GUARD_FLAG],
-            blocks = blockStates,
-        )
+        // On NX620v (T750), these 13 flags are exposed only via AT+ESBP=7 (NVRAM); AT+ESBP=8 returns +CME ERROR: 100.
+        val nvramCmds = allFlags.map { """AT+ESBP=7,"$it"""" }
+        val nvramOuts = ssh.atBatch(nvramCmds, timeoutMs = 20_000L, retry = true)
+        return parseRfPerfProfile(allFlags, nvramOuts)
     }
 
     fun applyRfPerfProfile(blocks: Map<String, Boolean>, renegotiate: Boolean = true): RfPerfProfile {
@@ -863,6 +837,40 @@ class ModemRepository(
         )
 
         const val RF_PERF_GUARD_FLAG = "SBP_NR_CAP_DISABLE_PUSCH_LBRM"
+
+        fun parseRfPerfProfile(
+            allFlags: List<String>,
+            nvramOuts: List<String>,
+        ): RfPerfProfile {
+            val esbpRe = Regex("""\+ESBP:\s*(-?\d+)""")
+            val nvramVals = mutableMapOf<String, Int?>()
+            allFlags.forEachIndexed { idx, flag ->
+                nvramVals[flag] = esbpRe.find(nvramOuts.getOrElse(idx) { "" })?.groupValues?.get(1)?.toIntOrNull()
+            }
+            val blockStates = RF_PERF_BLOCKS.map { (key, def) ->
+                val nvramActive = def.flags.all { (flag, pair) -> nvramVals[flag] == pair.first }
+                RfPerfBlockState(
+                    key = key,
+                    label = def.label,
+                    description = def.description,
+                    active = nvramActive,
+                    nvramActive = nvramActive,
+                )
+            }
+            val activeCount = blockStates.count { it.active }
+            val state = when (activeCount) {
+                blockStates.size -> "max"
+                0 -> "default"
+                else -> "partial"
+            }
+            return RfPerfProfile(
+                state = state,
+                activeBlocks = activeCount,
+                totalBlocks = blockStates.size,
+                puschLbrmDisabled = nvramVals[RF_PERF_GUARD_FLAG],
+                blocks = blockStates,
+            )
+        }
 
         val RF_PERF_BLOCKS: LinkedHashMap<String, RfPerfBlockDef> = linkedMapOf(
             "srs" to RfPerfBlockDef(

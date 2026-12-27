@@ -159,6 +159,10 @@ class SettingsStore(private val context: Context) {
             val rawFan = o["fanMode"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "factory" }
             val safeFan = if (rawFan in setOf("factory", "manual", "curve")) rawFan else "factory"
             val safeGear = (o["fanManualGear"]?.jsonPrimitive?.intOrNull ?: 2).coerceIn(0, 3)
+            val rfPerfSet = (o["rfPerfBlocks"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { k -> k in setOf("srs", "ca_endc", "qam", "rohc") } }
+                ?.toSet()
+                .orEmpty()
             SavedBootProfile(
                 wifi160Enabled = o["wifi160Enabled"]?.jsonPrimitive?.booleanOrNull ?: false,
                 wifi160Channel = safeCh,
@@ -171,6 +175,7 @@ class SettingsStore(private val context: Context) {
                 ethLedOff = o["ethLedOff"]?.jsonPrimitive?.booleanOrNull ?: false,
                 privacyLocked = o["privacyLocked"]?.jsonPrimitive?.booleanOrNull ?: false,
                 mimo4g2x2 = o["mimo4g2x2"]?.jsonPrimitive?.booleanOrNull ?: false,
+                rfPerfBlocks = rfPerfSet,
             )
         }.getOrDefault(SavedBootProfile())
     }
@@ -188,6 +193,7 @@ class SettingsStore(private val context: Context) {
             put("ethLedOff", JsonPrimitive(profile.ethLedOff))
             put("privacyLocked", JsonPrimitive(profile.privacyLocked))
             put("mimo4g2x2", JsonPrimitive(profile.mimo4g2x2))
+            put("rfPerfBlocks", JsonArray(profile.rfPerfBlocks.sorted().map { JsonPrimitive(it) }))
         }
         prefs.edit().putString(KEY_BOOT_PROFILE, obj.toString()).apply()
     }
@@ -196,11 +202,20 @@ class SettingsStore(private val context: Context) {
     fun loadLastBootEpochSec(): Long? = if (prefs.contains(KEY_LAST_BOOT_EPOCH)) prefs.getLong(KEY_LAST_BOOT_EPOCH, 0L) else null
     fun loadDismissedBootEpochSec(): Long? = if (prefs.contains(KEY_DISMISSED_BOOT_EPOCH)) prefs.getLong(KEY_DISMISSED_BOOT_EPOCH, 0L) else null
 
-    fun saveBootTracking(lastUptimeSec: Long?, lastBootEpochSec: Long?, dismissedBootEpochSec: Long?) {
+    fun saveBootTracking(
+        lastUptimeSec: Long?,
+        lastBootEpochSec: Long?,
+        dismissedBootEpochSec: Long?,
+        clearDismissed: Boolean = false,
+    ) {
         val ed = prefs.edit()
         if (lastUptimeSec != null) ed.putLong(KEY_LAST_UPTIME, lastUptimeSec)
         if (lastBootEpochSec != null) ed.putLong(KEY_LAST_BOOT_EPOCH, lastBootEpochSec)
-        if (dismissedBootEpochSec != null) ed.putLong(KEY_DISMISSED_BOOT_EPOCH, dismissedBootEpochSec)
+        if (clearDismissed) {
+            ed.remove(KEY_DISMISSED_BOOT_EPOCH)
+        } else if (dismissedBootEpochSec != null) {
+            ed.putLong(KEY_DISMISSED_BOOT_EPOCH, dismissedBootEpochSec)
+        }
         ed.apply()
     }
 

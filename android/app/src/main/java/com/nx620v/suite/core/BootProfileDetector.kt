@@ -9,6 +9,7 @@ data class BootDetectionOutcome(
     val newLastUptimeSec: Long?,
     val newLastBootEpochSec: Long?,
     val newDismissedBootEpochSec: Long?,
+    val clearDismissed: Boolean,
     val prompt: RebootPromptState,
 )
 
@@ -27,6 +28,7 @@ object BootProfileDetector {
         var effBootEpoch = lastBootEpochSec
         var effDismissed = dismissedBootEpochSec
         var rebootDetected = false
+        var clearDismissed = false
 
         if (uptimeSec != null && uptimeSec >= 0L) {
             val currentBootEpoch = nowEpochSec - uptimeSec
@@ -40,6 +42,11 @@ object BootProfileDetector {
                 if (uptimeDropped || epochShifted) {
                     rebootDetected = true
                     effBootEpoch = currentBootEpoch
+                    if (uptimeDropped) {
+                        // Guaranteed real reboot (even if fast reboot < 90s): clear previous dismiss so prompt appears!
+                        effDismissed = null
+                        clearDismissed = true
+                    }
                 }
             }
         }
@@ -54,6 +61,7 @@ object BootProfileDetector {
             newLastUptimeSec = uptimeSec ?: lastUptimeSec,
             newLastBootEpochSec = effBootEpoch,
             newDismissedBootEpochSec = effDismissed,
+            clearDismissed = clearDismissed,
             prompt = RebootPromptState(
                 pending = pending,
                 bootEpochSec = effBootEpoch,

@@ -79,7 +79,7 @@ class NetloadRepository(
             }
             val remMd5 = ssh.runEphemeralShell(
                 "chmod 755 $tmpBin && MD5=\$(md5sum $tmpBin 2>/dev/null | awk '{print \$1}') && " +
-                    "if [ \"\$MD5\" = \"$wantMd5\" ]; then mv -f $tmpBin $REMOTE_BIN; else rm -f $tmpBin; fi && echo \"\$MD5\"",
+                    "if [ \"\$MD5\" = \"$wantMd5\" ]; then ln -f $tmpBin $REMOTE_BIN && rm -f $tmpBin; else rm -f $tmpBin; fi && echo \"\$MD5\"",
                 timeoutMs = 8_000L,
             ).trim().lowercase(Locale.US)
             if (remMd5 != wantMd5) {

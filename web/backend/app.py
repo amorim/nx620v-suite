@@ -67,7 +67,7 @@ from .wifi_service import WifiEngineeringService
 
 logger = logging.getLogger("nx620v.app")
 
-SUITE_VERSION = "1.2.1"
+SUITE_VERSION = "1.2.2"
 GITHUB_REPO = "londresarthur/nx620v-suite"
 _UPDATE_CACHE_TTL_SEC = 6 * 3600
 _UPDATE_ERR_CACHE_TTL_SEC = 300
@@ -194,6 +194,14 @@ def _build_saved_boot_items(s: Dict[str, str]) -> List[Dict[str, Any]]:
         items.append({"key": "privacy", "label": "Privacidade / Telemetria", "detail": "Daemons externos pausados"})
     if (s.get("boot_mimo_4g") or "").strip() == "2x2":
         items.append({"key": "mimo_4g", "label": "4G LTE MIMO", "detail": "2x2"})
+    rf_perf_raw = (s.get("boot_rf_perf_blocks") or "").strip()
+    rf_perf_saved = sorted({k.strip() for k in rf_perf_raw.split(",") if k.strip() in RF_PERF_BLOCKS})
+    if rf_perf_saved:
+        items.append({
+            "key": "rf_perf",
+            "label": "Capacidades Avançadas 5G/4G",
+            "detail": f"{len(rf_perf_saved)} bloco(s) AT+ESBP · CFUN 4→1",
+        })
     return items
 
 
@@ -231,6 +239,10 @@ def _evaluate_reboot_prompt(up_int: Optional[int] = None) -> Dict[str, Any]:
                     last_epoch = cur_epoch
                     updates["last_boot_epoch"] = str(cur_epoch)
                     updates["last_router_uptime"] = str(int(up_int))
+                    if uptime_dropped:
+                        # Reboot real confirmado (mesmo rápido < 90s): limpa dispensa anterior para exibir o modal.
+                        dismissed_epoch = None
+                        updates["dismissed_boot_epoch"] = ""
                     _last_uptime_persist_ts = now_f
                 elif (now_f - _last_uptime_persist_ts) >= 60.0:
                     updates["last_router_uptime"] = str(int(up_int))
@@ -313,6 +325,16 @@ def _apply_boot_profile_keys(keys: Optional[List[str]] = None) -> Dict[str, Any]
             elif key == "mimo_4g":
                 modem_svc.set_mimo("4g", "2x2")
                 applied.append(key)
+            elif key == "rf_perf":
+                rf_perf_raw = (s.get("boot_rf_perf_blocks") or "").strip()
+                saved_blocks = sorted({k.strip() for k in rf_perf_raw.split(",") if k.strip() in RF_PERF_BLOCKS})
+                if saved_blocks:
+                    blocks_map = {k: True for k in saved_blocks}
+                    res = modem_svc.apply_rf_perf_profile(blocks_map, renegotiate=True)
+                    if not res.get("ok", True):
+                        errs = res.get("errors") or ["Falha ao reaplicar blocos AT+ESBP"]
+                        raise RuntimeError("; ".join(str(e) for e in errs))
+                    applied.append(key)
         except Exception as exc:
             errors[key] = str(exc)
 
@@ -1443,6 +1465,13 @@ async def set_rf_perf(req: RfPerfReq):
     else:
         raise HTTPException(400, "Informe 'preset' ('max' ou 'default') ou 'blocks'.")
     res = await asyncio.to_thread(modem_svc.apply_rf_perf_profile, blocks, req.renegotiate)
+    if res.get("ok", False):
+        resp_blocks = res.get("blocks") or {}
+        enabled_nvram = sorted(
+            bid for bid in RF_PERF_BLOCKS
+            if bool((resp_blocks.get(bid) or {}).get("nvram_active", (resp_blocks.get(bid) or {}).get("active")))
+        )
+        await asyncio.to_thread(db.set_settings, {"boot_rf_perf_blocks": ",".join(enabled_nvram)})
     state.wake()
     return res
 
@@ -2291,7 +2320,7 @@ def _revert_all_mods() -> Dict[str, Any]:
             except Exception as exc:
                 rf_warnings.append(f"set_apn_ia: {exc}")
         if len(rf_warnings) == 0:
-            db.set_settings({"boot_mimo_4g": ""})
+            db.set_settings({"boot_mimo_4g": "", "boot_rf_perf_blocks": ""})
         steps["rf_modem"] = {
             "ok": len(rf_warnings) == 0,
             "detail": "Locks removidos, bandas/MIMO 4x4/5G Preferred/RF restaurados",
