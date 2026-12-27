@@ -21,17 +21,26 @@ val releaseStoreFilePath = signingProp("storeFile", "ANDROID_KEYSTORE_PATH")
 val releaseStorePassword = signingProp("storePassword", "ANDROID_KEYSTORE_PASSWORD")
 val releaseKeyAlias = signingProp("keyAlias", "ANDROID_KEY_ALIAS")
 val releaseKeyPassword = signingProp("keyPassword", "ANDROID_KEY_PASSWORD")
-val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
+val resolvedStoreFile: File? = releaseStoreFilePath?.let { p ->
+    val f = if (File(p).isAbsolute) File(p) else rootProject.file(p)
+    f.takeIf { it.isFile }
+}
+val hasReleaseSigning = resolvedStoreFile != null &&
     !releaseStorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
-val resolvedVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() }
-    ?: System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() }
-    ?: "1.1.0"
-val resolvedVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull()
-    ?: System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()
-    ?: 10100
+val resolvedVersionName = (project.findProperty("versionName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("ANDROID_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: "1.1.2"
+val rawVersionCode = (project.findProperty("versionCode") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("ANDROID_VERSION_CODE")?.trim()?.takeIf { it.isNotEmpty() }
+val resolvedVersionCode = if (rawVersionCode != null) {
+    rawVersionCode.toIntOrNull()?.takeIf { it >= 1 }
+        ?: throw GradleException("Invalid versionCode '$rawVersionCode' (expected positive integer)")
+} else {
+    10102
+}
 
 android {
     namespace = "com.nx620v.suite"
@@ -49,8 +58,7 @@ android {
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                val p = releaseStoreFilePath!!
-                storeFile = if (File(p).isAbsolute) File(p) else rootProject.file(p)
+                storeFile = resolvedStoreFile
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword

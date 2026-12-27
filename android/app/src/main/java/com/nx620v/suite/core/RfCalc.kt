@@ -96,16 +96,28 @@ object RfCalc {
         NrBandInfo(5, "n5 (850 MHz)", 869.0, 894.0),
         NrBandInfo(7, "n7 (2600 MHz)", 2620.0, 2690.0),
         NrBandInfo(8, "n8 (900 MHz)", 925.0, 960.0),
+        NrBandInfo(12, "n12 (700 MHz)", 729.0, 746.0),
+        NrBandInfo(13, "n13 (700 MHz)", 746.0, 756.0),
+        NrBandInfo(14, "n14 (700 MHz)", 758.0, 768.0),
+        NrBandInfo(18, "n18 (800 MHz)", 860.0, 875.0),
         NrBandInfo(20, "n20 (800 MHz)", 791.0, 821.0),
+        NrBandInfo(25, "n25 (1900 MHz)", 1930.0, 1995.0),
+        NrBandInfo(26, "n26 (850 MHz)", 859.0, 894.0),
         NrBandInfo(28, "n28 (700 MHz)", 758.0, 803.0),
+        NrBandInfo(30, "n30 (2300 MHz)", 2350.0, 2360.0),
         NrBandInfo(38, "n38 (2600 MHz TDD)", 2570.0, 2620.0),
         NrBandInfo(40, "n40 (2300 MHz TDD)", 2300.0, 2400.0),
         NrBandInfo(41, "n41 (2500 MHz TDD)", 2496.0, 2690.0),
+        NrBandInfo(48, "n48 (3500 MHz CBRS)", 3550.0, 3700.0),
         NrBandInfo(66, "n66 (AWS-3)", 2110.0, 2200.0),
         NrBandInfo(71, "n71 (600 MHz)", 617.0, 652.0),
         NrBandInfo(77, "n77 (3300-4200 MHz)", 3300.0, 4200.0),
         NrBandInfo(78, "n78 (3300-3800 MHz)", 3300.0, 3800.0),
         NrBandInfo(79, "n79 (4400-5000 MHz)", 4400.0, 5000.0),
+        NrBandInfo(257, "n257 (28 GHz mmWave)", 26500.0, 29500.0),
+        NrBandInfo(258, "n258 (26 GHz mmWave)", 24250.0, 27500.0),
+        NrBandInfo(260, "n260 (39 GHz mmWave)", 37000.0, 40000.0),
+        NrBandInfo(261, "n261 (28 GHz mmWave)", 27500.0, 28350.0),
     )
 
     private val PLMN_OPERATORS: Map<String, String> = mapOf(
@@ -143,6 +155,10 @@ object RfCalc {
 
     fun uarfcnToInfo(uarfcn: Int): Pair<UmtsBandInfo, Double>? {
         if (uarfcn < 0) return null
+        if (uarfcn in 1007..1087) {
+            val freq = ((670.0 + 0.2 * uarfcn) * 100.0).roundToInt() / 100.0
+            return UMTS_BANDS.first { it.band == 5 } to freq
+        }
         for (b in UMTS_BANDS) {
             if (uarfcn in b.uarfcnLow..b.uarfcnHigh) {
                 val freq = ((b.dlOffsetMhz + b.stepMhz * uarfcn) * 100.0).roundToInt() / 100.0
@@ -173,7 +189,7 @@ object RfCalc {
             val bit = (b - 1) % 32
             words[idx] = words[idx] or (1L shl bit)
         }
-        return words.joinToString("") { "%08X".format(it) }
+        return words.joinToString("") { "%08X".format(java.util.Locale.US, it) }
     }
 
     fun decodeEpbsehWords(hexStr: String): List<Int> {
@@ -192,8 +208,8 @@ object RfCalc {
     }
 
     fun decodeEpbsehResponse(raw: String): EpbsehBands? {
-        val line = raw.replace("\r", "").lineSequence().firstOrNull { "+EPBSEH:" in it } ?: return null
-        val parts = line.substringAfter(":").split(",").map { it.trim().trim('"') }
+        val line = raw.replace("\r", "").lineSequence().map { it.trim() }.firstOrNull { it.startsWith("+EPBSEH:") } ?: return null
+        val parts = line.substringAfter("+EPBSEH:").split(",").map { it.trim().trim('"') }
         if (parts.size < 4) return null
         return EpbsehBands(
             gsmHex = parts[0],

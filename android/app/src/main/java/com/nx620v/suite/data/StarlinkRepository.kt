@@ -64,7 +64,8 @@ class StarlinkRepository(
             runCatching { hardwareRepo.controlMobiledog("pause") }
         }
         val bandInfo = RfCalc.earfcnToInfo(earfcn)?.first
-        val lteBand = bandInfo?.band ?: 7
+            ?: error("Unknown LTE EARFCN: $earfcn")
+        val lteBand = bandInfo.band
         val lHex = RfCalc.encodeEpbsehWords(listOf(lteBand), 2)
         val cmds = mutableListOf(
             "AT+ERAT=3",
@@ -81,16 +82,24 @@ class StarlinkRepository(
         cmds.add("AT+CFUN=4")
         cmds.add("AT+CFUN=1")
         ssh.atBatch(cmds, mapOf(cfunIdx to 1.5), timeoutMs = 25_000L)
-        runCatching { modemRepo.setApnIa(cleanApn, 1) }
+        val apnErr = runCatching { modemRepo.setApnIa(cleanApn, 1) }.exceptionOrNull()?.message
         active = true
-        return "Starlink D2D active (B$lteBand EARFCN $earfcn · PLMN $cleanPlmn)"
+        return if (apnErr != null) {
+            "Starlink D2D active (B$lteBand EARFCN $earfcn · PLMN $cleanPlmn · APN warning: $apnErr)"
+        } else {
+            "Starlink D2D active (B$lteBand EARFCN $earfcn · PLMN $cleanPlmn)"
+        }
     }
 
     fun deactivate(): String {
         active = false
-        runCatching { ssh.at("AT+CEMODE=2", timeoutMs = 10_000L) }
-        runCatching { modemRepo.unlockAll() }
-        runCatching { hardwareRepo.controlMobiledog("start") }
+        val errors = mutableListOf<String>()
+        runCatching { ssh.at("AT+CEMODE=2", timeoutMs = 10_000L) }.onFailure { errors.add("CEMODE: ${it.message}") }
+        runCatching { modemRepo.unlockAll() }.onFailure { errors.add("unlockAll: ${it.message}") }
+        runCatching { hardwareRepo.controlMobiledog("start") }.onFailure { errors.add("mobiledog: ${it.message}") }
+        if (errors.isNotEmpty()) {
+            error("Partial Starlink restore: ${errors.joinToString(" | ")}")
+        }
         return "Starlink D2D deactivated & normal 5G/4G restored"
     }
 

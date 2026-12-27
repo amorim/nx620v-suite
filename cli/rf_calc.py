@@ -47,7 +47,7 @@ LTE_BANDS: List[LteBandInfo] = [
     LteBandInfo(41, "B41 (2500 MHz TDD)", "TDD", 2496.0, 39650, 41589),
     LteBandInfo(42, "B42 (3500 MHz TDD)", "TDD", 3400.0, 41590, 43589),
     LteBandInfo(43, "B43 (3700 MHz TDD)", "TDD", 3600.0, 43590, 45589),
-    LteBandInfo(46, "B46 (5200 MHz LAA)", "SDL", 5150.0, 46790, 54539),
+    LteBandInfo(46, "B46 (5200 MHz LAA)", "TDD", 5150.0, 46790, 54539),
     LteBandInfo(48, "B48 (3600 MHz CBRS)", "TDD", 3550.0, 55240, 56739),
     LteBandInfo(66, "B66 (AWS-3)", "FDD", 2110.0, 66436, 67335),
     LteBandInfo(71, "B71 (600 MHz DD)", "FDD", 617.0, 68586, 68935),
@@ -100,10 +100,8 @@ def format_plmn(mcc: str, mnc: str) -> str:
     """Formata MCC+MNC preservando MNCs de 3 dígitos (ex.: 310410) e completando 1 dígito com zero à esquerda."""
     c = (mcc or "").strip()
     n = (mnc or "").strip()
-    if not c or not c.isdigit():
+    if not c or not c.isdigit() or not n or not n.isdigit():
         return ""
-    if not n or not n.isdigit():
-        return c
     if len(n) == 1:
         n = n.zfill(2)
     return f"{c}{n}"
@@ -121,6 +119,8 @@ UMTS_BANDS: List[Tuple[int, str, float, int, int]] = [
 
 def uarfcn_to_info(uarfcn: int) -> Optional[Tuple[int, str, float]]:
     """Converte UARFCN 3G DL em (band_num, band_name, freq_mhz)."""
+    if 1007 <= uarfcn <= 1087:
+        return 5, "W5 (850 MHz)", round(670.0 + 0.2 * uarfcn, 1)
     for band, name, low_mhz, ch_lo, ch_hi in UMTS_BANDS:
         if ch_lo <= uarfcn <= ch_hi:
             freq = round(low_mhz + 0.2 * (uarfcn - ch_lo), 1)
@@ -217,12 +217,13 @@ def decode_epbseh_response(raw: str) -> dict:
     """Faz parse de '+EPBSEH: \"gsm\",\"umts\",\"lte\",\"nr\"'."""
     target_line = ""
     for ln in raw.replace("\r", "").splitlines():
-        if "+EPBSEH:" in ln:
-            target_line = ln
+        s = ln.strip()
+        if s.startswith("+EPBSEH:"):
+            target_line = s
             break
     if not target_line:
         return {}
-    parts = [p.strip().strip('"') for p in target_line.split(":", 1)[-1].split(",")]
+    parts = [p.strip().strip('"') for p in target_line.split("+EPBSEH:", 1)[-1].split(",")]
     if len(parts) < 4:
         return {}
     return {

@@ -40,7 +40,10 @@ async function readQr(file: File): Promise<string | null> {
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
   canvas.height = Math.max(1, Math.round(bitmap.height * scale));
   const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
+  if (!ctx) {
+    bitmap.close();
+    return null;
+  }
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
@@ -102,12 +105,14 @@ export const EsimLpacCard: React.FC<Props> = ({ disabled, onActiveChange, onProf
     wasActive.current = active;
   }, [active, job, notify, onActiveChange, onProfilesChanged, t]);
 
-  const run = async (action: () => Promise<void>) => {
+  const run = async (action: () => Promise<void>): Promise<boolean> => {
     setBusy(true);
     try {
       await action();
+      return true;
     } catch (e) {
       notify((e as Error).message, 'error');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -133,12 +138,14 @@ export const EsimLpacCard: React.FC<Props> = ({ disabled, onActiveChange, onProf
   const send = (items: EsimNotification[]) =>
     confirmDanger(
       t('esim.confirmSend', { count: items.length, servers: [...new Set(items.map((n) => n.address))].join(', ') }),
-      () => start('/api/esim/notifications/send', { seqs: items.map((n) => n.seq) }),
+      async () => {
+        await start('/api/esim/notifications/send', { seqs: items.map((n) => n.seq) });
+      },
     );
 
   const download = async () => {
-    await start('/api/esim/download', { code, confirm: confirmCode, send_imei: sendImei });
-    setConfirmCode('');
+    const ok = await start('/api/esim/download', { code, confirm: confirmCode, send_imei: sendImei });
+    if (ok) setConfirmCode('');
   };
 
   const pickQr = async (file: File | undefined) => {

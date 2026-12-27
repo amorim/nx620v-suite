@@ -10,6 +10,7 @@ class ModemRepository(
     private val ssh: SshBridge,
     private val api: TPLinkGdprClient,
 ) {
+    private val cacheLock = Any()
     private var prevCpu: Pair<Long, Long>? = null
     private var prevNet: Triple<Long, Long, Long>? = null
     private var cachedAtRaw: String = ""
@@ -19,17 +20,35 @@ class ModemRepository(
     private var cachedDeviceModel: String = "TP-Link NX620v"
     private var cachedFirmwareVersion: String = ""
     private var cachedAntennaType: String? = null
+    private var cachedLockState: LockState? = null
 
     fun resetCache() {
-        prevCpu = null
-        prevNet = null
-        cachedAtRaw = ""
-        lastAtFetchMs = 0L
-        lastAtOkMs = 0L
-        lastAtFailed = false
-        cachedDeviceModel = "TP-Link NX620v"
-        cachedFirmwareVersion = ""
-        cachedAntennaType = null
+        synchronized(cacheLock) {
+            prevCpu = null
+            prevNet = null
+            cachedAtRaw = ""
+            lastAtFetchMs = 0L
+            lastAtOkMs = 0L
+            lastAtFailed = false
+            cachedDeviceModel = "TP-Link NX620v"
+            cachedFirmwareVersion = ""
+            cachedAntennaType = null
+            cachedLockState = null
+        }
+    }
+
+    private fun invalidateAtCache() {
+        synchronized(cacheLock) {
+            lastAtFetchMs = 0L
+        }
+    }
+
+    private fun assertNoAtError(outputs: List<String>, action: String) {
+        val errLine = outputs.asSequence()
+            .flatMap { it.lineSequence() }
+            .map { it.trim() }
+            .firstOrNull { it == "ERROR" || it.startsWith("+CME ERROR:") || it.startsWith("+CMS ERROR:") }
+        if (errLine != null) error("$action rejected by modem: $errLine")
     }
 
     /**
@@ -55,7 +74,8 @@ class ModemRepository(
             """echo "__B_ETHBR__"; cat /proc/rtl8367s/hw_bridge 2>/dev/null || true""",
             """echo "__B_ETH1__"; cat /proc/mtketh/eth1_state 2>/dev/null || true""",
         )
-        if (cachedFirmwareVersion.isEmpty()) {
+        val fwCached = synchronized(cacheLock) { cachedFirmwareVersion }
+        if (fwCached.isEmpty()) {
             passiveParts.add("""echo "__B_DEVINFO__"; cat /etc/platform_ver 2>/dev/null || true; echo "---"; cat /etc/vendor_info 2>/dev/null || true""")
         }
         passiveParts.add("""echo "__B_END__" """)
@@ -63,7 +83,10 @@ class ModemRepository(
         val passiveRaw = ssh.runShell(passiveParts.joinToString("\n"), timeoutMs = 12_000L, retry = true)
 
         // Phase 2: AT queries (soft-failed so busy/wedged mobile_cli never knocks dashboard offline)
-        if (includeExtraRf || nowMs - lastAtFetchMs > 4_000L || cachedAtRaw.isEmpty()) {
+        val shouldFetchAt = synchronized(cacheLock) {
+            includeExtraRf || nowMs - lastAtFetchMs > 4_000L || cachedAtRaw.isEmpty()
+        }
+        if (shouldFetchAt) {
             val atParts = mutableListOf(
                 """echo "__B_ERAT__"; /usr/sbin/mobile_cli send_at_cmd "AT+ERAT?" """,
                 """echo "__B_LCK__"; /usr/sbin/mobile_cli send_at_cmd "AT+EMMCHLCK?" """,
@@ -102,17 +125,28 @@ class ModemRepository(
             runCatching {
                 ssh.runShell(atParts.joinToString("\n"), timeoutMs = 12_000L, retry = false)
             }.onSuccess {
-                cachedAtRaw = it
-                lastAtFetchMs = nowMs
-                lastAtOkMs = nowMs
-                lastAtFailed = false
+                synchronized(cacheLock) {
+                    if (it.isNotBlank()) {
+                        cachedAtRaw = it
+                        lastAtOkMs = nowMs
+                        lastAtFailed = false
+                    } else {
+                        lastAtFailed = true
+                    }
+                    lastAtFetchMs = nowMs
+                }
             }.onFailure {
-                lastAtFetchMs = nowMs + 8_000L
-                lastAtFailed = true
+                synchronized(cacheLock) {
+                    lastAtFetchMs = nowMs + 8_000L
+                    lastAtFailed = true
+                }
             }
         }
 
-        val raw = passiveRaw + "\n" + cachedAtRaw
+        val (atRawSnap, atOkSnap, atFailedSnap) = synchronized(cacheLock) {
+            Triple(cachedAtRaw, lastAtOkMs, lastAtFailed)
+        }
+        val raw = passiveRaw + "\n" + atRawSnap
 
         fun sec(name: String, cleanAt: Boolean = true): String {
             val m = Regex("""__B_${name}__\s*(.*?)(?=__B_[A-Z0-9_]+__|$)""", RegexOption.DOT_MATCHES_ALL).find(raw)
@@ -121,14 +155,21 @@ class ModemRepository(
         }
 
         val devInfoRaw = sec("DEVINFO", cleanAt = false)
-        if (devInfoRaw.isNotBlank() && cachedFirmwareVersion.isEmpty()) {
+        if (devInfoRaw.isNotBlank() && fwCached.isEmpty()) {
             val parts = devInfoRaw.split("---")
-            val verLine = parts.getOrNull(0)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-            if (verLine.isNotEmpty()) cachedFirmwareVersion = verLine
+            val platLine = parts.getOrNull(0)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            val platVer = platLine.substringAfter("version:", platLine).trim()
             val vendorTxt = parts.getOrNull(1).orEmpty()
-            val modelMatch = Regex("""(?:model|product)[=:\s]+([^\r\n]+)""", RegexOption.IGNORE_CASE).find(vendorTxt)
+            val verno = Regex("""(?m)^VERNO=(.+)$""").find(vendorTxt)?.groupValues?.get(1)?.trim().orEmpty()
+            val platform = Regex("""(?m)^PLATFORM=(.+)$""").find(vendorTxt)?.groupValues?.get(1)?.trim().orEmpty()
+            val modelMatch = Regex("""(?m)^(?:model|product)[=:\s]+([^\r\n]+)""", RegexOption.IGNORE_CASE).find(vendorTxt)
             val mName = modelMatch?.groupValues?.get(1)?.trim()?.trim('"').orEmpty()
-            if (mName.isNotEmpty()) cachedDeviceModel = mName
+            synchronized(cacheLock) {
+                if (platVer.isNotEmpty()) cachedFirmwareVersion = platVer
+                else if (verno.isNotEmpty()) cachedFirmwareVersion = verno
+                if (mName.isNotEmpty()) cachedDeviceModel = mName
+                else if (platform.isNotEmpty()) cachedDeviceModel = "TP-Link NX620v ($platform)"
+            }
         }
 
         val ethPorts = parsePhysicalEthernetPorts(
@@ -138,37 +179,45 @@ class ModemRepository(
         )
 
         val antRaw = sec("ANT", cleanAt = false)
-        Regex("""MAIN ANT GPIO\(\d+\)=(\d)""").find(antRaw)?.groupValues?.get(1)?.let { gpio ->
-            // On NX620v GPIO=1 means external SMA, GPIO=0 means internal (best-effort SSH read)
-            if (cachedAntennaType == null) cachedAntennaType = gpio
+        val antTypeSnap = synchronized(cacheLock) {
+            Regex("""MAIN ANT GPIO\(\d+\)=(\d)""").find(antRaw)?.groupValues?.get(1)?.let { gpio ->
+                // On NX620v GPIO=1 means external SMA, GPIO=0 means internal
+                cachedAntennaType = gpio
+            }
+            cachedAntennaType
         }
 
         val eratRaw = sec("ERAT")
-        val ratMatch = Regex("""\+ERAT:\s*(\d+)(?:,\s*(\d+))?(?:,\s*(\d+))?""").find(eratRaw)
+        val ratMatch = Regex("""(?m)^\+ERAT:\s*(\d+)(?:,\s*(\d+))?(?:,\s*(\d+))?""").find(eratRaw)
         val ratActive = ratMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
         val ratPref = ratMatch?.groupValues?.getOrNull(3)?.toIntOrNull()
 
-        val e5gOpt = Regex("""\+E5GOPT:\s*(\d+)""").find(sec("5GOPT"))?.groupValues?.get(1)?.toIntOrNull()
-        val reg4g = Regex("""\+CEREG:\s*(?:\d+,)?(\d+)""").find(sec("CEREG"))?.groupValues?.get(1)?.toIntOrNull()
-        val reg5g = Regex("""\+C5GREG:\s*(?:\d+,)?(\d+)""").find(sec("C5G"))?.groupValues?.get(1)?.toIntOrNull()
+        val e5gOpt = Regex("""(?m)^\+E5GOPT:\s*(\d+)""").find(sec("5GOPT"))?.groupValues?.get(1)?.toIntOrNull()
+        val reg4g = Regex("""(?m)^\+CEREG:\s*(?:\d+,\s*)?(\d+)""").find(sec("CEREG"))?.groupValues?.get(1)?.toIntOrNull()
+        val reg5g = Regex("""(?m)^\+C5GREG:\s*(?:\d+,\s*)?(\d+)""").find(sec("C5G"))?.groupValues?.get(1)?.toIntOrNull()
 
         val lckRaw = sec("LCK")
-        val lckMatch = Regex("""\+EMMCHLCK:\s*1,(\d+),(\d+),(\d+),(\d*)""").find(lckRaw)
-        val lockState = if (lckMatch != null) {
-            LockState(
-                enabled = true,
-                rat = lckMatch.groupValues[1].toIntOrNull(),
-                earfcn = lckMatch.groupValues[3].toIntOrNull(),
-                pci = lckMatch.groupValues[4].toIntOrNull(),
-                raw = lckMatch.value,
-            )
-        } else {
-            LockState(enabled = false, raw = lckRaw.lineSequence().firstOrNull().orEmpty())
+        val lckMatch = Regex("""(?m)^\+EMMCHLCK:\s*1,\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d*)""").find(lckRaw)
+        val lockState = synchronized(cacheLock) {
+            val next = when {
+                lckMatch != null -> LockState(
+                    enabled = true,
+                    rat = lckMatch.groupValues[1].toIntOrNull(),
+                    earfcn = lckMatch.groupValues[3].toIntOrNull(),
+                    pci = lckMatch.groupValues[4].toIntOrNull(),
+                    raw = lckMatch.value,
+                )
+                lckRaw.isBlank() -> cachedLockState ?: LockState(enabled = false, raw = "")
+                else -> LockState(enabled = false, raw = lckRaw.lineSequence().firstOrNull().orEmpty())
+            }
+            cachedLockState = next
+            next
         }
 
         val bands = RfCalc.decodeEpbsehResponse(sec("EPBSEH"))
         val cells = parseEcell(sec("ECELL"))
-        val caInfo = parseEdmfappCa(sec("EDMFCA"), sec("EDMFMEAS"))
+        val rawCaInfo = parseEdmfappCa(sec("EDMFCA"), sec("EDMFMEAS"))
+        val caInfo = if (ratActive in setOf(0, 1, 3, 255)) CaInfo() else rawCaInfo
         val serving = cells.firstOrNull { it.isServing } ?: cells.firstOrNull()
 
         // Parse WAN IPs
@@ -250,17 +299,19 @@ class ModemRepository(
                     if (nums.size >= 4) {
                         val total = nums.sum()
                         val idle = nums[3] + (nums.getOrNull(4) ?: 0L)
-                        prevCpu?.let { (pt, pi) ->
-                            val dt = total - pt
-                            val di = idle - pi
-                            if (dt > 0) {
-                                cpuPct = (((100.0 * (dt - di) / dt).coerceIn(0.0, 100.0)) * 10.0).roundToInt() / 10.0
+                        synchronized(cacheLock) {
+                            prevCpu?.let { (pt, pi) ->
+                                val dt = total - pt
+                                val di = idle - pi
+                                if (dt > 0 && di in 0..dt) {
+                                    cpuPct = (((100.0 * (dt - di) / dt).coerceIn(0.0, 100.0)) * 10.0).roundToInt() / 10.0
+                                }
                             }
+                            prevCpu = total to idle
                         }
-                        prevCpu = total to idle
                     }
                 }
-                ln.startsWith("CPU_KHZ:") -> cpuMhz = ln.substringAfter(":").trim().toIntOrNull()?.div(1000)
+                ln.startsWith("CPU_KHZ:") -> cpuMhz = ln.substringAfter(":").trim().toIntOrNull()?.let { (it / 1000.0).roundToInt() }
                 ln.startsWith("CPU_GOV:") -> cpuGov = ln.substringAfter(":").trim()
                 ln.startsWith("CT_CNT:") -> ctCnt = ln.substringAfter(":").trim().toIntOrNull()
                 ln.startsWith("CT_MAX:") -> ctMax = ln.substringAfter(":").trim().toIntOrNull()
@@ -285,15 +336,25 @@ class ModemRepository(
 
         var dlMbps = 0.0
         var ulMbps = 0.0
-        if (rxBytes > 0 || txBytes > 0) {
-            prevNet?.let { (pts, prx, ptx) ->
-                val dtSec = (nowMs - pts) / 1000.0
-                if (dtSec > 0.2 && rxBytes >= prx && txBytes >= ptx) {
-                    dlMbps = ((((rxBytes - prx) * 8.0) / (dtSec * 1_000_000.0)) * 100.0).roundToInt() / 100.0
-                    ulMbps = ((((txBytes - ptx) * 8.0) / (dtSec * 1_000_000.0)) * 100.0).roundToInt() / 100.0
+        synchronized(cacheLock) {
+            if (rxBytes > 0 || txBytes > 0) {
+                val p = prevNet
+                if (p == null) {
+                    prevNet = Triple(nowMs, rxBytes, txBytes)
+                } else {
+                    val (pts, prx, ptx) = p
+                    val dtSec = (nowMs - pts) / 1000.0
+                    if (rxBytes < prx || txBytes < ptx) {
+                        prevNet = Triple(nowMs, rxBytes, txBytes)
+                    } else if (dtSec > 0.2) {
+                        dlMbps = ((((rxBytes - prx) * 8.0) / (dtSec * 1_000_000.0)) * 100.0).roundToInt() / 100.0
+                        ulMbps = ((((txBytes - ptx) * 8.0) / (dtSec * 1_000_000.0)) * 100.0).roundToInt() / 100.0
+                        prevNet = Triple(nowMs, rxBytes, txBytes)
+                    }
                 }
+            } else {
+                prevNet = null
             }
-            prevNet = Triple(nowMs, rxBytes, txBytes)
         }
 
         val fanGear = parseFanGearFromTpLed(sec("FAN", cleanAt = false))
@@ -352,10 +413,12 @@ class ModemRepository(
         val techBadge = resolveTechBadge(ratActive, caInfo)
         val e5gSaEnabled = e5gOpt?.let { it == 3 || it == 7 }
 
+        val (modelSnap, fwSnap) = synchronized(cacheLock) { cachedDeviceModel to cachedFirmwareVersion }
+
         return TelemetrySnapshot(
             timestampMs = nowMs,
-            atUpdatedAtMs = lastAtOkMs,
-            atStale = lastAtFailed,
+            atUpdatedAtMs = atOkSnap,
+            atStale = atFailedSnap,
             connectedSsh = ssh.connected,
             ratActive = ratActive,
             ratActiveName = ratActive?.let { ACTIVE_RAT_NAMES[it] ?: "RAT($it)" } ?: "-",
@@ -393,17 +456,17 @@ class ModemRepository(
             ethPorts = ethPorts,
             fanGear = fanGear,
             fanRpm = fanRpm,
-            antennaType = cachedAntennaType,
+            antennaType = antTypeSnap,
             antennaChains = chains,
-            deviceModel = cachedDeviceModel,
-            firmwareVersion = cachedFirmwareVersion,
+            deviceModel = modelSnap,
+            firmwareVersion = fwSnap,
             uptimeSec = uptimeSec,
         )
     }
 
     // --- Radio Controls ---
 
-    fun setRat(modeKey: String, persistWeb: Boolean = true, cycle: Boolean = true): String {
+    fun setRat(modeKey: String, persistWeb: Boolean = false, cycle: Boolean = true): String {
         val key = modeKey.lowercase()
         val code = RAT_CODES[key] ?: error("Invalid RAT mode: $modeKey")
         val cmds = mutableListOf("AT+ERAT=$code")
@@ -413,6 +476,8 @@ class ModemRepository(
             sleeps[1] = 1.5
         }
         val outs = ssh.atBatch(cmds, sleeps)
+        invalidateAtCache()
+        assertNoAtError(outs.take(1), "AT+ERAT=$code")
         if (persistWeb) {
             val webMode = when (key) {
                 "3g" -> "3G Only"
@@ -422,7 +487,8 @@ class ModemRepository(
                 else -> null
             }
             if (webMode != null) {
-                runCatching { api.setNetworkMode(webMode) }
+                val res = api.setNetworkMode(webMode)
+                if (!res.success) error("Web network mode update rejected (err=${res.errorCode ?: -1})")
             }
         }
         return outs.joinToString("\n")
@@ -436,70 +502,85 @@ class ModemRepository(
             cmds.addAll(listOf("AT+CFUN=4", "AT+CFUN=1"))
             sleeps[1] = 1.5
         }
-        return ssh.atBatch(cmds, sleeps).joinToString("\n")
+        val outs = ssh.atBatch(cmds, sleeps)
+        invalidateAtCache()
+        assertNoAtError(outs.take(1), "AT+E5GOPT=$code")
+        return outs.joinToString("\n")
     }
 
     /**
      * Toggles 5G SA (Standalone) on/off.
      * - enabled = true:  AT+E5GOPT=7 (SA + NSA) + RF cycle
-     * - enabled = false: AT+E5GOPT=5 (NSA Only); if RAT is 5G Only (15), auto-switches to 5G+4G (19) so NSA can anchor on LTE + RF cycle.
+     * - enabled = false: AT+E5GOPT=5 (NSA Only); if RAT is 5G Only (15/16) -> 5G+4G (19), if 5G+3G (17/18) -> 5G+4G+3G (21).
      */
     fun set5gSaEnabled(enabled: Boolean): String {
         val targetOpt = if (enabled) 7 else 5
         val cmds = mutableListOf("AT+E5GOPT=$targetOpt")
-        var switchedRat = false
+        var switchedRatTo: Int? = null
         if (!enabled) {
             val eratRaw = runCatching { ssh.at("AT+ERAT?", retry = true) }.getOrDefault("")
-            val ratPref = Regex("""\+ERAT:\s*\d+,\s*\d+,\s*(\d+)""").find(eratRaw)?.groupValues?.get(1)?.toIntOrNull()
-            if (ratPref == 15) {
+            val ratPref = Regex("""(?m)^\+ERAT:\s*\d+,\s*\d+,\s*(\d+)""").find(eratRaw)?.groupValues?.get(1)?.toIntOrNull()
+            if (ratPref in setOf(15, 16)) {
                 cmds.add("AT+ERAT=19")
-                switchedRat = true
-            } else if (ratPref == 17) {
+                switchedRatTo = 19
+            } else if (ratPref in setOf(17, 18)) {
                 cmds.add("AT+ERAT=21")
-                switchedRat = true
+                switchedRatTo = 21
             }
         }
         val cfun4Idx = cmds.size
         cmds.add("AT+CFUN=4")
         cmds.add("AT+CFUN=1")
-        ssh.atBatch(cmds, mapOf(cfun4Idx to 1.5))
+        cmds.add("AT+E5GOPT?")
+        cmds.add("AT+ERAT?")
+        val outs = ssh.atBatch(cmds, mapOf(cfun4Idx to 1.5))
+        invalidateAtCache()
+        assertNoAtError(outs.take(cfun4Idx), "AT+E5GOPT=$targetOpt")
+        val verifiedOpt = Regex("""(?m)^\+E5GOPT:\s*(\d+)""").find(outs[outs.size - 2])?.groupValues?.get(1)?.toIntOrNull()
+        if (verifiedOpt != null && verifiedOpt != targetOpt) {
+            error("Modem reported E5GOPT=$verifiedOpt after requesting $targetOpt")
+        }
+        val switchedName = switchedRatTo?.let { ERAT_PREF_NAMES[it] ?: it.toString() }
         return if (enabled) {
             "5G SA enabled (SA + NSA)"
-        } else if (switchedRat) {
-            "5G SA disabled (NSA active; RAT switched to 5G+4G)"
+        } else if (switchedName != null) {
+            "5G SA disabled (NSA active; RAT switched to $switchedName)"
         } else {
             "5G SA disabled (NSA active)"
         }
     }
 
     /**
-     * Scans selected LTE bands sequentially using AT+EPBSEH and restores original band mask + RAT in finally.
+     * Scans selected LTE bands sequentially using AT+EPBSEH and restores original band mask, lock & RAT in finally.
      */
-    fun scanLteBands(bands: List<Int>, onProgress: (String) -> Unit = {}): List<BandScanEntry> {
+    fun scanLteBands(bands: List<Int>, dwellSec: Double = 4.5, onProgress: (String) -> Unit = {}): List<BandScanEntry> {
         val cleanBands = bands.filter { it in 1..64 }.distinct().sorted()
         require(cleanBands.isNotEmpty()) { "Select at least one LTE band to scan" }
-        val origBands = RfCalc.decodeEpbsehResponse(ssh.at("AT+EPBSEH?", retry = true))
+        val safeDwell = dwellSec.coerceIn(2.0, 15.0)
+        val initOuts = ssh.atBatch(listOf("AT+EPBSEH?", "AT+EMMCHLCK?", "AT+ERAT?"), retry = true)
+        val origBands = RfCalc.decodeEpbsehResponse(initOuts.getOrElse(0) { "" })
             ?: error("Could not read current band mask")
-        val eratRaw = ssh.at("AT+ERAT?", retry = true)
-        val origRat = Regex("""\+ERAT:\s*\d+,\s*\d+,\s*(\d+)""").find(eratRaw)?.groupValues?.get(1)?.toIntOrNull() ?: 22
+        val origLockRaw = initOuts.getOrElse(1) { "" }
+        val eratRaw = initOuts.getOrElse(2) { "" }
+        val origRat = Regex("""(?m)^\+ERAT:\s*\d+,\s*\d+,\s*(\d+)""").find(eratRaw)?.groupValues?.get(1)?.toIntOrNull() ?: 21
         val gHex = origBands.gsmHex.ifBlank { RfCalc.DEFAULT_EPBSEH_GSM }
         val uHex = origBands.umtsHex.ifBlank { RfCalc.DEFAULT_EPBSEH_UMTS }
         val nrHex = origBands.nrHex.ifBlank { RfCalc.DEFAULT_EPBSEH_NR }
         val results = mutableListOf<BandScanEntry>()
         try {
-            ssh.at("AT+ERAT=3")
+            ssh.atBatch(listOf("AT+EMMCHLCK=0", "AT+ERAT=3"))
             for (b in cleanBands) {
                 onProgress("Scanning B$b...")
                 val lHex = RfCalc.encodeEpbsehWords(listOf(b), 2)
                 ssh.atBatch(
                     listOf("""AT+EPBSEH="$gHex","$uHex","$lHex","$nrHex"""", "AT+CFUN=4", "AT+CFUN=1"),
                     mapOf(1 to 1.2),
-                    timeoutMs = 20_000L,
+                    timeoutMs = (safeDwell * 1000L).toLong() + 15_000L,
                 )
-                Thread.sleep(4_500L)
+                Thread.sleep((safeDwell * 1000.0).toLong())
                 val cells = parseEcell(ssh.at("AT+ECELL", timeoutMs = 12_000L))
-                val best = cells.filter { it.band == "B$b" }.maxByOrNull { it.rsrp ?: -200.0 }
-                    ?: cells.firstOrNull { it.isServing }
+                val matching = cells.filter { it.band == "B$b" }
+                val best = matching.maxByOrNull { it.rsrp ?: -200.0 }
                 results.add(
                     BandScanEntry(
                         band = b,
@@ -507,29 +588,32 @@ class ModemRepository(
                         sinr = best?.sinr,
                         pci = best?.pci,
                         earfcn = best?.arfcn,
-                        cellCount = cells.count { it.band == "B$b" },
+                        cellCount = matching.size,
                     )
                 )
             }
         } finally {
             onProgress("Restoring original bands...")
             runCatching {
-                ssh.atBatch(
-                    listOf(
-                        """AT+EPBSEH="$gHex","$uHex","${origBands.lteHex}","$nrHex"""",
-                        "AT+ERAT=$origRat",
-                        "AT+CFUN=4",
-                        "AT+CFUN=1",
-                    ),
-                    mapOf(2 to 1.5),
-                    timeoutMs = 25_000L,
-                )
+                val restoreCmds = mutableListOf("""AT+EPBSEH="$gHex","$uHex","${origBands.lteHex}","$nrHex"""")
+                val mLck = Regex("""(?m)^\+EMMCHLCK:\s*(1,[^\r\n]+)""").find(origLockRaw)
+                if (mLck != null) {
+                    restoreCmds.add("AT+EMMCHLCK=${mLck.groupValues[1].trim()}")
+                }
+                restoreCmds.add("AT+ERAT=$origRat")
+                val cfunIdx = restoreCmds.size
+                restoreCmds.add("AT+CFUN=4")
+                restoreCmds.add("AT+CFUN=1")
+                ssh.atBatch(restoreCmds, mapOf(cfunIdx to 1.5), timeoutMs = 25_000L)
             }
+            invalidateAtCache()
         }
         return results
     }
 
     fun lockBands(lte: List<Int>?, nr: List<Int>?, cycle: Boolean = true): EpbsehBands? {
+        require(lte == null || lte.isNotEmpty()) { "Select at least one LTE band" }
+        require(nr == null || nr.isNotEmpty()) { "Select at least one NR band" }
         val cur = RfCalc.decodeEpbsehResponse(ssh.at("AT+EPBSEH?", retry = true))
             ?: error("Could not read current bands via AT+EPBSEH?")
         val gHex = cur.gsmHex.ifBlank { RfCalc.DEFAULT_EPBSEH_GSM }
@@ -545,48 +629,81 @@ class ModemRepository(
         }
         cmds.add("AT+EPBSEH?")
         val outs = ssh.atBatch(cmds, sleeps)
+        invalidateAtCache()
+        assertNoAtError(outs.take(1), "AT+EPBSEH")
         return RfCalc.decodeEpbsehResponse(outs.lastOrNull().orEmpty())
     }
 
-    fun lockEarfcn(earfcn: Int, pci: Int? = null, rat: Int = 7, cycle: Boolean = true): String {
-        val cmd = if (pci == null) {
-            "AT+EMMCHLCK=1,$rat,0,$earfcn,,3"
-        } else {
-            "AT+EMMCHLCK=1,$rat,0,$earfcn,$pci,3"
+    fun lockEarfcn(
+        earfcn: Int,
+        pci: Int? = null,
+        rat: Int = 7,
+        mode: Int = 3,
+        ratMode: String? = null,
+        cycle: Boolean = true,
+    ): String {
+        require(rat in setOf(0, 2, 7)) { "Invalid RAT for AT+EMMCHLCK: $rat" }
+        require(mode in setOf(0, 3)) { "Invalid lock mode: $mode" }
+        require(earfcn in 0..262143) { "EARFCN/ARFCN out of range: $earfcn" }
+        require(pci == null || pci in 0..1007) { "PCI/PSC out of range: $pci" }
+        val effectiveRatMode = ratMode ?: when (rat) {
+            7 -> "4g"
+            2 -> "3g"
+            else -> "2g"
         }
-        val cmds = mutableListOf("AT+ERAT=3", cmd)
+        val eratCode = RAT_CODES[effectiveRatMode.lowercase()] ?: error("Invalid RAT mode: $effectiveRatMode")
+        val cmd = if (pci == null) {
+            "AT+EMMCHLCK=1,$rat,0,$earfcn,,$mode"
+        } else {
+            "AT+EMMCHLCK=1,$rat,0,$earfcn,$pci,$mode"
+        }
+        val cmds = mutableListOf("AT+ERAT=$eratCode", cmd)
         val sleeps = mutableMapOf(0 to 0.4)
         if (cycle) {
             cmds.addAll(listOf("AT+CFUN=4", "AT+CFUN=1"))
             sleeps[2] = 1.5
         }
         cmds.add("AT+EMMCHLCK?")
-        return ssh.atBatch(cmds, sleeps).joinToString("\n")
+        val outs = ssh.atBatch(cmds, sleeps)
+        invalidateAtCache()
+        assertNoAtError(outs.take(2), "Channel lock")
+        return outs.joinToString("\n")
     }
 
     fun set4gCellLock(enable: Boolean, earfcn: Int? = null, pci: Int? = null): String {
-        val res = api.set4gCellLock(enable, earfcn, pci)
+        val res = api.withSession { api.set4gCellLock(enable, earfcn, pci) }
+        invalidateAtCache()
+        if (!res.success) error("4G Cell Lock rejected (err=${res.errorCode ?: -1})")
         return "4G Cell Lock ${if (enable) "enabled" else "disabled"} (err=${res.errorCode ?: 0})"
     }
 
     fun set5gCellLock(enable: Boolean, nrarfcn: Int? = null, pci: Int? = null, scs: Int = 30, band: Int? = null): String {
-        val res = api.set5gCellLock(enable, nrarfcn, pci, scs, band)
+        val res = api.withSession { api.set5gCellLock(enable, nrarfcn, pci, scs, band) }
+        invalidateAtCache()
+        if (!res.success) error("5G Cell Lock rejected (err=${res.errorCode ?: -1})")
         return "5G Cell Lock ${if (enable) "enabled" else "disabled"} (err=${res.errorCode ?: 0})"
     }
 
     fun setMimo(tech: String, mode: String): String {
-        return if (tech == "4g") {
-            val cmd = if (mode == "4x4") {
+        val t = tech.lowercase()
+        val m = mode.lowercase()
+        require(t in setOf("4g", "5g")) { "Invalid MIMO tech: $tech" }
+        require(m in setOf("4x4", "2x2")) { "Invalid MIMO mode: $mode" }
+        val outs = if (t == "4g") {
+            val cmd = if (m == "4x4") {
                 """AT+EGMC=1,"rx_mimo_set",1,1,1,1,1,1"""
             } else {
                 """AT+EGMC=1,"rx_mimo_set",1,0,0,1,1,1"""
             }
-            ssh.atBatch(listOf(cmd, """AT+EGMC=0,"rx_mimo_set"""")).joinToString("\n")
+            ssh.atBatch(listOf(cmd, """AT+EGMC=0,"rx_mimo_set""""))
         } else {
-            val v = if (mode == "4x4") 0 else 3
+            val v = if (m == "4x4") 0 else 3
             val cmd = """AT+ESBP=6,"SBP_NR_SA_RX_DOWNGRADE",$v"""
-            ssh.atBatch(listOf(cmd, """AT+ESBP=8,"SBP_NR_SA_RX_DOWNGRADE"""")).joinToString("\n")
+            ssh.atBatch(listOf(cmd, """AT+ESBP=8,"SBP_NR_SA_RX_DOWNGRADE""""))
         }
+        invalidateAtCache()
+        assertNoAtError(outs.take(1), "MIMO $tech $mode")
+        return outs.joinToString("\n")
     }
 
     fun setAntennaExternal(external: Boolean): String {
@@ -596,11 +713,13 @@ class ModemRepository(
             "so",
             mapOf("stack" to "1,0,0,0,0,0", "antennaType" to v),
         )
-        cachedAntennaType = v
+        if (!res.success) error("Antenna switch rejected (err=${res.errorCode ?: -1})")
+        synchronized(cacheLock) { cachedAntennaType = v }
         return "Antenna switched to ${if (external) "External" else "Internal"} (err=${res.errorCode ?: 0})"
     }
 
     fun setApnIa(apn: String, pdpType: Int = 1): String {
+        require(pdpType in 1..3) { "Invalid PDP type: $pdpType (use 1=IP, 2=IPV6, 3=IPV4V6)" }
         val safe = apn.replace(Regex("[^a-zA-Z0-9._-]"), "").trim()
         require(safe.isNotEmpty()) { "APN is empty" }
         val pdpStr = when (pdpType) {
@@ -620,12 +739,14 @@ class ModemRepository(
             "AT+EMMCHLCK=0",
             "AT+EPRATL=0",
             "AT+COPS=0",
+            "AT+E5GOPT=7",
             """AT+EPBSEH="${RfCalc.DEFAULT_EPBSEH_GSM}","${RfCalc.DEFAULT_EPBSEH_UMTS}","${RfCalc.DEFAULT_EPBSEH_LTE}","${RfCalc.DEFAULT_EPBSEH_NR}"""",
-            "AT+ERAT=22",
+            "AT+ERAT=21",
             "AT+CFUN=4",
             "AT+CFUN=1",
         )
-        val out = ssh.atBatch(cmds, mapOf(5 to 1.5))
+        val out = ssh.atBatch(cmds, mapOf(6 to 1.5))
+        invalidateAtCache()
         runCatching {
             api.withSession {
                 api.set4gCellLock(false)
@@ -637,8 +758,10 @@ class ModemRepository(
 
     // --- Comms: SMS, USSD, SIM ---
 
-    fun readSms(box: Int): String =
-        ssh.runShell("/usr/sbin/mobile_cli sms read_sms $box 2>&1", timeoutMs = 12_000L, retry = true)
+    fun readSms(box: Int): String {
+        require(box in 0..2) { "Invalid SMS box: $box (use 0..2)" }
+        return ssh.runShell("/usr/sbin/mobile_cli sms read_sms $box 2>&1", timeoutMs = 12_000L, retry = true)
+    }
 
     fun sendSms(number: String, text: String): String {
         val safeNum = number.replace(Regex("[^0-9+*#]"), "")
@@ -728,8 +851,10 @@ class ModemRepository(
         )
 
         val ERAT_PREF_NAMES = mapOf(
-            0 to "2G Only", 1 to "3G Only", 3 to "4G Only", 5 to "4G + 3G",
-            15 to "5G Only", 17 to "5G + 3G", 19 to "5G + 4G", 21 to "5G + 4G + 3G", 22 to "5G + 4G + 3G",
+            0 to "2G Only", 1 to "3G Only", 2 to "3G + 2G", 3 to "4G Only", 4 to "4G + 2G",
+            5 to "4G + 3G", 6 to "4G + 3G + 2G", 15 to "5G Only", 16 to "5G + 2G",
+            17 to "5G + 3G", 18 to "5G + 3G + 2G", 19 to "5G + 4G", 20 to "5G + 4G + 2G",
+            21 to "5G + 4G + 3G", 22 to "5G + 4G + 3G", 255 to "Unknown (255)",
         )
 
         val E5GOPT_CODES = mapOf("off" to 1, "sa" to 3, "nsa" to 5, "both" to 7)
@@ -748,12 +873,14 @@ class ModemRepository(
         private fun isValidRaw(v: Int?): Boolean = v != null && v !in SENTINELS
 
         fun parseQnwcfgDoubles(raw: String): List<Double> {
-            val line = raw.lineSequence().firstOrNull { "+QNWCFG:" in it } ?: return emptyList()
-            return line.substringAfter(",")
+            val line = raw.lineSequence().firstOrNull { it.trimStart().startsWith("+QNWCFG:") } ?: return emptyList()
+            val afterKey = line.substringAfter(":", "").substringAfter(",", "")
+            if (afterKey.isBlank()) return emptyList()
+            return afterKey
                 .split(",")
                 .mapNotNull { tok ->
                     val d = tok.trim().trim('"').toDoubleOrNull()
-                    if (d != null && d !in setOf(255.0, 32767.0, -32768.0, -32767.0)) d else null
+                    if (d != null && d !in setOf(255.0, 32767.0, -32768.0, -32767.0, 65535.0)) d else null
                 }
         }
 
@@ -823,14 +950,14 @@ class ModemRepository(
             eth1StateRaw: String,
         ): List<EthPortInfo> {
             val bridgeMap = linkedMapOf<Int, String>()
+            val brRe = Regex("""port\s*=\s*(\d+)\s+dev\s*=\s*(\S+)(?:\s+group\s*=\s*(-?\d+))?""")
             for (ln in hwBridgeRaw.replace("\r", "").lineSequence()) {
-                val m = Regex("""port\s*=\s*(\d+)\s+dev\s*=\s*(\S+)""").find(ln)
-                if (m != null) {
-                    val pNum = m.groupValues[1].toIntOrNull()
-                    val dev = m.groupValues[2]
-                    if (pNum != null && dev.startsWith("eth0.")) {
-                        bridgeMap[pNum] = dev
-                    }
+                val m = brRe.find(ln) ?: continue
+                val pNum = m.groupValues[1].toIntOrNull() ?: continue
+                val dev = m.groupValues[2]
+                val grp = m.groupValues.getOrNull(3)?.takeIf { it.isNotEmpty() }?.toIntOrNull()
+                if (dev.startsWith("eth0.") && (grp == null || grp >= 0)) {
+                    bridgeMap[pNum] = dev
                 }
             }
             val utpPorts = if (bridgeMap.isNotEmpty()) bridgeMap.keys.sorted() else listOf(1, 2)
@@ -849,19 +976,19 @@ class ModemRepository(
             val out = mutableListOf<EthPortInfo>()
             utpPorts.forEachIndexed { idx, utp ->
                 val linkUp = linkCols.getOrNull(utp)?.equals("1") == true
-                val spdCode = speedCols.getOrNull(utp)?.toIntOrNull()
-                val dupCode = duplexCols.getOrNull(utp)?.toIntOrNull()
-                val speedMbps = if (!linkUp) 0 else when (spdCode) {
-                    0 -> 10
-                    1 -> 100
-                    2 -> 1000
-                    3 -> 2500
-                    else -> 0
+                val rawSpd = speedCols.getOrNull(utp)?.trim()?.uppercase().orEmpty()
+                val rawDup = duplexCols.getOrNull(utp)?.trim()?.uppercase().orEmpty()
+                val speedMbps = if (!linkUp) 0 else when (rawSpd) {
+                    "10M", "0" -> 10
+                    "100M", "1" -> 100
+                    "1000M", "1G", "2" -> 1000
+                    "2500M", "2.5G", "3" -> 2500
+                    else -> rawSpd.removeSuffix("M").toIntOrNull() ?: 0
                 }
                 val speedStr = if (linkUp && speedMbps > 0) "${speedMbps}Mb/s" else null
-                val dupStr = if (!linkUp) null else when (dupCode) {
-                    1 -> "Full"
-                    0 -> "Half"
+                val dupStr = if (!linkUp) null else when (rawDup) {
+                    "FD", "FULL", "1" -> "Full"
+                    "HD", "HALF", "0" -> "Half"
                     else -> null
                 }
                 out.add(
@@ -876,28 +1003,26 @@ class ModemRepository(
                 )
             }
 
-            if (eth1StateRaw.isNotBlank()) {
-                val linkMatch = Regex("""link\s*:\s*(\d+)""", RegexOption.IGNORE_CASE).find(eth1StateRaw)
-                val spdMatch = Regex("""speed\s*:\s*(\d+)""", RegexOption.IGNORE_CASE).find(eth1StateRaw)
-                val dupMatch = Regex("""duplex\s*:\s*(\d+)""", RegexOption.IGNORE_CASE).find(eth1StateRaw)
-                val linkUp = linkMatch?.groupValues?.get(1) == "1"
-                val speedMbps = if (linkUp) spdMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0 else 0
-                val dupStr = if (!linkUp) null else when (dupMatch?.groupValues?.get(1)) {
-                    "1" -> "Full"
-                    "0" -> "Half"
-                    else -> null
-                }
-                out.add(
-                    EthPortInfo(
-                        id = "eth1",
-                        name = "2.5G",
-                        linkUp = linkUp,
-                        speed = if (linkUp && speedMbps > 0) "${speedMbps}Mb/s" else null,
-                        duplex = dupStr,
-                        speedMbps = speedMbps,
-                    )
-                )
+            val linkMatch = Regex("""link\s*:\s*(\d+)""", RegexOption.IGNORE_CASE).find(eth1StateRaw)
+            val spdMatch = Regex("""speed\s*:\s*(\d+)""", RegexOption.IGNORE_CASE).find(eth1StateRaw)
+            val dupMatch = Regex("""duplex\s*:\s*(\d+)""", RegexOption.IGNORE_CASE).find(eth1StateRaw)
+            val linkUp = linkMatch?.groupValues?.get(1) == "1"
+            val speedMbps = if (linkUp) spdMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0 else 0
+            val dupStr = if (!linkUp) null else when (dupMatch?.groupValues?.get(1)) {
+                "1" -> "Full"
+                "0" -> "Half"
+                else -> null
             }
+            out.add(
+                EthPortInfo(
+                    id = "eth1",
+                    name = "2.5G",
+                    linkUp = linkUp,
+                    speed = if (linkUp && speedMbps > 0) "${speedMbps}Mb/s" else null,
+                    duplex = dupStr,
+                    speedMbps = speedMbps,
+                )
+            )
             return out
         }
 
@@ -911,29 +1036,24 @@ class ModemRepository(
                 val vals = m.groupValues[2].split(",").map { it.trim().toIntOrNull() }
                 val isNr = label.uppercase().startsWith("NR")
                 if (isNr) {
-                    val rssi = vals.getOrNull(2)?.takeIf { it in -150..-20 }?.toDouble()
+                    // Verified live on RG500L-EU: vals[2] is below RSRP (not RSSI), vals[5] can be 0 when RI=2,
+                    // vals[8] exceeds 15 (not CQI), and vals[11] is an RX metric (not TX power).
                     val rsrp = vals.getOrNull(3)?.takeIf { it in 1..126 }?.let { (-156 + it).toDouble() }?.takeIf { it in -156.0..-25.0 }
                     val rsrq = vals.getOrNull(4)?.takeIf { it in 1..126 }?.let { ((-43.0 + it * 0.5) * 10.0).roundToInt() / 10.0 }?.takeIf { it in -43.0..20.0 }
-                    val ri = vals.getOrNull(5)?.takeIf { it in 1..8 }
-                    val cqi = vals.getOrNull(8)?.takeIf { it in 0..15 }
-                    val sinr = vals.getOrNull(10)?.takeIf { it in 1..127 }?.let { ((-23.0 + it * 0.5) * 10.0).roundToInt() / 10.0 }?.takeIf { it in -23.0..45.0 }
-                    // Note: vals[11] is an RX metric (not TX power); real TX power comes from AT+EDMFAPP=6,4 vals[13].
-                    out[label] = EdmfMeas(rsrp, rsrq, sinr, rssi, ri, cqi, null)
+                    val sinr = vals.getOrNull(10)?.takeIf { it in 0..127 }?.let { if (it > 0 || rsrp != null) ((-23.0 + it * 0.5) * 10.0).roundToInt() / 10.0 else null }?.takeIf { it in -23.0..45.0 }
+                    out[label] = EdmfMeas(rsrp = rsrp, rsrq = rsrq, sinr = sinr)
                 } else {
                     val rssiV = vals.getOrNull(5)
                     val rsrpIdx = vals.getOrNull(2)
                     val rsrqIdx = vals.getOrNull(3)
                     val sinrIdx = vals.getOrNull(4)
-                    val ri = vals.getOrNull(1)?.takeIf { it in 1..4 }
-                    val deactivated = rssiV == -140 && (rsrpIdx == null || rsrpIdx == 0 || rsrpIdx == 1) && (rsrqIdx == null || rsrqIdx <= 0)
+                    val deactivated = rssiV == -140 && rsrpIdx in setOf(null, 0, 1) && rsrqIdx in setOf(null, -1, 0)
                     if (!deactivated) {
                         val rssi = rssiV?.takeIf { it in -139..-20 }?.toDouble()
                         val rsrp = rsrpIdx?.takeIf { it in 1..119 }?.let { (-140 + it).toDouble() }?.takeIf { it in -139.9..-25.0 }
                         val rsrq = if (rsrp != null) rsrqIdx?.takeIf { it in 0..40 }?.let { ((-20.0 + it * 0.5) * 10.0).roundToInt() / 10.0 } else null
-                        val sinr = if (rsrp != null) sinrIdx?.takeIf { it in 0..100 }?.let { ((-20.0 + it * 0.5) * 10.0).roundToInt() / 10.0 } else null
-                        out[label] = EdmfMeas(rsrp = rsrp, rsrq = rsrq, sinr = sinr, rssi = rssi, ri = ri)
-                    } else {
-                        out[label] = EdmfMeas(ri = ri)
+                        val sinr = if (rsrp != null) sinrIdx?.takeIf { it in 0..127 }?.let { ((-20.0 + it * 0.5) * 10.0).roundToInt() / 10.0 } else null
+                        out[label] = EdmfMeas(rsrp = rsrp, rsrq = rsrq, sinr = sinr, rssi = rssi)
                     }
                 }
             }
@@ -945,18 +1065,20 @@ class ModemRepository(
             val measMap = parseEdmfappMeas(rawMeas)
             val carriers = mutableListOf<CaCarrierInfo>()
             val lineRe = Regex("""^\+EDMFAPP:\s*6,4,\s*"([^"]+)"\s*,(.*)$""")
-            val umtsRe = Regex("""^\+EDMFAPP:\s*6,4,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*.*)?$""")
+            // Strictly require 5 integer fields so the 3-int header line (`+EDMFAPP: 6,4,<rat>,<lte_cc>,<nr_cc>`, e.g. `6,4,11,0,1`) is never misparsed as 3G UMTS
+            val umtsRe = Regex("""^\+EDMFAPP:\s*6,4,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$""")
 
             for (ln in rawCa.replace("\r", "").lineSequence()) {
                 val trimmed = ln.trim()
                 val m = lineRe.matchEntire(trimmed)
                 if (m == null) {
-                    // 3G UMTS format: +EDMFAPP: 6,4,<band>,<psc>,<uarfcn>,0,0
+                    // 3G UMTS format: +EDMFAPP: 6,4,<band>,<psc>,<uarfcn>,0,0 (header only has 3 ints)
                     val um = umtsRe.matchEntire(trimmed) ?: continue
                     val uBand = um.groupValues[1].toIntOrNull() ?: continue
-                    val uPsc = um.groupValues[2].toIntOrNull()?.takeIf { it in 0..511 }
-                    val uArfcn = um.groupValues[3].toIntOrNull()?.takeIf { it >= 0 }
-                    val uInfo = uArfcn?.let { RfCalc.uarfcnToInfo(it) }
+                    val uPsc = um.groupValues[2].toIntOrNull() ?: continue
+                    val uArfcn = um.groupValues[3].toIntOrNull() ?: continue
+                    if (uBand !in 1..32 || uPsc !in 0..511 || uArfcn < 400) continue
+                    val uInfo = RfCalc.uarfcnToInfo(uArfcn)
                     val bandLabel = uInfo?.first?.band?.let { "W$it" } ?: "W$uBand"
                     carriers.add(
                         CaCarrierInfo(
@@ -987,6 +1109,8 @@ class ModemRepository(
                 var arfcn: Int?
                 var dlBwCode: Int?
                 var ulBwCode: Int?
+                var dlStateVal: Int? = 2
+                var ulStateVal: Int? = 2
                 var dlRank: Int? = null
                 var ulRank: Int? = null
                 var ulMod: Int? = null
@@ -1038,11 +1162,14 @@ class ModemRepository(
                     if (vals.size < 7) continue
                     val dlState = vals[0]; val ulState = vals[1]
                     if ((dlState == null || dlState == 0) && (ulState == null || ulState == 0)) continue
+                    dlStateVal = dlState
+                    ulStateVal = ulState
                     bandNum = vals[2]; pci = vals[3]; arfcn = vals[4]; dlBwCode = vals[5]; ulBwCode = vals[6]
                     if (!isNr) scsKhz = 15
                 }
 
-                if (bandNum == null || bandNum !in 1..254) continue
+                val maxBand = if (isNr) 512 else 254
+                if (bandNum == null || bandNum !in 1..maxBand) continue
                 pci = pci?.takeIf { it in 0..(if (isNr) 1007 else 503) }
                 arfcn = arfcn?.takeIf { it >= 0 }
 
@@ -1066,6 +1193,8 @@ class ModemRepository(
                         freqMhz = freqMhz,
                         dlBwMhz = dlBwMhz,
                         ulBwMhz = ulBwMhz,
+                        dlState = dlStateVal,
+                        ulState = ulStateVal,
                         scsKhz = scsKhz,
                         rsrp = meas?.rsrp,
                         rsrq = meas?.rsrq,
@@ -1099,6 +1228,8 @@ class ModemRepository(
                 else -> umtsC.joinToString("+") { it.band }
             }
             val dlSum = carriers.mapNotNull { it.dlBwMhz }.sum().takeIf { it > 0 }
+            val activeCarriers = carriers.filter { it.isPcc || it.dlState == 2 }
+            val activeDlSum = activeCarriers.mapNotNull { it.dlBwMhz }.sum().takeIf { it > 0 }
             val ulSum = carriers.mapNotNull { it.ulBwMhz }.sum().takeIf { it > 0 }
             // In EN-DC, prioritize NR PCC as the primary RF reference for Rank/Mod/MCS/RSRP/SINR
             val nrPcc = nrC.firstOrNull { it.isPcc } ?: nrC.firstOrNull()
@@ -1119,9 +1250,11 @@ class ModemRepository(
                 isCa = carriers.size > 1,
                 isEndc = isEndc,
                 carrierCount = carriers.size,
+                activeCarrierCount = activeCarriers.size,
                 combo = combo,
                 summary = summary,
                 totalDlBwMhz = dlSum,
+                activeDlBwMhz = activeDlSum,
                 totalUlBwMhz = ulSum,
                 cqi = rfRef.cqi,
                 ri = rfRef.ri,
@@ -1175,9 +1308,11 @@ class ModemRepository(
         }
 
         fun parseEcell(raw: String): List<CellInfo> {
-            val m = Regex("""\+ECELL:\s*(.+)""").find(raw) ?: return emptyList()
+            val m = Regex("""(?m)^\+ECELL:\s*(.+)""").find(raw) ?: return emptyList()
+            val intRe = Regex("""^-?[0-9]+$""")
+            fun parseIntAscii(s: String): Int? = if (intRe.matches(s)) s.toIntOrNull() else null
             val tokens = m.groupValues[1].split(",").map { it.trim() }
-            val count = tokens.firstOrNull()?.toIntOrNull() ?: return emptyList()
+            val count = tokens.firstOrNull()?.let { parseIntAscii(it) } ?: return emptyList()
             if (count <= 0) return emptyList()
             val fields = tokens.drop(1)
             val maxChunks = fields.size / 15
@@ -1185,20 +1320,22 @@ class ModemRepository(
             val nCells = minOf(count, maxChunks)
             val out = ArrayList<CellInfo>(nCells)
             var firstRat: Int? = null
+            val invalidCids = setOf("", "0", "0000000", "00000000", "000000000", "00FFFFFFF", "FFFFFFF", "FFFFFFFF", "FFFFFFFFF")
+            val invalidTacs = setOf("", "0", "FFFF", "FFFFFF", "FFFFFFF")
 
             for (i in 0 until nCells) {
                 val ch = fields.subList(i * 15, (i + 1) * 15)
-                val rat = ch[0].toIntOrNull() ?: -1
+                val rat = parseIntAscii(ch[0]) ?: -1
                 if (i == 0) firstRat = rat
                 val cid = ch[1].trim('"')
                 val tac = ch[2].trim('"')
                 val mcc = ch[3].trim('"')
                 val mnc = ch[4].trim('"')
-                val pci = ch[5].toIntOrNull()?.takeIf { it in 0..1007 }
-                val arfcn = ch[14].toIntOrNull()?.takeIf { it >= 0 }
+                val pci = parseIntAscii(ch[5])?.takeIf { it in 0..1007 }
+                val arfcn = parseIntAscii(ch[14])?.takeIf { it >= 0 }
 
-                val cidValid = cid !in setOf("", "00FFFFFFF", "FFFFFFF", "FFFFFFFFF", "0")
-                val tacValid = tac !in setOf("", "FFFF", "FFFFFF", "FFFFFFF", "0")
+                val cidValid = cid.uppercase() !in invalidCids
+                val tacValid = tac.uppercase() !in invalidTacs
                 val isServing = (i == 0) || (firstRat != null && rat != firstRat && cidValid && tacValid)
 
                 var rsrp: Double? = null
@@ -1212,17 +1349,17 @@ class ModemRepository(
                 val isNr = rat in setOf(8, 10, 11, 12) || isEndcNr
 
                 if (isLte) {
-                    val v8 = ch[8].toIntOrNull()
-                    val v6 = ch[6].toIntOrNull()
-                    val v9 = ch[9].toIntOrNull()
-                    val v11 = ch[11].toIntOrNull()
+                    val v8 = parseIntAscii(ch[8])
+                    val v6 = parseIntAscii(ch[6])
+                    val v9 = parseIntAscii(ch[9])
+                    val v11 = parseIntAscii(ch[11])
                     val allZero = (v8 == null || v8 == 0) && (v9 == null || v9 == 0) && (v11 == null || v11 == 0)
                     if (!allZero) {
                         if (isValidRaw(v8) && v8 != 0) {
                             val cand = ((v8!! / 4.0) * 10.0).roundToInt() / 10.0
                             if (cand in -145.0..-0.1) rsrp = cand
-                        } else if (isValidRaw(v6) && v6 != 0) {
-                            val cand = (-140 + v6!!).toDouble()
+                        } else if (isValidRaw(v6) && v6 != null && v6 in 1..97) {
+                            val cand = (-140 + v6).toDouble()
                             if (cand in -145.0..-0.1) rsrp = cand
                         }
                         if (isValidRaw(v9) && !(v9 == 0 && rsrp == null)) {
@@ -1241,18 +1378,18 @@ class ModemRepository(
                         }
                     }
                 } else if (isNr) {
-                    val v6 = ch[6].toIntOrNull()
-                    val v7 = ch[7].toIntOrNull()
-                    val v11 = ch[11].toIntOrNull()
-                    if (isValidRaw(v6) && v6!! > 0) {
+                    val v6 = parseIntAscii(ch[6])
+                    val v7 = parseIntAscii(ch[7])
+                    val v11 = parseIntAscii(ch[11])
+                    if (isValidRaw(v6) && v6 != null && v6 in 1..126) {
                         val cand = (-156 + v6).toDouble()
                         if (cand in -156.0..-25.0) rsrp = cand
                     }
-                    if (isValidRaw(v7) && v7!! > 0) {
+                    if (isValidRaw(v7) && v7 != null && v7 in 1..126) {
                         val cand = ((-43.0 + v7 * 0.5) * 10.0).roundToInt() / 10.0
                         if (cand in -43.0..20.0) rsrq = cand
                     }
-                    if (isValidRaw(v11) && v11!! > 0) {
+                    if (isValidRaw(v11) && v11 != null && v11 in 1..127) {
                         val cand = ((-23.0 + v11 * 0.5) * 10.0).roundToInt() / 10.0
                         if (cand in -23.0..45.0) sinr = cand
                     }
@@ -1262,26 +1399,27 @@ class ModemRepository(
                         band = if (bList.isNotEmpty()) bList.joinToString("/") else "NR"
                     }
                 } else if (rat in 0..6) {
-                    val v8 = ch[8].toIntOrNull()
-                    val v9 = ch[9].toIntOrNull()
-                    val v6 = ch[6].toIntOrNull()
-                    val v7 = ch[7].toIntOrNull()
+                    val v8 = parseIntAscii(ch[8])
+                    val v9 = parseIntAscii(ch[9])
+                    val v6 = parseIntAscii(ch[6])
+                    val v7 = parseIntAscii(ch[7])
                     val is3g = rat in setOf(2, 4, 5, 6)
                     if (isValidRaw(v8) && v8!! < 0) {
                         val cand = ((v8 / 4.0) * 10.0).roundToInt() / 10.0
                         if (cand in -130.0..-25.0) rsrp = cand
-                    } else if (isValidRaw(v6) && v6!! > 0) {
-                        val base = if (is3g) -116 else -111
+                    } else if (isValidRaw(v6) && v6 != null && v6 > 0 && (!is3g || v6 <= 96)) {
+                        // Verified against live T750 3G capture: v6=49, v8=-288 (-72 dBm) => -121 + v6
+                        val base = if (is3g) -121 else -111
                         val cand = (base + v6).toDouble()
                         if (cand in -125.0..-25.0) rsrp = cand
                     }
                     if (is3g) {
                         if (isValidRaw(v9) && v9!! < 0) {
                             val cand = ((v9 / 4.0) * 10.0).roundToInt() / 10.0
-                            if (cand in -30.0..0.0) rsrq = cand
-                        } else if (isValidRaw(v7) && v7!! in 0..49) {
+                            if (cand in -32.0..0.0) rsrq = cand
+                        } else if (isValidRaw(v7) && v7 != null && v7 in 0..49) {
                             val cand = ((-24.5 + v7 * 0.5) * 10.0).roundToInt() / 10.0
-                            if (cand in -25.0..0.0) rsrq = cand
+                            if (cand in -32.0..0.0) rsrq = cand
                         }
                         if (arfcn != null) {
                             RfCalc.uarfcnToInfo(arfcn)?.let { (uInfo, f) ->

@@ -41,6 +41,7 @@ fun AntennaScreen(
 ) {
     val t = state.telemetry
     val chains = t.antennaChains
+    val antKnown = t.antennaType != null
     val isExternal = t.antennaType == "1"
 
     LazyColumn(
@@ -55,8 +56,12 @@ fun AntennaScreen(
                 icon = Icons.Filled.SettingsInputAntenna,
                 trailing = {
                     StatusPill(
-                        text = if (isExternal) "EXTERNAL" else "INTERNAL",
-                        color = MaterialTheme.colorScheme.primary,
+                        text = when {
+                            !antKnown -> "UNKNOWN"
+                            isExternal -> "EXTERNAL"
+                            else -> "INTERNAL"
+                        },
+                        color = if (antKnown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                     )
                 },
             ) {
@@ -64,7 +69,7 @@ fun AntennaScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (!isExternal) {
+                    if (antKnown && !isExternal) {
                         Button(
                             onClick = { vm.setAntennaExternal(false) },
                             enabled = !state.busy,
@@ -75,13 +80,24 @@ fun AntennaScreen(
                             enabled = !state.busy,
                             modifier = Modifier.weight(1f),
                         ) { Text("External (SMA)") }
-                    } else {
+                    } else if (antKnown && isExternal) {
                         OutlinedButton(
                             onClick = { vm.setAntennaExternal(false) },
                             enabled = !state.busy,
                             modifier = Modifier.weight(1f),
                         ) { Text("Internal") }
                         Button(
+                            onClick = { vm.setAntennaExternal(true) },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("External (SMA)") }
+                    } else {
+                        OutlinedButton(
+                            onClick = { vm.setAntennaExternal(false) },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Internal") }
+                        OutlinedButton(
                             onClick = { vm.setAntennaExternal(true) },
                             enabled = !state.busy,
                             modifier = Modifier.weight(1f),
@@ -97,7 +113,7 @@ fun AntennaScreen(
                 title = "LTE Rx Chains",
                 icon = Icons.Filled.SignalCellularAlt,
                 trailing = {
-                    IconButton(onClick = { vm.refreshTelemetryNow(includeExtraRf = true) }) {
+                    IconButton(onClick = { vm.refreshTelemetryNow(includeExtraRf = true) }, enabled = !state.busy) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh chains")
                     }
                 },
@@ -110,28 +126,32 @@ fun AntennaScreen(
                     )
                 } else {
                     if (chains.lteRsrp.isNotEmpty()) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            chains.lteRsrp.take(4).forEachIndexed { idx, v ->
-                                MetricTile(
-                                    label = "ANT$idx RSRP",
-                                    value = String.format(Locale.US, "%.0f", v),
-                                    unit = "dBm",
-                                    accent = rsrpColor(v),
-                                    modifier = Modifier.weight(1f),
-                                )
+                        chains.lteRsrp.take(4).withIndex().toList().chunked(2).forEach { pair ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pair.forEach { (idx, v) ->
+                                    MetricTile(
+                                        label = "ANT$idx RSRP",
+                                        value = String.format(Locale.US, "%.0f", v),
+                                        unit = "dBm",
+                                        accent = rsrpColor(v),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }
                     if (chains.lteSinr.isNotEmpty()) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            chains.lteSinr.take(4).forEachIndexed { idx, v ->
-                                MetricTile(
-                                    label = "ANT$idx SINR",
-                                    value = String.format(Locale.US, "%.1f", v),
-                                    unit = "dB",
-                                    accent = sinrColor(v),
-                                    modifier = Modifier.weight(1f),
-                                )
+                        chains.lteSinr.take(4).withIndex().toList().chunked(2).forEach { pair ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pair.forEach { (idx, v) ->
+                                    MetricTile(
+                                        label = "ANT$idx SINR",
+                                        value = String.format(Locale.US, "%.1f", v),
+                                        unit = "dB",
+                                        accent = sinrColor(v),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }
@@ -150,28 +170,32 @@ fun AntennaScreen(
                     )
                 } else {
                     if (chains.nrRsrp.isNotEmpty()) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            chains.nrRsrp.take(4).forEachIndexed { idx, v ->
-                                MetricTile(
-                                    label = "NR$idx RSRP",
-                                    value = String.format(Locale.US, "%.0f", v),
-                                    unit = "dBm",
-                                    accent = rsrpColor(v),
-                                    modifier = Modifier.weight(1f),
-                                )
+                        chains.nrRsrp.take(4).withIndex().toList().chunked(2).forEach { pair ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pair.forEach { (idx, v) ->
+                                    MetricTile(
+                                        label = "NR$idx RSRP",
+                                        value = String.format(Locale.US, "%.0f", v),
+                                        unit = "dBm",
+                                        accent = rsrpColor(v),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }
                     if (chains.nrSinr.isNotEmpty()) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            chains.nrSinr.take(4).forEachIndexed { idx, v ->
-                                MetricTile(
-                                    label = "NR$idx SINR",
-                                    value = String.format(Locale.US, "%.1f", v),
-                                    unit = "dB",
-                                    accent = sinrColor(v),
-                                    modifier = Modifier.weight(1f),
-                                )
+                        chains.nrSinr.take(4).withIndex().toList().chunked(2).forEach { pair ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pair.forEach { (idx, v) ->
+                                    MetricTile(
+                                        label = "NR$idx SINR",
+                                        value = String.format(Locale.US, "%.1f", v),
+                                        unit = "dB",
+                                        accent = sinrColor(v),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }

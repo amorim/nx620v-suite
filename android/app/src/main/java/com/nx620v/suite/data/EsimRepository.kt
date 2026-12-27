@@ -35,7 +35,7 @@ class EsimRepository(
             ch = openedCh
             val profiles = readProfiles(openedCh)
             target = profiles.firstOrNull { p ->
-                p.iccid == want || p.iccid.startsWith(want) || want.startsWith(p.iccid)
+                p.iccid.isNotEmpty() && (p.iccid == want || p.iccid.startsWith(want) || want.startsWith(p.iccid))
             } ?: error("Profile not found on eUICC")
             if (target.active) return "Profile ${target.iccid} is already active"
 
@@ -112,7 +112,7 @@ class EsimRepository(
         for (aid in ISDR_AIDS) {
             val raw = ssh.at("""AT+CCHO="$aid"""", timeoutMs = 15_000L)
             val m = Regex("""\+CCHO:\s*(\d+)""").find(raw)
-                ?: Regex("""(?m)^\s*(\d+)\s*$""").find(raw)
+                ?: Regex("""(?m)^\s*([0-9]|1[0-9])\s*$""").find(raw)
             if (m != null) {
                 return m.groupValues[1].toInt() to aid
             }
@@ -333,6 +333,7 @@ class EsimRepository(
 
         fun hexToBytes(hex: String): ByteArray {
             val clean = hex.trim()
+            require(clean.length % 2 == 0) { "Hex string must have even length" }
             val out = ByteArray(clean.length / 2)
             for (i in out.indices) {
                 out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()

@@ -88,6 +88,7 @@ ERAT_PREF_NAMES: Dict[int, str] = {
     20: "5G+4G+2G",
     21: "5G+4G+3G (Auto 21)",
     22: "5G+4G+3G+2G (Auto)",
+    255: "Desconhecido (255)",
 }
 
 # Alias de compatibilidade
@@ -291,7 +292,12 @@ class RG500LModem:
             lines.append(s)
         return "\n".join(lines)
 
-    def at_batch(self, commands: Sequence[str], sleep_after: Optional[Dict[int, float]] = None) -> List[str]:
+    def at_batch(
+        self,
+        commands: Sequence[str],
+        sleep_after: Optional[Dict[int, float]] = None,
+        timeout: Optional[float] = None,
+    ) -> List[str]:
         """Executa vários comandos AT numa única sessão SSH e retorna a lista de respostas limpas."""
         script: List[str] = []
         for idx, cmd in enumerate(commands):
@@ -314,7 +320,7 @@ class RG500LModem:
             'if [ "$_n" -ge 80 ]; then rm -f $_rm; _rm=""; _n=0; fi; '
             'done; [ -n "$_rm" ] && rm -f $_rm'
         )
-        raw = self._run_ssh_script(script)
+        raw = self._run_ssh_script(script, timeout=timeout)
         results: List[str] = []
         for idx in range(len(commands)):
             m = re.search(rf"___AT_BEGIN_{idx}___(.*?)___AT_END_{idx}___", raw, re.S)
@@ -329,11 +335,11 @@ class RG500LModem:
     @staticmethod
     def parse_ecell(raw: str) -> List[CellEntry]:
         """Faz parse de '+ECELL: <n>,<15 campos por célula>...' do MediaTek T750."""
-        m = re.search(r"\+ECELL:\s*(.+)", raw)
+        m = re.search(r"(?m)^\+ECELL:\s*(.+)", raw)
         if not m:
             return []
         tokens = [t.strip() for t in m.group(1).split(",")]
-        if not tokens or not tokens[0].isdigit():
+        if not tokens or not re.fullmatch(r"[0-9]+", tokens[0]):
             return []
         count = int(tokens[0])
         if count == 0:
@@ -346,11 +352,11 @@ class RG500LModem:
             t = tok.strip()
             if not t:
                 return None
-            if t.lstrip("-").isdigit():
+            if re.fullmatch(r"-?[0-9]+", t):
                 return int(t)
             return None
 
-        invalid_cids = {"", "0", "0000000", "00000000", "00FFFFFFF", "FFFFFFF", "FFFFFFFF", "FFFFFFFFF"}
+        invalid_cids = {"", "0", "0000000", "00000000", "000000000", "00FFFFFFF", "FFFFFFF", "FFFFFFFF", "FFFFFFFFF"}
         invalid_tacs = {"", "0", "FFFF", "FFFFFF", "FFFFFFF"}
         first_rat: Optional[int] = None
 
@@ -368,7 +374,7 @@ class RG500LModem:
             mcc = chunk[3].strip('"')
             mnc = chunk[4].strip('"')
             pci = _int_or_none(chunk[5])
-            if pci is not None and (pci < 0 or pci == 65535):
+            if pci is not None and (pci < 0 or pci > 1007):
                 pci = None
             arfcn = _int_or_none(chunk[14])
             if arfcn is not None and arfcn < 0:
@@ -386,26 +392,32 @@ class RG500LModem:
             band_label = "-"
             freq_mhz: Optional[float] = None
 
-            if rat in (7, 9, 13, 14):  # 4G LTE / EN-DC
+            is_endc_nr = (
+                rat == 13
+                and arfcn is not None
+                and arfcn >= 100000
+                and earfcn_to_info(arfcn) is None
+            )
+            if rat in (7, 9, 14) or (rat == 13 and not is_endc_nr):  # 4G LTE / EN-DC anchor
                 v6 = _int_or_none(chunk[6])
                 v8 = _int_or_none(chunk[8])
                 v9 = _int_or_none(chunk[9])
                 v11 = _int_or_none(chunk[11])
-                all_zero = (v8 == 0 and v9 == 0 and v11 == 0)
+                all_zero = (v8 in (None, 0) and v9 in (None, 0) and v11 in (None, 0))
 
-                if v8 is not None and v8 not in (255, 32767) and not all_zero:
+                if v8 is not None and v8 not in (0, 255, 32767, -32768) and not all_zero:
                     cand = round(v8 / 4.0, 1)
                     if -145.0 <= cand < 0.0:
                         rsrp_dbm = cand
-                if rsrp_dbm is None and v6 is not None and 0 < v6 <= 97:
+                if rsrp_dbm is None and v6 is not None and 0 < v6 <= 97 and not all_zero:
                     rsrp_dbm = float(-140 + v6)
 
-                if v9 is not None and v9 not in (255, 32767) and not all_zero:
+                if v9 is not None and v9 not in (255, 32767, -32768) and not all_zero and (v9 != 0 or rsrp_dbm is not None):
                     cand_q = round(v9 / 4.0, 1)
                     if -40.0 <= cand_q < 0.0:
                         rsrq_db = cand_q
 
-                if v11 is not None and v11 not in (255, 32767) and not all_zero:
+                if v11 is not None and v11 not in (255, 32767, -32768) and not all_zero and (v11 != 0 or rsrp_dbm is not None):
                     if -30 <= v11 <= 50:
                         sinr_db = float(v11)
 
@@ -414,7 +426,7 @@ class RG500LModem:
                     if info:
                         band_label = f"B{info[0].band}"
                         freq_mhz = info[1]
-            elif rat in (8, 10, 11, 12):  # 5G NR
+            elif rat in (8, 10, 11, 12) or is_endc_nr:  # 5G NR
                 v6 = _int_or_none(chunk[6])
                 v7 = _int_or_none(chunk[7])
                 v11 = _int_or_none(chunk[11])
@@ -427,7 +439,7 @@ class RG500LModem:
                 if arfcn is not None:
                     freq_mhz, bands = nrarfcn_to_bands(arfcn)
                     band_label = "/".join(b.split()[0] for b in bands) if bands else "NR"
-            elif rat in (2, 4, 5, 6):  # 3G UMTS (RSCP em ch[8]/4 ou ch[6], Ec/No em ch[9]/4 ou ch[7])
+            elif rat in (2, 4, 5, 6):  # 3G UMTS (RSCP em ch[8]/4 ou -121+ch[6], Ec/No em ch[9]/4 ou -24.5+ch[7]*0.5)
                 v6 = _int_or_none(chunk[6])
                 v7 = _int_or_none(chunk[7])
                 v8 = _int_or_none(chunk[8])
@@ -440,11 +452,11 @@ class RG500LModem:
                     rsrp_dbm = float(-121 + v6)
                 elif rsrp_dbm is None and v6 is not None and -125 <= v6 <= -25:
                     rsrp_dbm = float(v6)
-                if v9 is not None and v9 not in (255, 32767, -32768):
+                if v9 is not None and v9 < 0 and v9 != -32768:
                     cand_q = round(v9 / 4.0, 1)
                     if -32.0 <= cand_q <= 0.0:
                         rsrq_db = cand_q
-                elif v7 is not None and 0 <= v7 <= 49:
+                if rsrq_db is None and v7 is not None and 0 <= v7 <= 49:
                     rsrq_db = round(-24.5 + v7 * 0.5, 1)
                 band_label = "3G"
                 if arfcn is not None:
@@ -485,7 +497,7 @@ class RG500LModem:
         """Parseia `AT+EDMFAPP=6,4` (PCC + SCCs LTE/NR) enriquecido com `AT+EDMFAPP=6,10`."""
         def _pi(tok: str) -> Optional[int]:
             s = (tok or "").strip()
-            return int(s) if s.lstrip("-").isdigit() else None
+            return int(s) if re.fullmatch(r"-?[0-9]+", s) else None
 
         def _bw_mhz(khz: Optional[int]) -> Optional[float]:
             if not khz or khz <= 0:
@@ -493,6 +505,7 @@ class RG500LModem:
             v = khz / 1000.0
             return int(v) if v.is_integer() else round(v, 1)
 
+        mod_names = {0: "BPSK", 1: "QPSK", 2: "16QAM", 3: "64QAM", 4: "256QAM"}
         meas: Dict[str, Dict[str, Optional[float]]] = {}
         for line in (raw_meas or "").replace("\r", "").splitlines():
             mm = re.match(r'^\+EDMFAPP:\s*6,10,\s*"([^"]+)"\s*,(.*)$', line.strip())
@@ -502,14 +515,11 @@ class RG500LModem:
             vals = [_pi(t) for t in mm.group(2).split(",")]
             ent: Dict[str, Optional[float]] = {}
             if lbl.upper().startswith("NR"):
+                # Verified live: vals[2] is 6-8 dB below RSRP (not RSSI), vals[5] can be 0 when RI=2, vals[8] exceeds 15 (not CQI), vals[11] is RX metric.
                 if len(vals) > 3 and vals[3] is not None and 0 < vals[3] < 127:
                     ent["rsrp"] = float(-156 + vals[3])
                 if len(vals) > 4 and vals[4] is not None and 0 < vals[4] < 127:
                     ent["rsrq"] = round(-43.0 + vals[4] * 0.5, 1)
-                if len(vals) > 5 and vals[5] is not None and 1 <= vals[5] <= 8:
-                    ent["ri"] = float(vals[5])
-                if len(vals) > 8 and vals[8] is not None and 0 <= vals[8] <= 15:
-                    ent["cqi"] = float(vals[8])
                 if len(vals) > 10 and vals[10] is not None and 0 <= vals[10] <= 127:
                     if vals[10] > 0 or ent.get("rsrp") is not None:
                         ent["sinr"] = round(-23.0 + vals[10] * 0.5, 1)
@@ -532,11 +542,11 @@ class RG500LModem:
             s_ln = line.strip()
             mc = re.match(r'^\+EDMFAPP:\s*6,4,\s*"([^"]+)"\s*,(.*)$', s_ln)
             if not mc:
-                # 3G UMTS: +EDMFAPP: 6,4,<band>,<psc>,<uarfcn>,0,0
-                m3 = re.match(r"^\+EDMFAPP:\s*6,4,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:,.*)?$", s_ln)
+                # 3G UMTS: +EDMFAPP: 6,4,<band>,<psc>,<uarfcn>,0,0 (ignora header de 3 ints ex.: `6,4,11,0,1`)
+                m3 = re.match(r"^\+EDMFAPP:\s*6,4,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$", s_ln)
                 if m3:
                     b3, psc3, uarfcn3 = int(m3.group(1)), int(m3.group(2)), int(m3.group(3))
-                    if 0 < b3 < 255:
+                    if 1 <= b3 <= 32 and 0 <= psc3 <= 511 and uarfcn3 >= 400:
                         u_info = uarfcn_to_info(uarfcn3)
                         carriers.append(
                             {
@@ -565,11 +575,52 @@ class RG500LModem:
             is_nr = up.startswith("NR")
             is_pcc = "PCC" in up
             bwt = NR_BW_KHZ if is_nr else LTE_BW_KHZ
+            dl_rank: Optional[int] = None
+            ul_rank: Optional[int] = None
+            ul_mod: Optional[int] = None
+            dl_mod: Optional[int] = None
+            ul_mcs: Optional[int] = None
+            dl_mcs: Optional[int] = None
+            tx_pwr: Optional[int] = None
+            cqi_ca: Optional[int] = None
+            dl_prb: Optional[int] = None
+            scs_khz: Optional[int] = None
+
             if is_pcc:
                 if len(vals) < 5:
                     continue
                 band_num, pci, arfcn, dl_c, ul_c = vals[0], vals[1], vals[2], vals[3], vals[4]
                 dl_st, ul_st = 2, 2
+                if len(vals) >= 13:
+                    dl_rank = vals[5] if vals[5] is not None and 1 <= vals[5] <= 4 else None
+                    ul_rank = vals[6] if vals[6] is not None and 1 <= vals[6] <= 4 else None
+                    ul_mod = vals[7] if vals[7] is not None and 0 <= vals[7] <= 4 else None
+                    dl_mod = vals[8] if vals[8] is not None and 0 <= vals[8] <= 4 else None
+                    ul_mcs = vals[11] if vals[11] is not None and 0 <= vals[11] <= 31 else None
+                    dl_mcs = vals[12] if vals[12] is not None and 0 <= vals[12] <= 31 else None
+                if len(vals) > 13 and vals[13] is not None and -50 <= vals[13] <= 35:
+                    tx_pwr = vals[13]
+                if len(vals) > 16 and vals[16] is not None and 0 <= vals[16] <= 15:
+                    cqi_ca = vals[16]
+                if len(vals) > 18 and vals[18] is not None and 0 <= vals[18] <= 512:
+                    dl_prb = vals[18]
+                if is_nr:
+                    is_fr2 = (band_num is not None and band_num >= 257) or (arfcn is not None and arfcn >= 2016667)
+                    raw_mu = vals[21] if len(vals) > 21 else None
+                    mu_map = {0: 15, 1: 30, 2: 60, 3: 120, 4: 240, 15: 15, 30: 30, 60: 60, 120: 120, 240: 240}
+                    mu_scs = mu_map.get(raw_mu) if raw_mu is not None else None
+                    if mu_scs is not None and not is_fr2 and mu_scs <= 60:
+                        scs_khz = mu_scs
+                    elif mu_scs is not None and is_fr2 and mu_scs >= 60:
+                        scs_khz = mu_scs
+                    elif is_fr2:
+                        scs_khz = 120
+                    elif band_num in (38, 40, 41, 48, 77, 78, 79):
+                        scs_khz = 30
+                    else:
+                        scs_khz = 15
+                else:
+                    scs_khz = 15
             else:
                 if len(vals) < 7:
                     continue
@@ -577,10 +628,16 @@ class RG500LModem:
                 band_num, pci, arfcn, dl_c, ul_c = vals[2], vals[3], vals[4], vals[5], vals[6]
                 if (dl_st in (0, None)) and (ul_st in (0, None)):
                     continue
-            if band_num is None or band_num <= 0 or band_num >= 255:
+                if not is_nr:
+                    scs_khz = 15
+            max_band = 512 if is_nr else 254
+            if band_num is None or band_num <= 0 or band_num > max_band:
                 continue
+            max_pci = 1007 if is_nr else 503
+            if pci is not None and not (0 <= pci <= max_pci):
+                pci = None
             dl_mhz = _bw_mhz(bwt.get(dl_c) if dl_c is not None else None)
-            ul_mhz = _bw_mhz(bwt.get(ul_c) if ul_c is not None else None)
+            ul_mhz = _bw_mhz(bwt.get(ul_c) if (ul_c is not None and ul_c in bwt) else None)
             freq_mhz: Optional[float] = None
             if arfcn is not None and arfcn >= 0:
                 if is_nr:
@@ -603,11 +660,23 @@ class RG500LModem:
                     "freq_mhz": freq_mhz,
                     "dl_bw_mhz": dl_mhz,
                     "ul_bw_mhz": ul_mhz,
+                    "dl_state": dl_st,
+                    "ul_state": ul_st,
+                    "scs_khz": scs_khz,
                     "rsrp": mi.get("rsrp"),
                     "rsrq": mi.get("rsrq"),
                     "sinr": mi.get("sinr"),
-                    "cqi": int(mi["cqi"]) if mi.get("cqi") is not None else None,
-                    "ri": int(mi["ri"]) if mi.get("ri") is not None else None,
+                    "cqi": cqi_ca,
+                    "ri": dl_rank,
+                    "ul_ri": ul_rank,
+                    "dl_mod": dl_mod,
+                    "dl_mod_name": mod_names.get(dl_mod) if dl_mod is not None else None,
+                    "ul_mod": ul_mod,
+                    "ul_mod_name": mod_names.get(ul_mod) if ul_mod is not None else None,
+                    "dl_mcs": dl_mcs,
+                    "ul_mcs": ul_mcs,
+                    "dl_prb": dl_prb,
+                    "tx_pwr": tx_pwr,
                 }
             )
 
@@ -620,6 +689,9 @@ class RG500LModem:
         combo = f"{lte_combo} + {nr_combo}" if (lte_c and nr_c) else (lte_combo or nr_combo or umts_combo)
         dl_sum = sum(float(c["dl_bw_mhz"]) for c in carriers if c.get("dl_bw_mhz") is not None)
         total_dl = (int(dl_sum) if dl_sum.is_integer() else round(dl_sum, 1)) if dl_sum > 0 else None
+        active_carriers = [c for c in carriers if c.get("role") == "PCC" or c.get("dl_state") == 2]
+        active_dl_sum = sum(float(c["dl_bw_mhz"]) for c in active_carriers if c.get("dl_bw_mhz") is not None)
+        active_total_dl = (int(active_dl_sum) if active_dl_sum.is_integer() else round(active_dl_sum, 1)) if active_dl_sum > 0 else None
         parts = [f"{c['band']}({c['dl_bw_mhz']}M)" if c.get("dl_bw_mhz") is not None else str(c["band"]) for c in carriers]
         summary = " + ".join(parts)
         if summary and total_dl is not None:
@@ -630,8 +702,10 @@ class RG500LModem:
             "active": bool(carriers),
             "is_ca": len(carriers) > 1,
             "carrier_count": len(carriers),
+            "active_carrier_count": len(active_carriers),
             "combo": combo,
             "total_dl_bw_mhz": total_dl,
+            "active_dl_bw_mhz": active_total_dl,
             "summary": summary,
             "carriers": carriers,
         }
@@ -697,11 +771,27 @@ class RG500LModem:
         return self.at_batch(["AT+CFUN=4", "AT+CFUN=1"], sleep_after={0: wait})
 
     def set_rat(self, rat: str | int) -> str:
-        code = RAT_CODES[rat.lower()] if isinstance(rat, str) else int(rat)
+        if isinstance(rat, str):
+            key = rat.lower()
+            if key not in RAT_CODES:
+                raise ValueError(f"RAT inválido: {rat}")
+            code = RAT_CODES[key]
+        else:
+            code = int(rat)
+            if code not in ERAT_PREF_NAMES:
+                raise ValueError(f"Código ERAT inválido: {code}")
         return self.at(f"AT+ERAT={code}")
 
     def set_5g_option(self, opt: str | int) -> str:
-        code = E5GOPT_CODES[opt.lower()] if isinstance(opt, str) else int(opt)
+        if isinstance(opt, str):
+            key = opt.lower()
+            if key not in E5GOPT_CODES:
+                raise ValueError(f"Opção 5G inválida: {opt}")
+            code = E5GOPT_CODES[key]
+        else:
+            code = int(opt)
+            if code not in E5GOPT_NAMES:
+                raise ValueError(f"Código E5GOPT inválido: {code}")
         return self.at(f"AT+E5GOPT={code}")
 
     def set_5g_sa(self, enabled: bool, cycle: bool = True) -> List[str]:
@@ -711,8 +801,11 @@ class RG500LModem:
         cur_pref = int(m_rat.group(1)) if m_rat else None
         cmds = [f"AT+E5GOPT={target_opt}"]
         sleeps: Dict[int, float] = {}
-        if not enabled and cur_pref == 15:
-            cmds.append("AT+ERAT=19")
+        if not enabled:
+            if cur_pref in (15, 16):
+                cmds.append("AT+ERAT=19")
+            elif cur_pref in (17, 18):
+                cmds.append("AT+ERAT=21")
         if cycle:
             cfun4_idx = len(cmds)
             cmds.extend(["AT+CFUN=4", "AT+CFUN=1"])
@@ -789,8 +882,16 @@ class RG500LModem:
         cycle_radio: bool = True,
     ) -> Dict[str, object]:
         """Aplica bitmask de bandas via AT+EPBSEH preservando grupos não informados."""
+        if lte_bands is not None and len(lte_bands) == 0:
+            raise ValueError("Lista de bandas LTE não pode ser vazia.")
+        if nr_bands is not None and len(nr_bands) == 0:
+            raise ValueError("Lista de bandas NR não pode ser vazia.")
+        if umts_bands is not None and len(umts_bands) == 0:
+            raise ValueError("Lista de bandas UMTS não pode ser vazia.")
         cur_raw = self.at("AT+EPBSEH?")
         cur = decode_epbseh_response(cur_raw)
+        if not cur:
+            raise ModemATError("Não foi possível ler a máscara atual via AT+EPBSEH?.")
         g_hex = gsm_hex or cur.get("gsm_hex") or DEFAULT_EPBSEH_GSM
         u_hex = encode_epbseh_words(umts_bands, 1) if umts_bands is not None else (cur.get("umts_hex") or DEFAULT_EPBSEH_UMTS)
         l_hex = encode_epbseh_words(lte_bands, 2) if lte_bands is not None else (cur.get("lte_hex") or DEFAULT_EPBSEH_LTE)
@@ -835,18 +936,21 @@ class RG500LModem:
         lê todas as células servidoras e vizinhas via AT+ECELL e restaura
         a configuração anterior de bandas, RAT e lock ao final.
         """
-        if not bands:
-            raise ValueError("Informe ao menos uma banda LTE para varrer.")
+        clean_bands = sorted({int(b) for b in bands if 1 <= int(b) <= 64})
+        if not clean_bands:
+            raise ValueError("Informe ao menos uma banda LTE válida (1-64) para varrer.")
         safe_dwell = max(2.0, min(15.0, float(dwell)))
         orig_epbseh, orig_lock, orig_erat = self.at_batch(["AT+EPBSEH?", "AT+EMMCHLCK?", "AT+ERAT?"])
         orig_decoded = decode_epbseh_response(orig_epbseh)
-        m_erat = re.search(r"\+ERAT:\s*\d+,\d+,(\d+)", orig_erat)
+        if not orig_decoded:
+            raise ModemATError("Não foi possível ler AT+EPBSEH? antes da varredura LTE.")
+        m_erat = re.search(r"\+ERAT:\s*\d+,\s*\d+,\s*(\d+)", orig_erat)
         orig_rat_pref = int(m_erat.group(1)) if m_erat else None
 
         results: Dict[int, List[CellEntry]] = {}
         try:
             self.at_batch(["AT+EMMCHLCK=0", "AT+ERAT=3"])
-            for b in bands:
+            for b in clean_bands:
                 l_hex = encode_epbseh_words([b], 2)
                 g_hex = orig_decoded.get("gsm_hex") or DEFAULT_EPBSEH_GSM
                 u_hex = orig_decoded.get("umts_hex") or DEFAULT_EPBSEH_UMTS
@@ -859,22 +963,20 @@ class RG500LModem:
                         "AT+ECELL",
                     ],
                     sleep_after={1: 1.0, 2: safe_dwell},
+                    timeout=safe_dwell + 15.0,
                 )
                 results[b] = self.parse_ecell(outs[3])
         finally:
-            # Restaura bandas, RAT e lock originais
+            # Restaura bandas, lock e RAT originais (lock antes de ERAT para evitar conflito)
             g_hex = orig_decoded.get("gsm_hex") or DEFAULT_EPBSEH_GSM
             u_hex = orig_decoded.get("umts_hex") or DEFAULT_EPBSEH_UMTS
             l_hex = orig_decoded.get("lte_hex") or DEFAULT_EPBSEH_LTE
             n_hex = orig_decoded.get("nr_hex") or DEFAULT_EPBSEH_NR
             restore_cmds = [f'AT+EPBSEH="{g_hex}","{u_hex}","{l_hex}","{n_hex}"']
-            if orig_rat_pref is not None:
-                restore_cmds.append(f"AT+ERAT={orig_rat_pref}")
-            else:
-                restore_cmds.append("AT+ERAT=22")
-            m_lck = re.search(r"\+EMMCHLCK:\s*(1,[^\r\n]+)", orig_lock)
+            m_lck = re.search(r"(?m)^\+EMMCHLCK:\s*(1,[^\r\n]+)", orig_lock)
             if m_lck:
                 restore_cmds.append(f"AT+EMMCHLCK={m_lck.group(1).strip()}")
+            restore_cmds.append(f"AT+ERAT={orig_rat_pref if orig_rat_pref is not None else 21}")
             restore_cmds.extend(["AT+CFUN=4", "AT+CFUN=1"])
             self.at_batch(restore_cmds, sleep_after={len(restore_cmds) - 2: 1.0})
         return results

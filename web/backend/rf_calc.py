@@ -193,12 +193,13 @@ def decode_epbseh_words(hex_str: str, prefix: str) -> List[str]:
 def decode_epbseh_response(raw: str) -> dict:
     target_line = ""
     for ln in raw.replace("\r", "").splitlines():
-        if "+EPBSEH:" in ln:
-            target_line = ln
+        s = ln.strip()
+        if s.startswith("+EPBSEH:"):
+            target_line = s
             break
     if not target_line:
         return {}
-    parts = [p.strip().strip('"') for p in target_line.split(":", 1)[-1].split(",")]
+    parts = [p.strip().strip('"') for p in target_line.split("+EPBSEH:", 1)[-1].split(",")]
     if len(parts) < 4:
         return {}
     return {

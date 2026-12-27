@@ -81,7 +81,7 @@ export const HardwarePage: React.FC = () => {
   const [diagOut, setDiagOut] = useState('--');
   const [diagBusy, setDiagBusy] = useState(false);
 
-  // Remote MediaTek Diag Stream (Efira TCP)
+  // MediaTek Diag Stream (TCP)
   const [diagStream, setDiagStream] = useState<{
     running: boolean;
     listening: boolean;
@@ -212,7 +212,7 @@ export const HardwarePage: React.FC = () => {
     if (Array.isArray(r?.errors)) errs.push(...r.errors.map(String));
     if (r?.tr181_results && typeof r.tr181_results === 'object') {
       for (const [k, v] of Object.entries<any>(r.tr181_results)) {
-        if (v && v.ok === false) errs.push(`${k}: ${v.error || 'err'}`);
+        if (v && (v.ok === false || v.success === false)) errs.push(`${k}: ${v.error || 'err'}`);
       }
     }
     return errs.join(', ');
@@ -260,7 +260,9 @@ export const HardwarePage: React.FC = () => {
   const ctrlMobiledog = async (action: string) => {
     try {
       const r = await apiFetch(`/api/hw/mobiledog?action=${action}`, { method: 'POST' });
-      notify(`mobiledog ${action}: ${r.output || 'OK'}`, 'success');
+      const ok = isApiSuccess(r);
+      notify(`mobiledog ${action}: ${r.output || (ok ? 'OK' : 'error')}`, ok ? 'success' : 'error');
+      await refreshNow();
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -277,9 +279,11 @@ export const HardwarePage: React.FC = () => {
 
   const downloadPcap = () => {
     const pin = getUiPin();
+    const rawDur = parseInt(pcapDur, 10);
+    const durClamped = String(Number.isFinite(rawDur) ? Math.max(1, Math.min(60, rawDur)) : 10);
     const qs = new URLSearchParams({
-      interface: pcapIface.trim() || 'ccmni2',
-      duration: pcapDur || '10',
+      interface: pcapIface.trim() || telemetry?.wan_iface || 'ccmni2',
+      duration: durClamped,
       bpf: pcapBpf.trim(),
     });
     if (pin) qs.set('pin', pin);
@@ -548,12 +552,14 @@ export const HardwarePage: React.FC = () => {
         <CardContent>
           <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap mb={1}>
             {privItems.map(([k, v]) => {
-              const off = String(v) === '0';
+              const s = v == null ? '-' : String(v);
+              const off = s === '0';
+              const labelVal = off ? 'OFF' : s === '1' ? 'ON' : s;
               return (
                 <Chip
                   key={k}
                   size="small"
-                  label={`${k}: ${off ? 'OFF' : (v as string) ?? '-'}`}
+                  label={`${k}: ${labelVal}`}
                   sx={{
                     bgcolor: off ? theme.m3.successContainer : theme.m3.surfaceContainerHigh,
                     color: off ? theme.m3.onSuccessContainer : theme.m3.onSurfaceVariant,

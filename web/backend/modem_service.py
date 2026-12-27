@@ -136,7 +136,7 @@ EDMFAPP_MOD_NAMES: Dict[int, str] = {
 
 def _parse_int(tok: str) -> Optional[int]:
     s = (tok or "").strip()
-    if re.fullmatch(r"-?\d+", s):
+    if re.fullmatch(r"-?[0-9]+", s):
         return int(s)
     return None
 
@@ -176,6 +176,7 @@ def parse_physical_ethernet_ports(
             active_utps.append((int(m.group(1)), m.group(2)))
     if not active_utps:
         active_utps = [(1, "eth0.3"), (2, "eth0.4")]
+    active_utps.sort(key=lambda pair: pair[0])
 
     phy_lines = [ln.strip().split() for ln in (phy_status_raw or "").splitlines() if ln.strip()]
     links = phy_lines[0] if len(phy_lines) >= 1 else []
@@ -200,7 +201,8 @@ def parse_physical_ethernet_ports(
                 speed_label, speed_mbps = "2.5G", 2500
             else:
                 speed_label = spd_raw
-        duplex_label = "Full" if dup_raw == "FD" else ("Half" if dup_raw == "HD" else None)
+        du = (dup_raw or "").upper()
+        duplex_label = "Full" if du == "FD" else ("Half" if du == "HD" else None)
         ports_out.append(
             {
                 "id": f"lan{idx}",
@@ -220,12 +222,13 @@ def parse_physical_ethernet_ports(
     e1_up = False
     e1_mbps: Optional[int] = None
     e1_duplex: Optional[str] = None
+    kv1: Dict[str, str] = {}
     if eth1_state_raw:
-        kv1: Dict[str, str] = {}
         for ln in eth1_state_raw.splitlines():
             if ":" in ln:
                 k, v = ln.split(":", 1)
                 kv1[k.strip().lower()] = v.strip()
+    if "link" in kv1:
         e1_up = kv1.get("link") == "1"
         if e1_up:
             sp_s = kv1.get("speed", "")
@@ -277,11 +280,11 @@ def parse_physical_ethernet_ports(
 
 
 def parse_ecell(raw: str) -> List[Dict[str, Any]]:
-    m = re.search(r"\+ECELL:\s*(.+)", raw)
+    m = re.search(r"^\+ECELL:\s*(.+)", raw.replace("\r", ""), flags=re.MULTILINE)
     if not m:
         return []
     tokens = [t.strip() for t in m.group(1).split(",")]
-    if not tokens or not tokens[0].isdigit():
+    if not tokens or not re.fullmatch(r"[0-9]+", tokens[0]):
         return []
     count = int(tokens[0])
     if count <= 0:
@@ -315,8 +318,8 @@ def parse_ecell(raw: str) -> List[Dict[str, Any]]:
         if arfcn is not None and arfcn < 0:
             arfcn = None
 
-        cid_valid = cid not in ("", "00FFFFFFF", "FFFFFFF", "FFFFFFFFF", "0")
-        tac_valid = tac not in ("", "FFFF", "FFFFFF", "FFFFFFF", "0")
+        cid_valid = cid.upper() not in ("", "00FFFFFFF", "FFFFFFF", "FFFFFFFF", "FFFFFFFFF", "0", "0000000", "00000000")
+        tac_valid = tac.upper() not in ("", "FFFF", "FFFFFF", "FFFFFFF", "0")
         # Evita promover vizinhas NR intra-freq que carregam CID como servidoras:
         # i == 0 é sempre servidora; i > 0 só é servidora se for outra tecnologia ativa (ex.: SCG em EN-DC) com CID e TAC válidos.
         is_serving = (i == 0) or (
@@ -346,7 +349,7 @@ def parse_ecell(raw: str) -> List[Dict[str, Any]]:
                     cand_rsrp = round(v8 / 4.0, 1)
                     if -145.0 <= cand_rsrp < 0.0:
                         rsrp = cand_rsrp
-                elif _is_valid_raw_metric(v6) and v6 != 0:
+                elif _is_valid_raw_metric(v6) and 0 < v6 <= 97:
                     cand_rsrp = float(-140 + v6)
                     if -145.0 <= cand_rsrp < 0.0:
                         rsrp = cand_rsrp
@@ -377,7 +380,7 @@ def parse_ecell(raw: str) -> List[Dict[str, Any]]:
                 cand_rsrq = round(-43.0 + v7 * 0.5, 1)
                 if -43.0 <= cand_rsrq <= 20.0:
                     rsrq = cand_rsrq
-            if _is_valid_raw_metric(v11) and v11 > 0:
+            if _is_valid_raw_metric(v11) and 0 < v11 <= 127:
                 cand_sinr = round(-23.0 + v11 * 0.5, 1)
                 if -23.0 <= cand_sinr <= 45.0:
                     sinr = cand_sinr
@@ -395,18 +398,19 @@ def parse_ecell(raw: str) -> List[Dict[str, Any]]:
                 if -130.0 <= cand <= -25.0:
                     rsrp = cand
             elif _is_valid_raw_metric(v6) and v6 > 0:
-                cand = float(-116 + v6 if rat in (2, 4, 5, 6) else -111 + v6)
+                # Medido no T750 real: 3G RSCP = -121 + v6 (ex.: v6=49 -> -72 dBm, idêntico a ch[8]=-288/4)
+                cand = float(-121 + v6 if rat in (2, 4, 5, 6) else -111 + v6)
                 if -125.0 <= cand <= -25.0:
                     rsrp = cand
             if rat in (2, 4, 5, 6):
                 # 3G Ec/No: ch[9] em passos de 0.25 dB (ex.: -22 -> -5.5 dB) ou ch[7] (-24.5 + idx*0.5)
-                if _is_valid_raw_metric(v9) and v9 <= 0:
+                if _is_valid_raw_metric(v9) and v9 < 0:
                     cand_ecno = round(v9 / 4.0, 1)
-                    if -30.0 <= cand_ecno <= 0.0:
+                    if -32.0 <= cand_ecno <= 0.0:
                         rsrq = cand_ecno
-                elif _is_valid_raw_metric(v7) and 0 < v7 <= 49:
+                if rsrq is None and _is_valid_raw_metric(v7) and 0 <= v7 <= 49:
                     cand_ecno = round(-24.5 + v7 * 0.5, 1)
-                    if -30.0 <= cand_ecno <= 0.0:
+                    if -32.0 <= cand_ecno <= 0.0:
                         rsrq = cand_ecno
                 if arfcn is not None:
                     uinfo = uarfcn_to_info(arfcn)
@@ -468,9 +472,12 @@ def parse_edmfapp_meas(raw: str) -> Dict[str, Dict[str, Any]]:
         is_nr = label.upper().startswith("NR")
         entry: Dict[str, Any] = {"label": label}
         if is_nr:
-            # +EDMFAPP: 6,10,"NR PCC",seq,ant,rssi,ss_rsrp_idx,ss_rsrq_idx,ri,?,trs_rsrp,cqi,?,ss_sinr_idx,tx_pwr
-            if len(vals) > 2 and vals[2] is not None and -150 <= vals[2] <= -20:
-                entry["rssi"] = float(vals[2])
+            # +EDMFAPP: 6,10,"NR PCC",seq,ant,val2,ss_rsrp_idx,ss_rsrq_idx,val5,?,trs_rsrp,val8,?,ss_sinr_idx,val11
+            # Em capturas reais T750:
+            # - vals[2] fica 6-8 dB ABAIXO de RSRP (não é RSSI wideband)
+            # - vals[5] reporta 0 em 5G SA quando 6,4 RI=2 (RI vem exclusivamente de 6,4 vals[5])
+            # - vals[8] reporta 17-18 em NSA/SA (CQI vem exclusivamente de 6,4 vals[16])
+            # - vals[11] é métrica RX (TX Power vem exclusivamente de 6,4 vals[13])
             if len(vals) > 3 and vals[3] is not None and 0 < vals[3] < 127:
                 cand = float(-156 + vals[3])
                 if -156.0 <= cand <= -25.0:
@@ -479,26 +486,17 @@ def parse_edmfapp_meas(raw: str) -> Dict[str, Dict[str, Any]]:
                 cand = round(-43.0 + vals[4] * 0.5, 1)
                 if -43.0 <= cand <= 20.0:
                     entry["rsrq"] = cand
-            if len(vals) > 5 and vals[5] is not None and 1 <= vals[5] <= 8:
-                entry["ri"] = vals[5]
-            if len(vals) > 8 and vals[8] is not None and 0 <= vals[8] <= 15:
-                entry["cqi"] = vals[8]
             if len(vals) > 10 and vals[10] is not None and 0 < vals[10] <= 127:
                 cand = round(-23.0 + vals[10] * 0.5, 1)
                 if -23.0 <= cand <= 45.0:
                     entry["sinr"] = cand
-            # Nota: vals[11] em AT+EDMFAPP=6,10 NÃO é TX Power (reporta ~-71 dBm de RX);
-            # o TX Power real vem exclusivamente em AT+EDMFAPP=6,4 (vals[13]).
         else:
-            # +EDMFAPP: 6,10,"LTE PCC",seq,ri,rsrp_idx,rsrq_idx,sinr_idx,rssi
-            # SCCs desativadas reportam sentinelas (1, -1, 7, -140)
+            # +EDMFAPP: 6,10,"LTE PCC",seq,ri_raw,rsrp_idx,rsrq_idx,sinr_idx,rssi
+            # SCCs desativadas reportam sentinelas (1, -1, 7, -140) e vals[1] vaza valores espúrios (ex.: 4)
             rssi_v = vals[5] if len(vals) > 5 else None
             rsrp_idx = vals[2] if len(vals) > 2 else None
             rsrq_idx = vals[3] if len(vals) > 3 else None
             sinr_idx = vals[4] if len(vals) > 4 else None
-            ri_v = vals[1] if len(vals) > 1 else None
-            if ri_v is not None and 1 <= ri_v <= 4:
-                entry["ri"] = ri_v
             is_deactivated_sentinel = (
                 rssi_v == -140 and rsrp_idx in (0, 1, None) and rsrq_idx in (-1, 0, None)
             )
@@ -531,7 +529,7 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
             m = re.match(r'^\+EDMFAPP:\s*6,4,\s*"([^"]+)"\s*,(.*)$', s_line)
             if not m:
                 # 3G UMTS retorna sem rótulo: `+EDMFAPP: 6,4,<band>,<psc>,<uarfcn>,0,0` (header tem 3 ints: `6,4,2,0,0`)
-                m3 = re.match(r"^\+EDMFAPP:\s*6,4,(\d+),(\d+),(\d+),(\d+),(\d+)$", s_line)
+                m3 = re.match(r"^\+EDMFAPP:\s*6,4,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$", s_line)
                 if m3:
                     b3, psc3, uarfcn3 = int(m3.group(1)), int(m3.group(2)), int(m3.group(3))
                     if 1 <= b3 <= 32 and 0 <= psc3 <= 511 and uarfcn3 >= 400:
@@ -634,8 +632,6 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
                             cand_scs = vals[21]
                         elif vals[21] in mu_map:
                             cand_scs = mu_map[vals[21]]
-                    elif len(vals) > 10 and vals[10] in (15, 30, 60, 120, 240):
-                        cand_scs = vals[10]
                     if cand_scs is not None and band_num is not None:
                         if band_num < 257 and cand_scs in (15, 30, 60):
                             scs_khz = cand_scs
@@ -728,7 +724,10 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
 
     dl_sum = sum(float(c["dl_bw_mhz"]) for c in carriers if c.get("dl_bw_mhz") is not None)
     ul_sum = sum(float(c["ul_bw_mhz"]) for c in carriers if c.get("ul_bw_mhz") is not None)
+    active_carriers = [c for c in carriers if c.get("is_pcc") or c.get("dl_state") == 2]
+    active_dl_sum = sum(float(c["dl_bw_mhz"]) for c in active_carriers if c.get("dl_bw_mhz") is not None)
     total_dl_bw_mhz: Optional[float] = (int(dl_sum) if dl_sum.is_integer() else round(dl_sum, 1)) if dl_sum > 0 else None
+    active_dl_bw_mhz: Optional[float] = (int(active_dl_sum) if active_dl_sum.is_integer() else round(active_dl_sum, 1)) if active_dl_sum > 0 else None
     total_ul_bw_mhz: Optional[float] = (int(ul_sum) if ul_sum.is_integer() else round(ul_sum, 1)) if ul_sum > 0 else None
 
     pcc_primary = next((c for c in carriers if c["is_pcc"]), carriers[0] if carriers else None)
@@ -750,13 +749,16 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
         "active": bool(carriers),
         "is_ca": len(carriers) > 1,
         "carrier_count": len(carriers),
+        "active_carrier_count": len(active_carriers),
         "lte_count": len(lte_c),
         "nr_count": len(nr_c),
         "is_endc": is_endc,
         "combo": combo,
         "lte_combo": lte_combo,
         "nr_combo": nr_combo,
+        "umts_combo": umts_combo,
         "total_dl_bw_mhz": total_dl_bw_mhz,
+        "active_dl_bw_mhz": active_dl_bw_mhz,
         "total_ul_bw_mhz": total_ul_bw_mhz,
         "summary": summary_text,
         "rf_band": rf_ref.get("band") if rf_ref else None,
@@ -1166,11 +1168,11 @@ class ModemService:
                     self._cached_at["cereg_raw"] = cereg_raw
                 if c5g_raw:
                     self._cached_at["c5greg_raw"] = c5g_raw
-                m_r4 = re.search(r"\+CEREG:\s*(?:\d+,)?(\d+)", cereg_raw)
+                m_r4 = re.search(r"^\+CEREG:\s*(?:\d+,\s*)?(\d+)", cereg_raw.replace("\r", ""), flags=re.MULTILINE)
                 if m_r4:
                     at_got_any = True
                     self._cached_at["reg_4g"] = int(m_r4.group(1))
-                m_r5 = re.search(r"\+C5GREG:\s*(?:\d+,)?(\d+)", c5g_raw)
+                m_r5 = re.search(r"^\+C5GREG:\s*(?:\d+,\s*)?(\d+)", c5g_raw.replace("\r", ""), flags=re.MULTILINE)
                 if m_r5:
                     at_got_any = True
                     self._cached_at["reg_5g"] = int(m_r5.group(1))
@@ -1179,7 +1181,7 @@ class ModemService:
                     at_got_any = True
                     lck_line = next((ln for ln in lck_raw.splitlines() if "+EMMCHLCK:" in ln), lck_raw.splitlines()[0])
                     lock_state: Dict[str, Any] = {"enabled": False, "raw": lck_line}
-                    m_lck = re.search(r"\+EMMCHLCK:\s*1,(\d+),(\d+),(\d+),(\d*)(?:,(\d+))?", lck_raw)
+                    m_lck = re.search(r"\+EMMCHLCK:\s*1,\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d*)(?:,\s*(\d+))?", lck_raw)
                     if m_lck:
                         lock_state = {
                             "enabled": True,
@@ -1203,9 +1205,27 @@ class ModemService:
                         self._cached_at["edmfapp_ca_raw"] = edmf_ca_raw
                         if "+EDMFAPP:" in edmf_meas_raw:
                             self._cached_at["edmfapp_meas_raw"] = edmf_meas_raw
-                        else:
-                            self._cached_at["edmfapp_meas_raw"] = ""
+                        elif not edmf_meas_raw or "OK" in edmf_meas_raw:
+                            # Mantém medição anterior apenas em falha transitória vazia; limpa se sem portadoras
+                            parsed_tmp = parse_edmfapp_ca(edmf_ca_raw, "")
+                            if not parsed_tmp.get("active"):
+                                self._cached_at["edmfapp_meas_raw"] = ""
                         self._cached_at["ca"] = parse_edmfapp_ca(edmf_ca_raw, self._cached_at["edmfapp_meas_raw"])
+                    elif edmf_ca_raw and "OK" in edmf_ca_raw and "ERROR" not in edmf_ca_raw.upper():
+                        # Resposta válida sem linhas +EDMFAPP: limpa CA anterior (evita estado EN-DC/SA fantasma)
+                        self._cached_at["edmfapp_ca_raw"] = ""
+                        self._cached_at["edmfapp_meas_raw"] = ""
+                        self._cached_at["ca"] = parse_edmfapp_ca("", "")
+                    elif self._cached_at.get("rat_active") in (0, 1, 2, 3, 4, 5, 6, 255):
+                        self._cached_at["edmfapp_ca_raw"] = ""
+                        self._cached_at["edmfapp_meas_raw"] = ""
+                        self._cached_at["ca"] = parse_edmfapp_ca("", "")
+                else:
+                    # Quando include_ca=False, evita manter CA fantasma se o RAT mudou drasticamente
+                    cur_rat = self._cached_at.get("rat_active")
+                    prev_ca = self._cached_at.get("ca") or {}
+                    if cur_rat in (0, 1, 3, 255) and prev_ca.get("active"):
+                        self._cached_at["ca"] = parse_edmfapp_ca("", "")
                 if at_got_any:
                     self._at_updated_at = ts
 
@@ -1304,7 +1324,7 @@ class ModemService:
                         zname = parts[0].strip()
                         ztype = parts[1].strip() or zname
                         tval = parts[2].strip()
-                        if tval.lstrip("-").isdigit():
+                        if re.fullmatch(r"-?[0-9]+", tval):
                             c_val = round(int(tval) / 1000.0, 1)
                             key = ztype if ztype not in thermals else f"{ztype}_{zname}"
                             thermals[key] = None if c_val < -50 else c_val
@@ -1397,20 +1417,22 @@ class ModemService:
             mem_pct = round(100.0 * mem_used_kb / mem_total_kb, 1) if mem_total_kb > 0 else None
 
             dl_mbps = ul_mbps = 0.0
-            if self._prev_net is not None and (rx_bytes or tx_bytes):
-                dt = ts - self._prev_net[0]
-                if rx_bytes < self._prev_net[1] or tx_bytes < self._prev_net[2]:
-                    # Contador zerou após queda/reconexão da interface: reinicia baseline sem pico espúrio
+            if include_sys_net:
+                if self._prev_net is not None and (rx_bytes or tx_bytes):
+                    dt = ts - self._prev_net[0]
+                    if rx_bytes < self._prev_net[1] or tx_bytes < self._prev_net[2]:
+                        # Contador zerou após queda/reconexão da interface: reinicia baseline sem pico espúrio
+                        self._prev_net = (ts, rx_bytes, tx_bytes)
+                    elif dt > 0.2:
+                        drx = max(0, rx_bytes - self._prev_net[1])
+                        dtx = max(0, tx_bytes - self._prev_net[2])
+                        dl_mbps = round((drx * 8.0) / (dt * 1_000_000.0), 2)
+                        ul_mbps = round((dtx * 8.0) / (dt * 1_000_000.0), 2)
+                        self._prev_net = (ts, rx_bytes, tx_bytes)
+                elif rx_bytes or tx_bytes:
                     self._prev_net = (ts, rx_bytes, tx_bytes)
-                elif dt > 0.2:
-                    drx = max(0, rx_bytes - self._prev_net[1])
-                    dtx = max(0, tx_bytes - self._prev_net[2])
-                    dl_mbps = round((drx * 8.0) / (dt * 1_000_000.0), 2)
-                    ul_mbps = round((dtx * 8.0) / (dt * 1_000_000.0), 2)
-            if rx_bytes or tx_bytes:
-                self._prev_net = (ts, rx_bytes, tx_bytes)
-            else:
-                self._prev_net = None
+                else:
+                    self._prev_net = None
 
             # Parse portas físicas (incluindo estado real das 3 portas Ethernet via RTL8367S + mtketh)
             ports_raw = sec("PORTS", clean_at=False) if include_sys_net else ""
@@ -1709,7 +1731,6 @@ class ModemService:
                     car_is_umts = car_tech == "UMTS"
                     matched_ecell = None
                     if car["is_pcc"]:
-                        same_tech_serving: List[Dict[str, Any]] = []
                         for ec in cells:
                             ec_rat = ec.get("rat")
                             ec_is_nr = ec_rat in (8, 10, 11, 12) or (
@@ -1721,18 +1742,21 @@ class ModemService:
                                 or (car_is_umts and ec_is_umts)
                                 or (not car_is_nr and not car_is_umts and not ec_is_nr and not ec_is_umts)
                             )
-                            if ec.get("is_serving") and tech_ok:
-                                same_tech_serving.append(ec)
-                                if (
-                                    (car.get("pci") is not None and ec.get("pci") == car.get("pci"))
-                                    or (car.get("arfcn") is not None and ec.get("arfcn") == car.get("arfcn"))
-                                ):
-                                    matched_ecell = ec
-                                    break
-                        if matched_ecell is None and same_tech_serving:
-                            matched_ecell = same_tech_serving[0]
+                            # Em EN-DC, o +ECELL frequentemente marca o NR PCC com CID/TAC FFF (is_serving=False);
+                            # casar por PCI+ARFCN evita duplicar a mesma portadora NR como linha separada.
+                            pci_arfcn_match = (
+                                car.get("pci") is not None
+                                and ec.get("pci") == car.get("pci")
+                                and (car.get("arfcn") is None or ec.get("arfcn") == car.get("arfcn"))
+                            )
+                            if tech_ok and (pci_arfcn_match or (ec.get("is_serving") and car.get("arfcn") is not None and ec.get("arfcn") == car.get("arfcn"))):
+                                matched_ecell = ec
+                                if ca_info.get("is_endc") and car_is_nr:
+                                    matched_ecell["is_serving"] = True
+                                break
                     if matched_ecell is not None:
                         matched_ecell["ca_role"] = "NR PCC" if (ca_info.get("is_endc") and car_is_nr) else "PCC"
+                        matched_ecell["ca_state"] = car.get("dl_state")
                         matched_ecell["is_scc"] = False
                         matched_ecell["dl_bw_mhz"] = car.get("dl_bw_mhz")
                         matched_ecell["ul_bw_mhz"] = car.get("ul_bw_mhz")
@@ -1766,7 +1790,7 @@ class ModemService:
                         )
                         extra_ca_rows.append(
                             {
-                                "is_serving": True,
+                                "is_serving": bool(car["is_pcc"] or car.get("dl_state") == 2),
                                 "is_scc": car["is_scc"],
                                 "ca_role": role_lbl,
                                 "ca_state": car.get("dl_state"),
@@ -1834,11 +1858,11 @@ class ModemService:
                         tc
                         for tc in tr_cells
                         if (serving.get("pci") is not None and tc.get("pci") == serving.get("pci"))
-                        or (serving.get("arfcn") is not None and tc.get("arfcn") == serving.get("arfcn"))
+                        and (serving.get("arfcn") is None or tc.get("arfcn") == serving.get("arfcn"))
                     ),
-                    tr_cells[0],
+                    None,
                 )
-                if matched.get("rsrp") is not None or matched.get("sinr") is not None:
+                if matched is not None and (matched.get("rsrp") is not None or matched.get("sinr") is not None):
                     serving["rsrp"] = matched.get("rsrp")
                     serving["rsrq"] = matched.get("rsrq")
                     serving["sinr"] = matched.get("sinr")
@@ -1988,7 +2012,8 @@ class ModemService:
             sleeps[len(cmds) - 2] = 1.5
         cmds.append("AT+EMMCHLCK?")
         outs = self.ssh.at_batch(cmds, sleep_after=sleeps)
-        self._last_at_ts = 0.0
+        with self._lock:
+            self._last_at_ts = 0.0
         return {"cmd": cmd, "resp": outs[cmd_idx] if cmd_idx < len(outs) else "", "verify": outs[-1] if outs else ""}
 
     def lock_bands(
@@ -1998,6 +2023,12 @@ class ModemService:
         umts: Optional[List[int]] = None,
         cycle: bool = True,
     ) -> Dict[str, Any]:
+        if lte is not None and len(lte) == 0:
+            raise ValueError("Lista de bandas LTE vazia — abortando para não desabilitar todas as bandas na NVRAM.")
+        if nr is not None and len(nr) == 0:
+            raise ValueError("Lista de bandas NR vazia — abortando para não desabilitar todas as bandas na NVRAM.")
+        if umts is not None and len(umts) == 0:
+            raise ValueError("Lista de bandas 3G UMTS vazia — abortando para não desabilitar todas as bandas na NVRAM.")
         cur = decode_epbseh_response(self.ssh.at("AT+EPBSEH?", retry=True))
         if not cur and (lte is None or nr is None or umts is None):
             raise RuntimeError("Falha ao ler bandas atuais via AT+EPBSEH?; abortando para não sobrescrever NVRAM.")
@@ -2014,16 +2045,17 @@ class ModemService:
         cmds.append("AT+EPBSEH?")
         outs = self.ssh.at_batch(cmds, sleep_after=sleeps)
         parsed = decode_epbseh_response(outs[-1])
-        if parsed:
-            self._cached_at["bands"] = parsed
-            self._last_bands_ts = time.time()
-        self._last_at_ts = 0.0
+        with self._lock:
+            if parsed:
+                self._cached_at["bands"] = parsed
+                self._last_bands_ts = time.time()
+            self._last_at_ts = 0.0
         return {"cmd": set_cmd, "resp": outs[0], "bands": parsed}
 
     def unlock_all(self, target_rat: Optional[str] = None, restore_bands: bool = True, cycle: bool = True) -> Dict[str, Any]:
         if target_rat and target_rat.lower() not in RAT_CODES:
             raise ValueError(f"RAT alvo inválido: {target_rat}")
-        cmds = ["AT+EMMCHLCK=0", "AT+EPRATL=0", "AT+COPS=0"]
+        cmds = ["AT+EMMCHLCK=0", "AT+EPRATL=0", "AT+COPS=0", "AT+E5GOPT=7"]
         if restore_bands:
             cmds.append(
                 f'AT+EPBSEH="{DEFAULT_EPBSEH_GSM}","{DEFAULT_EPBSEH_UMTS}","{DEFAULT_EPBSEH_LTE}","{DEFAULT_EPBSEH_NR}"'
@@ -2042,8 +2074,9 @@ class ModemService:
                 web_res["5g"] = self.api.set_5g_cell_lock(False)
         except Exception as exc:
             web_res["error"] = str(exc)
-        self._last_at_ts = 0.0
-        self._last_bands_ts = 0.0
+        with self._lock:
+            self._last_at_ts = 0.0
+            self._last_bands_ts = 0.0
         return {"at_outputs": outs, "web": web_res}
 
     def set_rat(self, mode: str, persist_web: bool = False, cycle: bool = True) -> Dict[str, Any]:
@@ -2070,7 +2103,8 @@ class ModemService:
             }
             if key in m:
                 web_out = self.api.set_network_mode(m[key])
-        self._last_at_ts = 0.0
+        with self._lock:
+            self._last_at_ts = 0.0
         return {
             "at": outs,
             "resp": outs[0] if outs else "",
@@ -2091,37 +2125,40 @@ class ModemService:
             sleeps[1] = 1.5
         cmds.append("AT+E5GOPT?")
         outs = self.ssh.at_batch(cmds, sleep_after=sleeps)
+        set_err = "ERROR" in (outs[0] if outs else "").upper()
         m_v = re.search(r"\+E5GOPT:\s*(\d+)", outs[-1] if outs else "")
-        e5g_val = int(m_v.group(1)) if m_v else code
+        e5g_val = int(m_v.group(1)) if m_v else None
+        ok = (not set_err) and (e5g_val == code)
         with self._lock:
-            self._cached_at["e5g_opt"] = e5g_val
+            if e5g_val is not None:
+                self._cached_at["e5g_opt"] = e5g_val
             self._last_at_ts = 0.0
         return {
-            "ok": True,
+            "ok": ok,
             "e5g_opt": e5g_val,
-            "e5g_sa_enabled": e5g_val in (3, 7),
+            "e5g_sa_enabled": (e5g_val in (3, 7)) if e5g_val is not None else None,
             "resp": outs[0] if outs else "",
             "verify": outs[-1] if outs else "",
         }
 
     def set_5g_sa_enabled(self, enabled: bool, cycle: bool = True) -> Dict[str, Any]:
         """Ativa (AT+E5GOPT=7, SA+NSA) ou desativa (AT+E5GOPT=5, NSA) o 5G Standalone.
-        Ao desativar SA estando em RAT=15 (5G Only), ajusta automaticamente para ERAT=19 (5G+4G)
-        para permitir âncora LTE em EN-DC."""
+        Ao desativar SA estando em modo sem 4G (15/16/17/18), habilita automaticamente âncora LTE
+        (15/16 -> 19 5G+4G; 17/18 -> 21 5G+4G+3G) para permitir EN-DC."""
         target_opt = 7 if enabled else 5
         cur_rat_raw = self.ssh.at("AT+ERAT?", retry=True)
         m_rat = re.search(r"\+ERAT:\s*\d+,\s*\d+,\s*(\d+)", cur_rat_raw)
         cur_pref = int(m_rat.group(1)) if m_rat else self._cached_at.get("rat_pref")
-        switched_rat_from_15 = False
+        switched_rat_to: Optional[int] = None
 
         cmds: List[str] = [f"AT+E5GOPT={target_opt}"]
         sleeps: Dict[int, float] = {}
-        if not enabled and cur_pref == 15:
+        if not enabled and cur_pref in (15, 16):
             cmds.append("AT+ERAT=19")
-            switched_rat_from_15 = True
-        elif not enabled and cur_pref == 17:
+            switched_rat_to = 19
+        elif not enabled and cur_pref in (17, 18):
             cmds.append("AT+ERAT=21")
-            switched_rat_from_15 = True
+            switched_rat_to = 21
         if cycle:
             cfun4_idx = len(cmds)
             cmds.extend(["AT+CFUN=4", "AT+CFUN=1"])
@@ -2129,28 +2166,33 @@ class ModemService:
         cmds.extend(["AT+E5GOPT?", "AT+ERAT?"])
 
         outs = self.ssh.at_batch(cmds, sleep_after=sleeps)
+        set_err = "ERROR" in (outs[0] if outs else "").upper()
         m_e5g = re.search(r"\+E5GOPT:\s*(\d+)", outs[-2] if len(outs) >= 2 else "")
         m_new_rat = re.search(r"\+ERAT:\s*(\d+)(?:,\s*(\d+))?(?:,\s*(\d+))?", outs[-1] if outs else "")
-        e5g_val = int(m_e5g.group(1)) if m_e5g else target_opt
+        e5g_val = int(m_e5g.group(1)) if m_e5g else None
+        ok = (not set_err) and (e5g_val == target_opt)
         with self._lock:
-            self._cached_at["e5g_opt"] = e5g_val
+            if e5g_val is not None:
+                self._cached_at["e5g_opt"] = e5g_val
             if m_new_rat:
                 self._cached_at["rat_active"] = int(m_new_rat.group(1))
                 if m_new_rat.group(3) is not None:
                     self._cached_at["rat_pref"] = int(m_new_rat.group(3))
             self._last_at_ts = 0.0
         return {
-            "ok": True,
-            "e5g_sa_enabled": e5g_val in (3, 7),
+            "ok": ok,
+            "e5g_sa_enabled": (e5g_val in (3, 7)) if e5g_val is not None else None,
             "e5g_opt": e5g_val,
-            "e5g_opt_name": E5GOPT_NAMES.get(e5g_val, str(e5g_val)),
-            "switched_rat_to_5g4g": switched_rat_from_15,
+            "e5g_opt_name": E5GOPT_NAMES.get(e5g_val, str(e5g_val)) if e5g_val is not None else "--",
+            "switched_rat_to": switched_rat_to,
+            "switched_rat_name": ERAT_PREF_NAMES.get(switched_rat_to) if switched_rat_to is not None else None,
+            "switched_rat_to_5g4g": switched_rat_to == 19,
             "at_outputs": outs,
         }
 
     def set_epratl(self, enable: bool, rat: Optional[int] = None) -> str:
         if enable and rat is not None:
-            if int(rat) not in (0, 1, 2, 3, 5, 7, 11, 15, 19, 22):
+            if int(rat) not in (0, 1, 2, 3, 5, 7, 11, 15, 17, 19, 21, 22):
                 raise ValueError(f"RAT inválido para AT+EPRATL: {rat}")
             return self.ssh.at(f"AT+EPRATL=1,{int(rat)}")
         return self.ssh.at("AT+EPRATL=0")
@@ -2165,14 +2207,16 @@ class ModemService:
         if t_clean == "4g":
             cmd = 'AT+EGMC=1,"rx_mimo_set",1,1,1,1,1,1' if m_clean == "4x4" else 'AT+EGMC=1,"rx_mimo_set",1,0,0,1,1,1'
             r = self.ssh.at_batch([cmd, 'AT+EGMC=0,"rx_mimo_set"'])
-            self._cached_extra_rf["lte_mimo"] = r[1]
-            self._last_extra_mimo_ts = time.time()
+            with self._lock:
+                self._cached_extra_rf["lte_mimo"] = r[1]
+                self._last_extra_mimo_ts = time.time()
             return {"cmd": cmd, "resp": r[0], "verify": r[1]}
         val = 0 if m_clean == "4x4" else 3
         cmd = f'AT+ESBP=6,"SBP_NR_SA_RX_DOWNGRADE",{val}'
         r = self.ssh.at_batch([cmd, 'AT+ESBP=8,"SBP_NR_SA_RX_DOWNGRADE"'])
-        self._cached_extra_rf["nr_mimo_downgrade"] = r[1]
-        self._last_extra_mimo_ts = time.time()
+        with self._lock:
+            self._cached_extra_rf["nr_mimo_downgrade"] = r[1]
+            self._last_extra_mimo_ts = time.time()
         return {"cmd": cmd, "resp": r[0], "verify": r[1]}
 
     def set_fast_dormancy(self, param: str) -> Dict[str, str]:
@@ -2180,8 +2224,9 @@ class ModemService:
         if not re.fullmatch(r"\d+(?:,\d+){0,2}", clean):
             raise ValueError(f"Parâmetro AT+EFD inválido: '{param}' (ex.: '2,1' ou '0,0').")
         r = self.ssh.at_batch([f"AT+EFD={clean}", "AT+EFD?"])
-        self._cached_extra_rf["fast_dormancy"] = r[1]
-        self._last_extra_mimo_ts = time.time()
+        with self._lock:
+            self._cached_extra_rf["fast_dormancy"] = r[1]
+            self._last_extra_mimo_ts = time.time()
         return {"resp": r[0], "verify": r[1]}
 
     def set_esbp(self, action: str, name: str, value: Optional[str] = None) -> str:
@@ -2212,45 +2257,49 @@ class ModemService:
         return self.ssh.at(f'AT+COPS=1,2,"{safe_plmn}",{int(rat)}')
 
     def scan_lte_bands(self, bands: Sequence[int], dwell: float = 4.5) -> Dict[int, List[Dict[str, Any]]]:
-        clean_bands = [int(b) for b in bands if 1 <= int(b) <= 64]
+        clean_bands = sorted({int(b) for b in bands if 1 <= int(b) <= 64})
         if not clean_bands:
             raise ValueError("Informe ao menos uma banda LTE válida (1..64) para varrer.")
+        safe_dwell = max(1.0, min(15.0, float(dwell)))
         orig_epbseh = decode_epbseh_response(self.ssh.at("AT+EPBSEH?", retry=True))
+        if not orig_epbseh or not orig_epbseh.get("lte_hex"):
+            raise RuntimeError("Falha ao ler bandas atuais via AT+EPBSEH?; abortando varredura para proteger NVRAM.")
         orig_lock = self.ssh.at("AT+EMMCHLCK?", retry=True)
         orig_rat = self.ssh.at("AT+ERAT?", retry=True)
         results: Dict[int, List[Dict[str, Any]]] = {}
         try:
             self.ssh.at_batch(["AT+EMMCHLCK=0", "AT+ERAT=3"])
-            g = orig_epbseh.get("gsm_hex") or DEFAULT_EPBSEH_GSM
-            u = orig_epbseh.get("umts_hex") or DEFAULT_EPBSEH_UMTS
-            n = orig_epbseh.get("nr_hex") or DEFAULT_EPBSEH_NR
+            g = orig_epbseh["gsm_hex"]
+            u = orig_epbseh["umts_hex"]
+            n = orig_epbseh["nr_hex"]
             for b in clean_bands:
                 lh = encode_epbseh_words([b], 2)
                 outs = self.ssh.at_batch(
                     [f'AT+EPBSEH="{g}","{u}","{lh}","{n}"', "AT+CFUN=4", "AT+CFUN=1", "AT+ECELL"],
-                    sleep_after={1: 0.8, 2: dwell},
-                    timeout=dwell + 15.0,
+                    sleep_after={1: 0.8, 2: safe_dwell},
+                    timeout=safe_dwell + 15.0,
                 )
                 results[b] = parse_ecell(outs[3])
         finally:
             try:
-                g = orig_epbseh.get("gsm_hex") or DEFAULT_EPBSEH_GSM
-                u = orig_epbseh.get("umts_hex") or DEFAULT_EPBSEH_UMTS
-                l_hex = orig_epbseh.get("lte_hex") or DEFAULT_EPBSEH_LTE
-                n = orig_epbseh.get("nr_hex") or DEFAULT_EPBSEH_NR
+                g = orig_epbseh["gsm_hex"]
+                u = orig_epbseh["umts_hex"]
+                l_hex = orig_epbseh["lte_hex"]
+                n = orig_epbseh["nr_hex"]
                 restore = [f'AT+EPBSEH="{g}","{u}","{l_hex}","{n}"']
-                m_rat = re.search(r"\+ERAT:\s*\d+,\d+,(\d+)", orig_rat)
-                if m_rat:
-                    restore.append(f"AT+ERAT={m_rat.group(1)}")
-                else:
-                    restore.append("AT+ERAT=22")
                 m_lck = re.search(r"\+EMMCHLCK:\s*(1,[^\r\n]+)", orig_lock)
                 if m_lck:
+                    # Restaura lock ANTES de voltar para ERAT=15 (5G Only), evitando +CME ERROR: 100
                     restore.append(f"AT+EMMCHLCK={m_lck.group(1).strip()}")
+                m_rat = re.search(r"\+ERAT:\s*\d+,\s*\d+,\s*(\d+)", orig_rat)
+                restore.append(f"AT+ERAT={m_rat.group(1) if m_rat else '21'}")
                 restore.extend(["AT+CFUN=4", "AT+CFUN=1"])
                 self.ssh.at_batch(restore, sleep_after={len(restore) - 2: 1.0})
             except Exception as exc:
                 logger.error("Falha ao restaurar configuração de bandas após scan_lte_bands: %s", exc)
+            with self._lock:
+                self._last_at_ts = 0.0
+                self._last_bands_ts = 0.0
         return results
 
     def scan_operators(self) -> str:

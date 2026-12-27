@@ -37,7 +37,7 @@ import { useApp } from '../context/AppContext';
 export const RadioPage: React.FC = () => {
   const { t } = useTranslation();
   const theme = useTheme();
-  const { bootstrap, telemetry, presets, setPresets, notify } = useApp();
+  const { bootstrap, telemetry, presets, setPresets, notify, refreshNow } = useApp();
 
   // Channel lock
   const [lckRat, setLckRat] = useState('7');
@@ -173,6 +173,7 @@ export const RadioPage: React.FC = () => {
       });
       const failed = isModemError(r.resp) || isModemError(r.verify);
       notify(`Lock: ${r.verify || r.resp || 'OK'}`, failed ? 'error' : 'success');
+      await refreshNow();
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -185,7 +186,9 @@ export const RadioPage: React.FC = () => {
         body: JSON.stringify({ target_rat: rat, restore_bands: true }),
       });
       bandsSyncedRef.current = false;
+      ratSyncedRef.current = false;
       notify(`Unlocked (${rat})`, 'success');
+      await refreshNow();
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -220,6 +223,7 @@ export const RadioPage: React.FC = () => {
       });
       const ok = isApiSuccess(r);
       notify(`5G Lock: ${ok ? 'OK' : JSON.stringify(r)}`, ok ? 'success' : 'error');
+      await refreshNow();
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -229,6 +233,9 @@ export const RadioPage: React.FC = () => {
     if (!selectedRatMode) {
       notify('Selecione ao menos uma tecnologia (3G, 4G ou 5G).', 'warning');
       return;
+    }
+    if (!saEnabled && tech5g && !tech4g) {
+      notify('5G SA está desativado: sem 4G ativo o 5G NSA não conecta.', 'warning');
     }
     try {
       const r = await apiFetch('/api/radio/rat', {
@@ -240,7 +247,9 @@ export const RadioPage: React.FC = () => {
         }),
       });
       const failed = isModemError(r.resp);
+      ratSyncedRef.current = false;
       notify(`RAT → ${selectedRatMode.label}${failed ? ` (${r.resp})` : ''}`, failed ? 'error' : 'success');
+      await refreshNow();
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -254,13 +263,18 @@ export const RadioPage: React.FC = () => {
       const r = await apiFetch<{
         ok?: boolean;
         e5g_opt_name?: string;
+        switched_rat_to?: number | null;
+        switched_rat_name?: string | null;
         switched_rat_to_5g4g?: boolean;
       }>('/api/radio/5g-sa', {
         method: 'POST',
         body: JSON.stringify({ enabled, cycle: true }),
       });
-      const extra = r.switched_rat_to_5g4g ? ' · RAT → 5G+4G' : '';
+      const switchedName = r.switched_rat_name || (r.switched_rat_to_5g4g ? '5G+4G' : '');
+      const extra = switchedName ? ` · RAT → ${switchedName}` : '';
+      ratSyncedRef.current = false;
       notify(`5G SA → ${enabled ? 'ON' : 'OFF'} (${r.e5g_opt_name || ''}${extra})`, 'success');
+      await refreshNow();
     } catch (e) {
       notify((e as Error).message, 'error');
     } finally {
@@ -284,7 +298,9 @@ export const RadioPage: React.FC = () => {
         }),
       });
       const failed = isModemError(r.resp);
+      bandsSyncedRef.current = false;
       notify(failed ? `Bands error: ${r.resp}` : 'Bands applied', failed ? 'error' : 'success');
+      await refreshNow();
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -324,7 +340,10 @@ export const RadioPage: React.FC = () => {
   const applyPreset = async (id: number) => {
     try {
       await apiFetch(`/api/presets/${id}/apply`, { method: 'POST' });
+      ratSyncedRef.current = false;
+      bandsSyncedRef.current = false;
       notify('Preset applied', 'success');
+      await refreshNow();
     } catch (e) {
       notify((e as Error).message, 'error');
     }

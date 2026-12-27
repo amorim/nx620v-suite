@@ -233,6 +233,10 @@ class WifiRepository(
                 mount -t tmpfs -o size=2M tmpfs "${'$'}MISC_DIR" || { set_status "ERROR" "tmpfs mount failed"; exit 12; }
                 cp -a "${'$'}MISC_BAK/." "${'$'}MISC_DIR/" || { set_status "ERROR" "tmpfs populate failed"; exit 13; }
             fi
+            if [ ! -f "${'$'}E2P_ORIG" ] || ! mount | grep -q "tmpfs on ${'$'}MISC_DIR"; then
+                set_status "ERROR" "EEPROM backup missing or tmpfs not mounted"
+                exit 14
+            fi
 
             UP_IFACES=${'$'}(get_5g_up_ifaces)
             case " ${'$'}UP_IFACES " in *" rai0 "*) ;; *) UP_IFACES="rai0 ${'$'}UP_IFACES" ;; esac
@@ -240,7 +244,7 @@ class WifiRepository(
 
             if [ "${'$'}FORCE_REPRIME" = "1" ] || [ ! -f "${'$'}PRIMED_BLK_FLAG" ]; then
                 set_status "PRIMING_T4" "Legal post-CAC T4 priming CH ${'$'}TARGET_CH (cen ${'$'}CEN160)"
-                cp "${'$'}E2P_ORIG" "${'$'}E2P_FILE"
+                cp "${'$'}E2P_ORIG" "${'$'}E2P_FILE" || { set_status "ERROR" "EEPROM restore failed"; exit 15; }
                 chmod 644 "${'$'}E2P_FILE"
                 echo -ne "\x00" | dd of="${'$'}E2P_FILE" bs=1 seek=406 conv=notrunc 2>/dev/null
                 echo -ne "\x00" | dd of="${'$'}E2P_FILE" bs=1 seek=407 conv=notrunc 2>/dev/null
@@ -269,7 +273,7 @@ class WifiRepository(
 
             set_status "APPLYING_160" "Applying E1 160 MHz profile CH ${'$'}TARGET_CH"
             cp "${'$'}DAT_BASE" "${'$'}DAT_FILE"
-            cp "${'$'}E2P_ORIG" "${'$'}E2P_FILE"
+            cp "${'$'}E2P_ORIG" "${'$'}E2P_FILE" || { set_status "ERROR" "EEPROM restore failed"; exit 15; }
             chmod 644 "${'$'}E2P_FILE"
             echo -ne "\x00" | dd of="${'$'}E2P_FILE" bs=1 seek=407 conv=notrunc 2>/dev/null
 
@@ -326,10 +330,24 @@ class WifiRepository(
             trap '' HUP
             PATH=/usr/sbin:/sbin:/usr/bin:/bin
             export PATH
+            LOCK_DIR="$LOCK_160_DIR"
+            if [ -d "${'$'}LOCK_DIR" ]; then
+                OLD_PID=${'$'}(cat "${'$'}LOCK_DIR/pid" 2>/dev/null || echo "")
+                if [ -n "${'$'}OLD_PID" ] && kill -0 "${'$'}OLD_PID" 2>/dev/null; then
+                    exit 16
+                fi
+                rm -rf "${'$'}LOCK_DIR"
+            fi
+            mkdir -p "${'$'}LOCK_DIR" || exit 1
+            echo ${'$'}${'$'} > "${'$'}LOCK_DIR/pid"
+            trap 'rm -rf "${'$'}LOCK_DIR"' EXIT INT TERM
             if mount | grep -q "tmpfs on $MISC_RO_DIR"; then
                 umount $MISC_RO_DIR 2>/dev/null || true
             fi
-            rm -rf $MISC_RO_BACKUP $T4_PRIMED_FLAG ${T4_PRIMED_FLAG}_cen50 ${T4_PRIMED_FLAG}_cen114 $E0_PRIMED_CEN50_FLAG $E0_PRIMED_CEN114_FLAG $DAT_5G_BASE $STATUS_160_FILE
+            if ! mount | grep -q "tmpfs on $MISC_RO_DIR"; then
+                rm -rf $MISC_RO_BACKUP
+            fi
+            rm -f $T4_PRIMED_FLAG ${T4_PRIMED_FLAG}_cen50 ${T4_PRIMED_FLAG}_cen114 $E0_PRIMED_CEN50_FLAG $E0_PRIMED_CEN114_FLAG $DAT_5G_BASE $STATUS_160_FILE
             sed -i 's/^DisableCalFree=.*/DisableCalFree=0/' $DAT_5G_PATH 2>/dev/null || true
             sed -i 's/^HT_TxStream=.*/HT_TxStream=4/' $DAT_5G_PATH 2>/dev/null || true
             sed -i 's/^HT_RxStream=.*/HT_RxStream=4/' $DAT_5G_PATH 2>/dev/null || true
@@ -393,10 +411,13 @@ class WifiRepository(
         bandwidth: String? = null,
         securityMode: String? = null,
     ): String {
+        val cleanSsid = ssid.trim()
+        val ssidBytes = cleanSsid.toByteArray(Charsets.UTF_8).size
+        require(ssidBytes in 1..32) { "SSID must be 1-32 bytes (UTF-8)" }
         val stack = if (iface == "rai0") "2,0,0,0,0,0" else "1,0,0,0,0,0"
         val payload = linkedMapOf(
             "stack" to stack,
-            "primarySSID" to ssid.trim(),
+            "primarySSID" to cleanSsid,
             "primarySSIDAdvertise" to if (hidden) "0" else "1",
         )
         if (!password.isNullOrBlank()) {
@@ -410,12 +431,13 @@ class WifiRepository(
             payload["channel"] = channel.toString()
         }
         if (!bandwidth.isNullOrBlank()) {
-            payload["bandwidth"] = bandwidth
+            payload["bandwidth"] = if (bandwidth == "160MHz") "80MHz" else bandwidth
         }
         if (!securityMode.isNullOrBlank()) {
             payload["primaryModeEnabled"] = securityMode
         }
         val res = api.dm("DEV2_ADT_WIFI_COMMON", "so", payload)
+        if (!res.success) error("Wi-Fi config rejected (err=${res.errorCode ?: -1})")
         return "Wi-Fi config updated (err=${res.errorCode ?: 0})"
     }
 

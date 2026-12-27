@@ -7,11 +7,11 @@ Speedtest integrado do TP-Link NX620v:
      - Execução direta no roteador pela interface celular ativa (`ccmni*`) em sessão SSH dedicada,
        streaming JSONL em tempo real (`--format=jsonl --progress=yes`), autocomplete de servidores
        próximos (`--servers`) + catálogo CSV completo, e correlação com telemetria RF/térmica.
-  2. LAN (Wi-Fi / Ethernet via `nx_speedd` v3.2 ARM64 em RAM `/var/tmp/nx_speedd`):
+  2. LAN (Wi-Fi / Ethernet via `nx_speedd` ARM64 em RAM `/var/tmp/nx_speedd`):
      - Fluxos TCP paralelos `PC <-> NX620v` com streaming de curva em tempo real, Ping TCP RTT,
        e métricas Wi-Fi correlacionadas (TX/RX PER, Bytes/MPDU, MCS/BW/PHY/RSSI, CPU%, temperatura).
   3. Desempenho máximo automático:
-     - Trava CPU do NX620v em `performance` (2,0 GHz) e ventoinha em `TURBO` (100%) durante
+     - Trava CPU do NX620v em governor `performance` e ventoinha em `TURBO` (100%) durante
        qualquer teste WAN ou LAN, restaurando o governor e estado da ventoinha anteriores em `finally`.
 """
 
@@ -853,14 +853,14 @@ def detect_lan_client_interface(
 
     resolved_if = ""
     if client_port is not None:
-        if 1 <= client_port <= len(br_ifaces):
-            resolved_if = br_ifaces[client_port - 1]
-        elif client_port in port_local_mac:
-            lmac = port_local_mac[client_port]
+        lmac = port_local_mac.get(client_port)
+        if lmac:
             for nm in ("rai0", "ra0", "eth0", "eth1"):
                 if if_macs.get(nm) == lmac and if_up.get(nm, True):
                     resolved_if = nm
                     break
+        if not resolved_if and 1 <= client_port <= len(br_ifaces):
+            resolved_if = br_ifaces[client_port - 1]
 
     if not resolved_if:
         if if_up.get("rai0"):
@@ -1508,12 +1508,13 @@ class OoklaServerCatalog:
         iface: str = "",
     ) -> List[Dict[str, Any]]:
         """Consulta os servidores mais próximos ao vivo direto pelo `speedtest --servers --format=json` no NX620v."""
+        clean_if = (iface or "").strip()
+        cache_key = clean_if
         with self._lock:
-            if not refresh and self._nearby and (time.time() - self._nearby_ts) < 120.0:
+            if not refresh and self._nearby and getattr(self, "_nearby_key", "") == cache_key and (time.time() - self._nearby_ts) < 120.0:
                 return list(self._nearby)
 
         iface_arg = ""
-        clean_if = (iface or "").strip()
         if clean_if and re.fullmatch(r"[a-zA-Z0-9_.-]{2,24}", clean_if):
             iface_arg = f" --interface={shlex.quote(clean_if)}"
 
@@ -1548,8 +1549,9 @@ class OoklaServerCatalog:
         with self._lock:
             if parsed:
                 self._nearby = parsed
+                self._nearby_key = cache_key
                 self._nearby_ts = time.time()
-            return list(self._nearby)
+            return list(self._nearby) if getattr(self, "_nearby_key", "") == cache_key else parsed
 
     def search(
         self,
@@ -2058,6 +2060,11 @@ def run_wan_speedtest(
                 last_mod = next((s.get("dl_mod_name") for s in reversed(rf_timeline) if s.get("dl_mod_name")), None)
                 if last_mod:
                     rf_snap["dl_mod_name"] = last_mod
+                for key in ("rsrp", "sinr", "cqi"):
+                    if rf_snap.get(key) is None:
+                        val = next((s.get(key) for s in reversed(rf_timeline) if s.get(key) is not None), None)
+                        if val is not None:
+                            rf_snap[key] = val
                 rf_snap["avg_rank"] = rf_agg["rank_distribution"]["avg_rank"]
                 rf_snap["max_rank"] = rf_agg["rank_distribution"]["max_rank"]
 
@@ -2269,6 +2276,11 @@ class SpeedtestRunManager:
         eula_ok = self.db.get_settings().get("ookla_eula_accepted") == "1"
         if not eula_ok:
             raise SpeedtestError("Aceite a licença (EULA/GDPR) da Ookla antes de iniciar o teste WAN.")
+        clean_if = (iface or "").strip()
+        if clean_if and not re.fullmatch(r"[a-zA-Z0-9_.-]{2,24}", clean_if):
+            raise SpeedtestError(f"Interface inválida: {clean_if}")
+        if server_id is not None and int(server_id) <= 0:
+            raise SpeedtestError("server_id inválido.")
 
         with self._lock:
             if self.is_running():
@@ -2359,6 +2371,12 @@ class SpeedtestRunManager:
         iface: str = "rai0",
         note: str = "",
     ) -> Dict[str, Any]:
+        if mode not in ("both", "dl", "ul"):
+            raise SpeedtestError(f"Modo LAN inválido: {mode}")
+        if int(duration_secs) < 1 or int(duration_secs) > 60:
+            raise SpeedtestError("Duração LAN inválida (use 1–60 s).")
+        if int(streams) < 1 or int(streams) > 16:
+            raise SpeedtestError("Fluxos TCP inválidos (use 1–16).")
         with self._lock:
             if self.is_running():
                 raise SpeedtestError("Já existe um Speedtest em execução. Aguarde concluir ou cancele primeiro.")

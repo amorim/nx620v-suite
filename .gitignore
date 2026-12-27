@@ -46,3 +46,6 @@ Thumbs.db
 # Frontend build toolchain
 web/frontend/node_modules/
 
+# Kotlin/Gradle compiler caches
+.kotlin/
+

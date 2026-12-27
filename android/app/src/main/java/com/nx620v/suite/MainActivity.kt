@@ -69,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -242,6 +243,8 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                             Text(
                                 text = state.destination.label,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         },
                         actions = {
@@ -258,7 +261,19 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                                     contentDescription = "Pause or resume polling",
                                 )
                             }
-                            IconButton(onClick = { vm.refreshTelemetryNow(state.destination == Destination.ANTENNA) }) {
+                            IconButton(
+                                onClick = {
+                                    when (state.destination) {
+                                        Destination.WIFI -> vm.refreshWifi()
+                                        Destination.HARDWARE -> vm.refreshHardware()
+                                        Destination.ESIM -> vm.loadEsim()
+                                        Destination.SPEEDTEST -> vm.checkOoklaStatus()
+                                        Destination.ANTENNA -> vm.refreshTelemetryNow(includeExtraRf = true)
+                                        else -> vm.refreshTelemetryNow(includeExtraRf = false)
+                                    }
+                                },
+                                enabled = !state.busy,
+                            ) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
                             }
                         },
@@ -276,11 +291,11 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                                     hasPromptedLocalNet = true
                                     localNetworkLauncher.launch(LocalNetworkPermission.PERMISSION)
                                 } else {
-                                    context.startActivity(LocalNetworkPermission.createAppSettingsIntent(context))
+                                    runCatching { context.startActivity(LocalNetworkPermission.createAppSettingsIntent(context)) }
                                 }
                             },
                             onOpenSettingsClick = {
-                                context.startActivity(LocalNetworkPermission.createAppSettingsIntent(context))
+                                runCatching { context.startActivity(LocalNetworkPermission.createAppSettingsIntent(context)) }
                             },
                         )
                     }
@@ -293,7 +308,7 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                             selected = state.destination == dest,
                             onClick = { vm.selectDestination(dest) },
                             icon = { Icon(dest.icon(), contentDescription = dest.label) },
-                            label = { Text(dest.label, maxLines = 1) },
+                            label = { Text(dest.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }

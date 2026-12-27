@@ -26,35 +26,41 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           rm -rf ./* .[!.]* ..?* 2>/dev/null || true
           AUTH_HEADER=$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)
           git -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" \
-            clone --depth 1 --branch "${GITHUB_REF_NAME}" \
+            clone --depth 1 --branch "${TARGET_REF}" \
             "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" .
 
       - name: Resolve version from tag
         id: version
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG_NAME="${{ inputs.tag }}"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG_NAME="${INPUT_TAG}"
           else
             TAG_NAME="${GITHUB_REF_NAME}"
           fi
-          VERSION_NAME="${TAG_NAME#v}"
-          BASE_VER="${VERSION_NAME%%-*}"
-          IFS='.' read -r MAJOR MINOR PATCH _ <<< "$BASE_VER"
-          MAJOR="${MAJOR:-1}"
-          MINOR="${MINOR:-0}"
-          PATCH="${PATCH:-0}"
-          if ! [[ "$MAJOR" =~ ^[0-9]+$ && "$MINOR" =~ ^[0-9]+$ && "$PATCH" =~ ^[0-9]+$ ]]; then
-            echo "::error::Invalid semantic version tag '$TAG_NAME' (expected format vMAJOR.MINOR.PATCH, e.g. v1.1.0)"
+          if ! [[ "${TAG_NAME}" =~ ^v([0-9]+)\.([0-9]{1,2})\.([0-9]{1,2})(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semantic version tag '${TAG_NAME}' (expected format vMAJOR.MINOR.PATCH, e.g. v1.1.2)"
             exit 1
           fi
+          VERSION_NAME="${TAG_NAME#v}"
+          MAJOR=$(( 10#${BASH_REMATCH[1]} ))
+          MINOR=$(( 10#${BASH_REMATCH[2]} ))
+          PATCH=$(( 10#${BASH_REMATCH[3]} ))
           VERSION_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+          if [ "${VERSION_CODE}" -lt 1 ]; then
+            echo "::error::Computed versionCode must be >= 1 (got ${VERSION_CODE})"
+            exit 1
+          fi
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
@@ -137,15 +143,17 @@ jobs:
       - name: Prepare release artifacts & SHA-256
         id: artifacts
         shell: bash
+        env:
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG_NAME="${{ steps.version.outputs.tag_name }}"
-          APK_SRC=$(find android/app/build/outputs/apk/release -maxdepth 2 -name '*.apk' ! -name '*unsigned*' | head -n 1)
-          if [ -z "${APK_SRC}" ] || [ ! -f "${APK_SRC}" ]; then
-            echo "::error::Signed release APK not found in android/app/build/outputs/apk/release/"
+          mapfile -t APKS < <(find android/app/build/outputs/apk/release -maxdepth 2 -name '*.apk' ! -name '*unsigned*' | sort)
+          if [ "${#APKS[@]}" -ne 1 ] || [ ! -f "${APKS[0]}" ]; then
+            echo "::error::Expected exactly 1 signed release APK, found ${#APKS[@]}"
             ls -la android/app/build/outputs/apk/release/ || true
             exit 1
           fi
+          APK_SRC="${APKS[0]}"
           mkdir -p dist
           APK_OUT="dist/nx620v-suite-${TAG_NAME}-release.apk"
           cp "${APK_SRC}" "${APK_OUT}"
@@ -174,23 +182,22 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          APK_PATH: ${{ steps.artifacts.outputs.apk_path }}
+          SHA_PATH: ${{ steps.artifacts.outputs.sha_path }}
         run: |
           set -euo pipefail
-          TAG_NAME="${{ steps.version.outputs.tag_name }}"
-          PRE_FLAG=""
-          if [[ "${TAG_NAME}" == *-* ]]; then
-            PRE_FLAG="--prerelease"
-          fi
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            gh release upload "${TAG_NAME}" \
-              "${{ steps.artifacts.outputs.apk_path }}" \
-              "${{ steps.artifacts.outputs.sha_path }}" \
-              --clobber
+            gh release upload "${TAG_NAME}" "${APK_PATH}" "${SHA_PATH}" --clobber
           else
-            gh release create "${TAG_NAME}" \
-              "${{ steps.artifacts.outputs.apk_path }}" \
-              "${{ steps.artifacts.outputs.sha_path }}" \
-              --title "NX620v Suite ${TAG_NAME}" \
-              --generate-notes \
-              ${PRE_FLAG}
+            GH_ARGS=(
+              release create "${TAG_NAME}"
+              "${APK_PATH}" "${SHA_PATH}"
+              --title "NX620v Suite ${TAG_NAME}"
+              --generate-notes
+            )
+            if [[ "${TAG_NAME}" == *-* ]]; then
+              GH_ARGS+=(--prerelease)
+            fi
+            gh "${GH_ARGS[@]}"
           fi

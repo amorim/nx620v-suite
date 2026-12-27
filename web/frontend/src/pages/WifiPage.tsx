@@ -407,8 +407,8 @@ export const WifiPage: React.FC = () => {
     try {
       const updates =
         iface === 'ra0'
-          ? { ...r2, regulatoryDomain: r2.regulatoryDomain.trim().toUpperCase().padEnd(3, ' ') }
-          : { ...r5, regulatoryDomain: r5.regulatoryDomain.trim().toUpperCase().padEnd(3, ' ') };
+          ? { ...r2, regulatoryDomain: r2.regulatoryDomain.trim().toUpperCase().slice(0, 2).padEnd(3, ' ') }
+          : { ...r5, regulatoryDomain: r5.regulatoryDomain.trim().toUpperCase().slice(0, 2).padEnd(3, ' ') };
       const r = await apiFetch('/api/wifi/radio', {
         method: 'POST',
         body: JSON.stringify({ stack: stacks[iface], updates }),
@@ -423,7 +423,7 @@ export const WifiPage: React.FC = () => {
       const ok = isApiSuccess(r) || Boolean(r.bypass_160mhz);
       notify(
         r.bypass_160mhz
-          ? `160 MHz aplicado (CH ${r.channel_160}) — aguardando CAC DFS legal e destravamento E0 (~75 s).`
+          ? `160 MHz aplicado (CH ${r.channel_160}) — aguardando CAC DFS legal (~75 s).`
           : ok
             ? `Wi-Fi ${iface} salvo (OK)`
             : `Falha ao salvar ${iface} (${r.error || r.errorcode})`,

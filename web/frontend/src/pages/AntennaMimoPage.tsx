@@ -31,7 +31,7 @@ import { AC_APN, AC_PLMN } from '../data/catalogs';
 export const AntennaMimoPage: React.FC = () => {
   const { t } = useTranslation();
   const theme = useTheme();
-  const { telemetry, confirmDanger, notify } = useApp();
+  const { telemetry, confirmDanger, notify, refreshNow } = useApp();
 
   const [fdParam, setFdParam] = useState('2,1');
   const [plmnManual, setPlmnManual] = useState('');
@@ -103,6 +103,7 @@ export const AntennaMimoPage: React.FC = () => {
       const r = await apiFetch('/api/radio/mimo', { method: 'POST', body: JSON.stringify({ tech, mode }) });
       const failed = isModemError(r.resp) || isModemError(r.verify);
       notify(`MIMO ${tech} → ${mode}: ${r.verify || r.resp || 'OK'}`, failed ? 'error' : 'success');
+      await refreshNow();
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -117,6 +118,7 @@ export const AntennaMimoPage: React.FC = () => {
       const r = await apiFetch(`/api/radio/fast-dormancy?param=${encodeURIComponent(fdParam.trim())}`, { method: 'POST' });
       const failed = isModemError(r.resp) || isModemError(r.verify);
       notify(`EFD: ${r.verify || r.resp || 'OK'}`, failed ? 'error' : 'success');
+      await refreshNow();
     } catch (e) {
       notify((e as Error).message, 'error');
     }

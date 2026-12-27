@@ -383,21 +383,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const hasDlMod = Boolean(dlModName && VALID_MOD_KEYS.has(dlModName));
       const hasUlMod = Boolean(ulModName && VALID_MOD_KEYS.has(ulModName));
+      const pruneNow = atTs ?? telTs ?? Date.now() / 1000;
+      const cutoff = pruneNow - RF_WINDOW_SEC;
       if (isFreshAt && (riVal != null || hasDlMod || hasUlMod)) {
-        const sampleTs = atTs ?? telTs;
         const entry: RfWindowSample = {
-          ts: sampleTs,
+          ts: pruneNow,
           ri: riVal != null ? (riVal as 1 | 2 | 3 | 4) : null,
           dlMod: hasDlMod && dlModName ? (dlModName as ModNameKey) : null,
           ulMod: hasUlMod && ulModName ? (ulModName as ModNameKey) : null,
         };
         setRfWindow((prev) => {
-          const cutoff = sampleTs - RF_WINDOW_SEC;
-          const filtered = prev.filter((s) => s.ts >= cutoff && s.ts <= sampleTs + 5);
+          const filtered = prev.filter((s) => s.ts >= cutoff && s.ts <= pruneNow + 5);
           filtered.push(entry);
           return filtered.length > RF_WINDOW_MAX_SAMPLES
             ? filtered.slice(-RF_WINDOW_MAX_SAMPLES)
             : filtered;
+        });
+      } else {
+        setRfWindow((prev) => {
+          const filtered = prev.filter((s) => s.ts >= cutoff && s.ts <= pruneNow + 5);
+          return filtered.length === prev.length ? prev : filtered;
         });
       }
     },
@@ -591,7 +596,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (e) {
       notify((e as Error).message, 'error');
     }
-  }, [bootAll.all_enabled, notify]);
+  }, [bootAll.all_enabled, bootAll.total, notify]);
 
   const confirmRevertAllMods = useCallback(() => {
     confirmDanger(t('dialogs.revertAllConfirm'), async () => {

@@ -31,6 +31,7 @@ import com.nx620v.suite.data.StarlinkStatus
 import com.nx620v.suite.data.TelemetrySnapshot
 import com.nx620v.suite.data.WifiFullState
 import com.nx620v.suite.data.WifiRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -40,7 +41,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 enum class Destination(val label: String) {
     OVERVIEW("Overview"),
@@ -114,7 +120,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var pollJob: Job? = null
     private var wifi160PollJob: Job? = null
     private var lastRecordedAtMs: Long = 0L
-    @Volatile private var exclusiveOpActive: Boolean = false
+    private val exclusiveOpCount = AtomicInteger(0)
+    private val busyCount = AtomicInteger(0)
+    private val pollMutex = Mutex()
+    private val speedtestRunId = AtomicLong(0L)
+    private val speedtestCancelledRunId = AtomicLong(-1L)
+
+    private val isExclusiveOp: Boolean get() = exclusiveOpCount.get() > 0
+
+    private fun beginBusy() {
+        busyCount.incrementAndGet()
+        _state.update { it.copy(busy = true) }
+    }
+
+    private fun endBusy() {
+        val rem = busyCount.decrementAndGet().let { if (it <= 0) { busyCount.set(0); 0 } else it }
+        _state.update { it.copy(busy = rem > 0) }
+    }
+
+    private suspend fun <T> runCatchingNonCancel(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
 
     init {
         val cfg = settingsStore.load()
@@ -158,7 +188,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 localNetworkGranted = granted,
                 detectedGateway = gw ?: it.detectedGateway,
                 connected = if (granted) it.connected else false,
-                connectionError = if (granted) null else it.connectionError,
+                connectionError = if (granted && !wasGranted) null else it.connectionError,
             )
         }
         if (granted) {
@@ -211,18 +241,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveConfigAndConnect(cfg: RouterConfig) {
-        val prevHost = _state.value.config.host
-        settingsStore.save(cfg)
+        val prev = _state.value.config
+        val cleanCfg = cfg.copy(
+            host = TPLinkGdprClient.sanitizeHost(cfg.host).ifEmpty { settingsStore.detectWifiGateway() ?: "192.168.1.1" },
+            username = cfg.username.trim().ifEmpty { "admin" },
+            sshPort = cfg.sshPort.coerceIn(1, 65535),
+        )
+        settingsStore.save(cleanCfg)
         pollJob?.cancel()
         wifi160PollJob?.cancel()
-        val hostChanged = prevHost != cfg.host
+        val endpointChanged = prev.host != cleanCfg.host || prev.sshPort != cleanCfg.sshPort || prev.username != cleanCfg.username
         val hasLocalNetwork = LocalNetworkPermission.isGranted(getApplication())
-        if (hostChanged) {
+        if (endpointChanged) {
             lastRecordedAtMs = 0L
         }
         _state.update {
-            val base = if (hostChanged) {
+            val base = if (endpointChanged) {
                 it.copy(
+                    connected = false,
                     telemetry = TelemetrySnapshot(),
                     signalHistory = emptyList(),
                     modRankHistory = emptyList(),
@@ -231,33 +267,51 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     ulModDistribution = ModDistribution(),
                     hardware = HardwareOverview(),
                     lanClients = emptyList(),
+                    diagOutput = "",
                     wifi = WifiFullState(),
+                    siteSurveyOutput = "",
                     esim = null,
+                    ooklaStatus = OoklaStatus(),
                     ooklaServers = emptyList(),
+                    selectedOoklaServerId = null,
                     bandScanResults = emptyList(),
+                    bandScanProgress = "",
+                    starlink = StarlinkStatus(),
+                    simInfo = null,
+                    smsOutput = "",
+                    ussdOutput = "",
+                    atOutput = "",
+                    shellOutput = "",
+                    logsOutput = "",
+                    tr181Output = "",
                 )
             } else it
             base.copy(
-                config = cfg,
+                config = cleanCfg,
                 localNetworkGranted = hasLocalNetwork,
                 showSettingsDialog = false,
                 connectionError = null,
                 pollingPaused = false,
-                busy = true,
             )
         }
+        beginBusy()
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                if (hostChanged) modemRepo.resetCache()
-                applyConfigInternal(cfg)
+            try {
+                withContext(Dispatchers.IO) {
+                    if (endpointChanged) {
+                        modemRepo.resetCache()
+                        hardwareRepo.resetCache()
+                    }
+                    applyConfigInternal(cleanCfg)
+                }
+            } finally {
+                endBusy()
             }
             if (hasLocalNetwork) {
-                _state.update { it.copy(busy = false) }
                 startPolling()
             } else {
                 _state.update {
                     it.copy(
-                        busy = false,
                         connected = false,
                         snackbarMessage = "Local network permission required to connect to the router",
                     )
@@ -295,7 +349,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pollJob = viewModelScope.launch {
             while (isActive) {
                 val cur = _state.value
-                if (!cur.pollingPaused && !exclusiveOpActive && cur.config.password.isNotBlank()) {
+                if (!cur.pollingPaused && !isExclusiveOp && cur.config.password.isNotBlank()) {
                     if (!hasLocalNetworkAccess()) break
                     val wantExtra = cur.destination == Destination.ANTENNA
                     pollOnce(wantExtra)
@@ -307,78 +361,83 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshTelemetryNow(includeExtraRf: Boolean = false) {
-        if (exclusiveOpActive || !hasLocalNetworkAccess()) return
+        if (isExclusiveOp || !hasLocalNetworkAccess()) return
         viewModelScope.launch { pollOnce(includeExtraRf) }
     }
 
     private suspend fun pollOnce(includeExtraRf: Boolean) {
-        if (!hasLocalNetworkAccess()) return
-        val result = withContext(Dispatchers.IO) {
-            runCatching { modemRepo.collectTelemetry(includeExtraRf = includeExtraRf, includeCa = true) }
-        }
-        result.onSuccess { snap ->
-            val cfg = _state.value.config
-            if (cfg.fanMode == "curve" && !exclusiveOpActive) {
+        if (!hasLocalNetworkAccess() || isExclusiveOp) return
+        pollMutex.withLock {
+            if (!hasLocalNetworkAccess() || isExclusiveOp) return
+            val result = runCatchingNonCancel {
                 withContext(Dispatchers.IO) {
-                    runCatching {
-                        hardwareRepo.evaluateAndApplyFanCurve(
-                            peakTempC = snap.thermals.values.maxOrNull(),
-                            t1 = cfg.fanT1,
-                            t2 = cfg.fanT2,
-                            t3 = cfg.fanT3,
-                            hysteresis = cfg.fanHysteresis,
-                        )
-                    }
+                    modemRepo.collectTelemetry(includeExtraRf = includeExtraRf, includeCa = true)
                 }
             }
-            // Prioritize NR PCC RF metrics in EN-DC for signal trend
-            val rsrpVal = if (snap.ca.isEndc && snap.ca.rfRsrp != null) snap.ca.rfRsrp else snap.serving?.rsrp
-            val sinrVal = if (snap.ca.isEndc && snap.ca.rfSinr != null) snap.ca.rfSinr else snap.serving?.sinr
-            val sample = SignalSample(
-                timestampMs = snap.timestampMs,
-                rsrp = rsrpVal,
-                sinr = sinrVal,
-                dlMbps = snap.system.dlMbps,
-                ulMbps = snap.system.ulMbps,
-            )
-            // Deduplicate 60s Rank/Mod rolling window by actual AT sample timestamp
-            val isFreshAt = snap.atUpdatedAtMs > 0L && snap.atUpdatedAtMs != lastRecordedAtMs
-            val modRankSample = if (isFreshAt) {
-                lastRecordedAtMs = snap.atUpdatedAtMs
-                RfModRankSample(
-                    timestampMs = snap.atUpdatedAtMs,
-                    ri = snap.ca.ri,
-                    dlMod = snap.ca.dlMod,
-                    ulMod = snap.ca.ulMod,
-                    dlMcs = snap.ca.dlMcs,
-                    ulMcs = snap.ca.ulMcs,
+            result.onSuccess { snap ->
+                val cfg = _state.value.config
+                if (cfg.fanMode == "curve" && !isExclusiveOp) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            hardwareRepo.evaluateAndApplyFanCurve(
+                                peakTempC = snap.thermals.values.maxOrNull(),
+                                t1 = cfg.fanT1,
+                                t2 = cfg.fanT2,
+                                t3 = cfg.fanT3,
+                                hysteresis = cfg.fanHysteresis,
+                            )
+                        }
+                    }
+                }
+                // Prioritize NR PCC RF metrics in EN-DC for signal trend
+                val rsrpVal = if (snap.ca.isEndc && snap.ca.rfRsrp != null) snap.ca.rfRsrp else snap.serving?.rsrp
+                val sinrVal = if (snap.ca.isEndc && snap.ca.rfSinr != null) snap.ca.rfSinr else snap.serving?.sinr
+                val sample = SignalSample(
+                    timestampMs = snap.timestampMs,
+                    rsrp = rsrpVal,
+                    sinr = sinrVal,
+                    dlMbps = snap.system.dlMbps,
+                    ulMbps = snap.system.ulMbps,
                 )
-            } else null
-            val cutoffMs = snap.timestampMs - 60_000L
-            val slStatus = starlinkRepo.evaluateStatus(snap)
-            _state.update { prev ->
-                val updatedHistory = (prev.signalHistory + sample).takeLast(45)
-                val updatedModRank = (if (modRankSample != null) prev.modRankHistory + modRankSample else prev.modRankHistory)
-                    .filter { it.timestampMs >= cutoffMs }
-                    .takeLast(60)
-                prev.copy(
-                    connected = true,
-                    connectionError = null,
-                    telemetry = snap,
-                    starlink = slStatus,
-                    signalHistory = updatedHistory,
-                    modRankHistory = updatedModRank,
-                    rankDistribution = ModemRepository.computeRankDistribution(updatedModRank),
-                    dlModDistribution = ModemRepository.computeModDistribution(updatedModRank.map { it.dlMod }),
-                    ulModDistribution = ModemRepository.computeModDistribution(updatedModRank.map { it.ulMod }),
-                )
-            }
-        }.onFailure { err ->
-            _state.update {
-                it.copy(
-                    connected = false,
-                    connectionError = err.message ?: "Connection failed",
-                )
+                // Deduplicate 60s Rank/Mod rolling window by actual AT sample timestamp
+                val isFreshAt = snap.atUpdatedAtMs > 0L && snap.atUpdatedAtMs != lastRecordedAtMs
+                val modRankSample = if (isFreshAt) {
+                    lastRecordedAtMs = snap.atUpdatedAtMs
+                    RfModRankSample(
+                        timestampMs = snap.atUpdatedAtMs,
+                        ri = snap.ca.ri,
+                        dlMod = snap.ca.dlMod,
+                        ulMod = snap.ca.ulMod,
+                        dlMcs = snap.ca.dlMcs,
+                        ulMcs = snap.ca.ulMcs,
+                    )
+                } else null
+                val cutoffMs = snap.timestampMs - 60_000L
+                val slStatus = starlinkRepo.evaluateStatus(snap)
+                _state.update { prev ->
+                    val updatedHistory = (prev.signalHistory + sample).takeLast(45)
+                    val updatedModRank = (if (modRankSample != null) prev.modRankHistory + modRankSample else prev.modRankHistory)
+                        .filter { it.timestampMs >= cutoffMs }
+                        .takeLast(60)
+                    prev.copy(
+                        connected = true,
+                        connectionError = null,
+                        telemetry = snap,
+                        starlink = slStatus,
+                        signalHistory = updatedHistory,
+                        modRankHistory = updatedModRank,
+                        rankDistribution = ModemRepository.computeRankDistribution(updatedModRank),
+                        dlModDistribution = ModemRepository.computeModDistribution(updatedModRank.map { it.dlMod }),
+                        ulModDistribution = ModemRepository.computeModDistribution(updatedModRank.map { it.ulMod }),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        connected = false,
+                        connectionError = err.message ?: "Connection failed",
+                    )
+                }
             }
         }
     }
@@ -394,14 +453,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
-            _state.update { it.copy(busy = true) }
-            val res = withContext(Dispatchers.IO) { runCatching(block) }
-            res.onSuccess { msg ->
-                _state.update { it.copy(busy = false, snackbarMessage = msg.ifBlank { "$label done" }) }
-                if (refreshAfter) pollOnce(_state.value.destination == Destination.ANTENNA)
-                afterAction?.invoke()
-            }.onFailure { err ->
-                _state.update { it.copy(busy = false, snackbarMessage = "$label failed: ${err.message}") }
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { block() } }
+                res.onSuccess { msg ->
+                    _state.update { it.copy(snackbarMessage = msg.ifBlank { "$label done" }) }
+                    if (refreshAfter) pollOnce(_state.value.destination == Destination.ANTENNA)
+                    afterAction?.invoke()
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "$label failed: ${err.message}") }
+                }
+            } finally {
+                endBusy()
             }
         }
     }
@@ -412,16 +475,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun set5gOpt(opt: String) = runAction("5G Option") { modemRepo.set5gOpt(opt); "5G mode set to $opt" }
     fun set5gSaEnabled(enabled: Boolean) = runAction("5G SA") { modemRepo.set5gSaEnabled(enabled) }
     fun scanLteBands(bands: List<Int>) {
-        if (!hasLocalNetworkAccess()) {
-            _state.update { it.copy(snackbarMessage = "Local network permission required") }
+        if (!hasLocalNetworkAccess() || isExclusiveOp) {
+            if (!hasLocalNetworkAccess()) _state.update { it.copy(snackbarMessage = "Local network permission required") }
             return
         }
         viewModelScope.launch {
-            exclusiveOpActive = true
-            _state.update { it.copy(busy = true, bandScanProgress = "Starting scan (${bands.size} bands)...", bandScanResults = emptyList()) }
+            exclusiveOpCount.incrementAndGet()
+            beginBusy()
+            _state.update { it.copy(bandScanProgress = "Starting scan (${bands.size} bands)...", bandScanResults = emptyList()) }
             try {
-                val res = withContext(Dispatchers.IO) {
-                    runCatching {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) {
                         modemRepo.scanLteBands(bands) { msg ->
                             _state.update { it.copy(bandScanProgress = msg) }
                         }
@@ -430,7 +494,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 res.onSuccess { list ->
                     _state.update {
                         it.copy(
-                            busy = false,
                             bandScanResults = list,
                             bandScanProgress = "Scan complete (${list.size} bands)",
                             snackbarMessage = "Scanned ${list.size} LTE bands",
@@ -439,14 +502,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }.onFailure { err ->
                     _state.update {
                         it.copy(
-                            busy = false,
                             bandScanProgress = "Error: ${err.message}",
                             snackbarMessage = "Band scan failed: ${err.message}",
                         )
                     }
                 }
             } finally {
-                exclusiveOpActive = false
+                exclusiveOpCount.decrementAndGet()
+                endBusy()
             }
             pollOnce(false)
         }
@@ -525,9 +588,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateFanCurve(t1: Double, t2: Double, t3: Double, hyst: Double) {
-        val nextCfg = _state.value.config.copy(fanT1 = t1, fanT2 = t2, fanT3 = t3, fanHysteresis = hyst.coerceAtLeast(0.5))
+        val c1 = t1.coerceIn(30.0, 90.0)
+        val c2 = maxOf(t2, c1 + 1.0).coerceAtMost(91.0)
+        val c3 = maxOf(t3, c2 + 1.0).coerceAtMost(92.0)
+        val ch = hyst.coerceIn(1.0, 15.0)
+        val nextCfg = _state.value.config.copy(fanT1 = c1, fanT2 = c2, fanT3 = c3, fanHysteresis = ch)
         settingsStore.save(nextCfg)
-        _state.update { it.copy(config = nextCfg, snackbarMessage = "Fan curve saved") }
+        _state.update { it.copy(config = nextCfg, snackbarMessage = "Fan curve saved (${c1.toInt()}/${c2.toInt()}/${c3.toInt()}°C, hyst ${ch.toInt()}°C)") }
         if (nextCfg.fanMode == "curve") setFanMode("curve")
     }
 
@@ -569,7 +636,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val nextCfg = _state.value.config.copy(fanMode = "factory")
         settingsStore.save(nextCfg)
         _state.update { it.copy(config = nextCfg) }
-        hardwareRepo.revertAllMods(modemRepo, wifiRepo)
+        hardwareRepo.revertAllMods(modemRepo, wifiRepo, starlinkRepo)
     }
     fun setTelemetryPrivacy(block: Boolean) {
         if (!hasLocalNetworkAccess()) return
@@ -655,7 +722,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             repeat(22) {
                 delay(6_000L)
                 if (!hasLocalNetworkAccess()) return@launch
-                val res = withContext(Dispatchers.IO) { runCatching { wifiRepo.getFullState() } }
+                if (isExclusiveOp) return@repeat
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { wifiRepo.getFullState() } }
                 res.onSuccess { w ->
                     _state.update { it.copy(wifi = w) }
                     if (!w.base2.applying) return@launch
@@ -726,78 +794,82 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // --- eSIM (eUICC) actions ---
 
     fun loadEsim() {
-        if (!hasLocalNetworkAccess()) return
+        if (!hasLocalNetworkAccess() || isExclusiveOp) return
         viewModelScope.launch {
-            exclusiveOpActive = true
-            _state.update { it.copy(busy = true) }
+            exclusiveOpCount.incrementAndGet()
+            beginBusy()
             try {
-                val res = withContext(Dispatchers.IO) { runCatching { esimRepo.readInfo() } }
-                res.onSuccess { info -> _state.update { it.copy(busy = false, esim = info) } }
-                    .onFailure { err -> _state.update { it.copy(busy = false, snackbarMessage = "eSIM: ${err.message}") } }
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { esimRepo.readInfo() } }
+                res.onSuccess { info -> _state.update { it.copy(esim = info) } }
+                    .onFailure { err -> _state.update { it.copy(snackbarMessage = "eSIM: ${err.message}") } }
             } finally {
-                exclusiveOpActive = false
+                exclusiveOpCount.decrementAndGet()
+                endBusy()
             }
         }
     }
 
     fun enableEsimProfile(iccid: String, resetMode: String = "cfun0") {
-        if (!hasLocalNetworkAccess()) return
+        if (!hasLocalNetworkAccess() || isExclusiveOp) return
         viewModelScope.launch {
-            exclusiveOpActive = true
-            _state.update { it.copy(busy = true) }
+            exclusiveOpCount.incrementAndGet()
+            beginBusy()
             var ok = false
             try {
-                val res = withContext(Dispatchers.IO) { runCatching { esimRepo.enableProfile(iccid, resetMode) } }
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { esimRepo.enableProfile(iccid, resetMode) } }
                 res.onSuccess { msg ->
                     ok = true
-                    _state.update { it.copy(busy = false, snackbarMessage = msg) }
+                    _state.update { it.copy(snackbarMessage = msg) }
                 }.onFailure { err ->
-                    _state.update { it.copy(busy = false, snackbarMessage = "eSIM activate failed: ${err.message}") }
+                    _state.update { it.copy(snackbarMessage = "eSIM activate failed: ${err.message}") }
                 }
             } finally {
-                exclusiveOpActive = false
+                exclusiveOpCount.decrementAndGet()
+                endBusy()
             }
             if (ok) loadEsim()
         }
     }
 
     fun setEsimNickname(iccid: String, nickname: String) {
-        if (!hasLocalNetworkAccess()) return
+        if (!hasLocalNetworkAccess() || isExclusiveOp) return
         viewModelScope.launch {
-            exclusiveOpActive = true
-            _state.update { it.copy(busy = true) }
+            exclusiveOpCount.incrementAndGet()
+            beginBusy()
             var ok = false
             try {
-                val res = withContext(Dispatchers.IO) { runCatching { esimRepo.setNickname(iccid, nickname) } }
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { esimRepo.setNickname(iccid, nickname) } }
                 res.onSuccess { msg ->
                     ok = true
-                    _state.update { it.copy(busy = false, snackbarMessage = msg) }
+                    _state.update { it.copy(snackbarMessage = msg) }
                 }.onFailure { err ->
-                    _state.update { it.copy(busy = false, snackbarMessage = "eSIM nickname failed: ${err.message}") }
+                    _state.update { it.copy(snackbarMessage = "eSIM nickname failed: ${err.message}") }
                 }
             } finally {
-                exclusiveOpActive = false
+                exclusiveOpCount.decrementAndGet()
+                endBusy()
             }
             if (ok) loadEsim()
         }
     }
 
     fun deleteEsimProfile(iccid: String, confirmLast4: String) {
-        if (!hasLocalNetworkAccess()) return
+        if (!hasLocalNetworkAccess() || isExclusiveOp) return
         viewModelScope.launch {
-            exclusiveOpActive = true
-            _state.update { it.copy(busy = true) }
+            exclusiveOpCount.incrementAndGet()
+            beginBusy()
             var ok = false
             try {
-                val res = withContext(Dispatchers.IO) { runCatching { esimRepo.deleteProfile(iccid, confirmLast4) } }
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { esimRepo.deleteProfile(iccid, confirmLast4) } }
                 res.onSuccess { msg ->
                     ok = true
-                    _state.update { it.copy(busy = false, snackbarMessage = msg) }
+                    _state.update { it.copy(snackbarMessage = msg) }
                 }.onFailure { err ->
-                    _state.update { it.copy(busy = false, snackbarMessage = "eSIM delete failed: ${err.message}") }
+                    _state.update { it.copy(snackbarMessage = "eSIM delete failed: ${err.message}") }
                 }
             } finally {
-                exclusiveOpActive = false
+                exclusiveOpCount.decrementAndGet()
+                endBusy()
             }
             if (ok) loadEsim()
         }
@@ -814,13 +886,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun installOokla() {
-        if (!hasLocalNetworkAccess()) return
+        if (!hasLocalNetworkAccess() || isExclusiveOp) return
         viewModelScope.launch {
-            exclusiveOpActive = true
-            _state.update { it.copy(busy = true, speedtest = it.speedtest.copy(detail = "Starting Ookla CLI install...")) }
+            exclusiveOpCount.incrementAndGet()
+            beginBusy()
+            _state.update { it.copy(speedtest = it.speedtest.copy(detail = "Starting Ookla CLI install...")) }
             try {
-                val res = withContext(Dispatchers.IO) {
-                    runCatching {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) {
                         speedtestRepo.installOoklaOnRouter { msg ->
                             _state.update { it.copy(speedtest = it.speedtest.copy(detail = msg)) }
                         }
@@ -829,7 +902,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 res.onSuccess { st ->
                     _state.update {
                         it.copy(
-                            busy = false,
                             ooklaStatus = st,
                             speedtest = it.speedtest.copy(detail = "Ookla CLI installed on router"),
                             snackbarMessage = "Ookla CLI installed on /data/nx620v/",
@@ -838,14 +910,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }.onFailure { err ->
                     _state.update {
                         it.copy(
-                            busy = false,
                             speedtest = it.speedtest.copy(detail = "Install failed: ${err.message}"),
                             snackbarMessage = "Ookla install failed: ${err.message}",
                         )
                     }
                 }
             } finally {
-                exclusiveOpActive = false
+                exclusiveOpCount.decrementAndGet()
+                endBusy()
             }
         }
     }
@@ -894,80 +966,99 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun runWanSpeedtest() {
-        if (!hasLocalNetworkAccess()) {
-            _state.update { it.copy(snackbarMessage = "Local network permission required") }
+        if (!hasLocalNetworkAccess() || isExclusiveOp) {
+            if (!hasLocalNetworkAccess()) _state.update { it.copy(snackbarMessage = "Local network permission required") }
             return
         }
+        val runId = speedtestRunId.incrementAndGet()
         viewModelScope.launch {
-            exclusiveOpActive = true
+            exclusiveOpCount.incrementAndGet()
+            beginBusy()
             val tel = _state.value.telemetry
             val wanIf = tel.wanIface
             val srvId = _state.value.selectedOoklaServerId
             val rfSnap = listOfNotNull(
                 tel.techBadge.takeIf { it != "-" },
                 tel.ca.combo.takeIf { it.isNotBlank() } ?: tel.serving?.band?.takeIf { it != "-" },
-                tel.ca.totalDlBwMhz?.let { "${it.toInt()} MHz" },
+                tel.ca.totalDlBwMhz?.let { if (it % 1.0 == 0.0) "${it.toInt()} MHz" else String.format(Locale.US, "%.1f MHz", it) },
                 (tel.ca.rfRsrp ?: tel.serving?.rsrp)?.let { "RSRP ${it.toInt()} dBm" },
-                (tel.ca.rfSinr ?: tel.serving?.sinr)?.let { "SINR ${"%.1f".format(java.util.Locale.US, it)} dB" },
+                (tel.ca.rfSinr ?: tel.serving?.sinr)?.let { "SINR ${String.format(Locale.US, "%.1f", it)} dB" },
             ).joinToString(" · ")
             val peakT = tel.thermals.values.maxOrNull()
             try {
-                val res = withContext(Dispatchers.IO) {
-                    runCatching {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) {
                         speedtestRepo.runWanSpeedtest(wanIf, srvId, rfSnap, peakT) { live ->
-                            _state.update { it.copy(speedtest = live) }
+                            if (speedtestRunId.get() == runId && speedtestCancelledRunId.get() != runId) {
+                                _state.update { it.copy(speedtest = live) }
+                            }
                         }
                     }
                 }
                 res.onSuccess { finalState ->
-                    recordSpeedtestHistory(finalState)
+                    if (speedtestRunId.get() == runId && speedtestCancelledRunId.get() != runId) {
+                        recordSpeedtestHistory(finalState)
+                    }
                 }.onFailure { err ->
-                    _state.update {
-                        it.copy(
-                            speedtest = it.speedtest.copy(running = false, phase = "error", detail = "WAN test failed: ${err.message}"),
-                            snackbarMessage = "WAN Speedtest failed: ${err.message}",
-                        )
+                    if (speedtestRunId.get() == runId && speedtestCancelledRunId.get() != runId) {
+                        _state.update {
+                            it.copy(
+                                speedtest = it.speedtest.copy(running = false, phase = "error", detail = "WAN test failed: ${err.message}"),
+                                snackbarMessage = "WAN Speedtest failed: ${err.message}",
+                            )
+                        }
                     }
                 }
             } finally {
-                exclusiveOpActive = false
+                exclusiveOpCount.decrementAndGet()
+                endBusy()
             }
         }
     }
 
     fun runLanSpeedtest(durationSec: Int = 5, streams: Int = 4) {
-        if (!hasLocalNetworkAccess()) {
-            _state.update { it.copy(snackbarMessage = "Local network permission required") }
+        if (!hasLocalNetworkAccess() || isExclusiveOp) {
+            if (!hasLocalNetworkAccess()) _state.update { it.copy(snackbarMessage = "Local network permission required") }
             return
         }
+        val runId = speedtestRunId.incrementAndGet()
         viewModelScope.launch {
-            exclusiveOpActive = true
+            exclusiveOpCount.incrementAndGet()
+            beginBusy()
             val host = _state.value.config.host
             try {
-                val res = withContext(Dispatchers.IO) {
-                    runCatching {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) {
                         speedtestRepo.runLanSpeedtest(host, durationSec, streams) { live ->
-                            _state.update { it.copy(speedtest = live) }
+                            if (speedtestRunId.get() == runId && speedtestCancelledRunId.get() != runId) {
+                                _state.update { it.copy(speedtest = live) }
+                            }
                         }
                     }
                 }
                 res.onSuccess { finalState ->
-                    recordSpeedtestHistory(finalState)
+                    if (speedtestRunId.get() == runId && speedtestCancelledRunId.get() != runId) {
+                        recordSpeedtestHistory(finalState)
+                    }
                 }.onFailure { err ->
-                    _state.update {
-                        it.copy(
-                            speedtest = it.speedtest.copy(running = false, phase = "error", detail = "LAN test failed: ${err.message}"),
-                            snackbarMessage = "LAN Speedtest failed: ${err.message}",
-                        )
+                    if (speedtestRunId.get() == runId && speedtestCancelledRunId.get() != runId) {
+                        _state.update {
+                            it.copy(
+                                speedtest = it.speedtest.copy(running = false, phase = "error", detail = "LAN test failed: ${err.message}"),
+                                snackbarMessage = "LAN Speedtest failed: ${err.message}",
+                            )
+                        }
                     }
                 }
             } finally {
-                exclusiveOpActive = false
+                exclusiveOpCount.decrementAndGet()
+                endBusy()
             }
         }
     }
 
     fun cancelSpeedtest() {
+        speedtestCancelledRunId.set(speedtestRunId.get())
         viewModelScope.launch(Dispatchers.IO) {
             speedtestRepo.cancel()
         }

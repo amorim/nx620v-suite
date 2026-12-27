@@ -20,6 +20,13 @@ class HardwareRepository(
 ) {
     private var currentCurveGear: Int? = null
     private var fanTachoInitialized: Boolean = false
+    private var savedPrivacyValues: Map<String, Map<String, String>> = emptyMap()
+
+    fun resetCache() {
+        currentCurveGear = null
+        fanTachoInitialized = false
+        savedPrivacyValues = emptyMap()
+    }
 
     fun getHardwareOverview(
         fanMode: String,
@@ -172,13 +179,17 @@ class HardwareRepository(
             insmod /lib/modules/fan_speed.ko 2>/dev/null || true
             echo pullsel 11 1 > /sys/devices/platform/10005000.pinctrl/mt_gpio 2>/dev/null || true
             for f in /proc/fan-speed/*; do [ -e "${'$'}f/switch" ] && echo 1 > "${'$'}f/switch" 2>/dev/null; done
+            ls /proc/fan-speed/*/speed >/dev/null 2>&1 && echo __TACH_OK__ || true
         """.trimIndent()
-        runCatching { ssh.runShell(cmd, timeoutMs = 8_000L) }
-        fanTachoInitialized = true
+        val out = runCatching { ssh.runShell(cmd, timeoutMs = 8_000L) }.getOrDefault("")
+        if ("__TACH_OK__" in out) {
+            fanTachoInitialized = true
+        }
     }
 
     fun applyFanManual(gear: Int): String {
         val g = gear.coerceIn(0, 3)
+        currentCurveGear = null
         // Only load fan_speed.ko when leaving factory mode (matches upstream 843e961)
         initFanTachometer()
         return ssh.runShell(
@@ -239,6 +250,7 @@ class HardwareRepository(
 
     fun setLed(name: String, brightness: Int? = null, trigger: String? = null): String {
         require(Regex("^[a-zA-Z0-9:_-]+$").matches(name)) { "Invalid LED name" }
+        require(brightness != null || trigger != null) { "Specify brightness or trigger" }
         val cmds = mutableListOf<String>()
         if (trigger != null) {
             require(Regex("^[a-zA-Z0-9_-]+$").matches(trigger)) { "Invalid LED trigger" }
@@ -277,26 +289,72 @@ class HardwareRepository(
     }
 
     fun setTelemetryPrivacy(blockTelemetry: Boolean): PrivacyStatus {
-        val v = if (blockTelemetry) "0" else "1"
+        val errors = mutableListOf<String>()
         runCatching {
             api.withSession {
-                runCatching {
-                    api.dm(
+                if (blockTelemetry) {
+                    if (savedPrivacyValues.isEmpty()) {
+                        val snap = mutableMapOf<String, Map<String, String>>()
+                        listOf("DEV2_MANAGEMENT_SERVER", "FW_CHECK", "FW_AUTO_UPGRADE", "FW_FORCE_UPGRADE", "DEV2_BULKDATA").forEach { oid ->
+                            runCatching {
+                                snap[oid] = api.dm(oid, "go", mapOf("stack" to "0,0,0,0,0,0")).dataObj.toStringMap()
+                            }
+                        }
+                        savedPrivacyValues = snap
+                    }
+                    fun writeOff(oid: String, body: Map<String, String>) {
+                        runCatching {
+                            val r = api.dm(oid, "so", body)
+                            if (!r.success) errors.add("$oid(err=${r.errorCode})")
+                        }.onFailure { errors.add("$oid(${it.message})") }
+                    }
+                    writeOff("DEV2_MANAGEMENT_SERVER", mapOf("stack" to "0,0,0,0,0,0", "enableCWMP" to "0", "periodicInformEnable" to "0", "upgradesManaged" to "0"))
+                    writeOff("FW_CHECK", mapOf("stack" to "0,0,0,0,0,0", "enable" to "0"))
+                    writeOff("FW_AUTO_UPGRADE", mapOf("stack" to "0,0,0,0,0,0", "enable" to "0"))
+                    writeOff("FW_FORCE_UPGRADE", mapOf("stack" to "0,0,0,0,0,0", "enable" to "0"))
+                    writeOff("DEV2_BULKDATA", mapOf("stack" to "0,0,0,0,0,0", "enable" to "0"))
+                } else {
+                    val msOrig = savedPrivacyValues["DEV2_MANAGEMENT_SERVER"]
+                    val fcOrig = savedPrivacyValues["FW_CHECK"]
+                    val faOrig = savedPrivacyValues["FW_AUTO_UPGRADE"]
+                    val ffOrig = savedPrivacyValues["FW_FORCE_UPGRADE"]
+                    val bdOrig = savedPrivacyValues["DEV2_BULKDATA"]
+                    fun restore(oid: String, body: Map<String, String>) {
+                        runCatching {
+                            val r = api.dm(oid, "so", body)
+                            if (!r.success) errors.add("$oid(err=${r.errorCode})")
+                        }.onFailure { errors.add("$oid(${it.message})") }
+                    }
+                    restore(
                         "DEV2_MANAGEMENT_SERVER",
-                        "so",
-                        mapOf("stack" to "0,0,0,0,0,0", "enableCWMP" to v, "periodicInformEnable" to v, "upgradesManaged" to "0"),
+                        mapOf(
+                            "stack" to "0,0,0,0,0,0",
+                            "enableCWMP" to (msOrig?.get("enableCWMP") ?: "1"),
+                            "periodicInformEnable" to (msOrig?.get("periodicInformEnable") ?: "1"),
+                            "upgradesManaged" to (msOrig?.get("upgradesManaged") ?: "0"),
+                        ),
                     )
+                    restore("FW_CHECK", mapOf("stack" to "0,0,0,0,0,0", "enable" to (fcOrig?.get("enable") ?: "1")))
+                    if (faOrig?.get("enable") != null) {
+                        restore("FW_AUTO_UPGRADE", mapOf("stack" to "0,0,0,0,0,0", "enable" to faOrig.getValue("enable")))
+                    }
+                    if (ffOrig?.get("enable") != null) {
+                        restore("FW_FORCE_UPGRADE", mapOf("stack" to "0,0,0,0,0,0", "enable" to ffOrig.getValue("enable")))
+                    }
+                    if (bdOrig?.get("enable") != null) {
+                        restore("DEV2_BULKDATA", mapOf("stack" to "0,0,0,0,0,0", "enable" to bdOrig.getValue("enable")))
+                    }
+                    savedPrivacyValues = emptyMap()
                 }
-                runCatching { api.dm("FW_CHECK", "so", mapOf("stack" to "0,0,0,0,0,0", "enable" to v)) }
-                runCatching { api.dm("FW_AUTO_UPGRADE", "so", mapOf("stack" to "0,0,0,0,0,0", "enable" to "0")) }
-                runCatching { api.dm("FW_FORCE_UPGRADE", "so", mapOf("stack" to "0,0,0,0,0,0", "enable" to v)) }
-                runCatching { api.dm("DEV2_BULKDATA", "so", mapOf("stack" to "0,0,0,0,0,0", "enable" to "0")) }
             }
-        }
+        }.onFailure { errors.add("TR-181(${it.message})") }
 
         val sig = if (blockTelemetry) "-STOP" else "-CONT"
         val cmd = TELEMETRY_DAEMONS.joinToString("; ") { "killall $sig $it 2>/dev/null || true" }
         ssh.runShell(cmd, timeoutMs = 8_000L)
+        if (errors.isNotEmpty()) {
+            error("Partial privacy update: ${errors.joinToString(", ")}")
+        }
         return getPrivacyStatus()
     }
 
@@ -334,9 +392,10 @@ class HardwareRepository(
         var listenIp: String? = null
         var listenPort: Int? = null
         for (ln in sec("NET").lineSequence()) {
-            val m = Regex("""\b(\d{1,3}(?:\.\d{1,3}){3}):(\d+)\b""").find(ln)
+            val m = Regex("""(?:\b(\d{1,3}(?:\.\d{1,3}){3})|:::?|\[::\]):(\d+)\b""").find(ln)
             if (m != null) {
-                listenIp = m.groupValues[1]
+                val rawIp = m.groupValues[1]
+                listenIp = if (rawIp.isEmpty() || rawIp == "0.0.0.0") lanIp else rawIp
                 listenPort = m.groupValues[2].toIntOrNull()
                 break
             }
@@ -393,11 +452,14 @@ class HardwareRepository(
             .find(origOut)?.groupValues?.get(1).orEmpty()
             .replace("\r\n", "\n")
             .replace("\r", "\n")
+        if (cfg.isBlank()) {
+            error("Could not read /tmp/config_uci/system before enabling Diag Stream")
+        }
 
         fun setOpt(text: String, key: String, value: String): String {
             val pat = Regex("""^(\s*option\s+${Regex.escape(key)}\s+).*$""", RegexOption.MULTILINE)
             return if (pat.containsMatchIn(text)) {
-                pat.replace(text, "$1'$value'")
+                pat.replace(text) { mr -> "${mr.groupValues[1]}'$value'" }
             } else {
                 text.trimEnd('\n') + "\n\toption $key '$value'\n"
             }
@@ -489,23 +551,37 @@ class HardwareRepository(
         return out.sortedBy { it.ip }
     }
 
-    fun revertAllMods(modemRepo: ModemRepository, wifiRepo: WifiRepository): String {
+    fun revertAllMods(
+        modemRepo: ModemRepository,
+        wifiRepo: WifiRepository,
+        starlinkRepo: StarlinkRepository? = null,
+    ): String {
         val steps = mutableListOf<String>()
-        runCatching { applyFanFactory(); steps.add("Fan=Factory") }
-        runCatching { setCpuGovernor("schedutil"); steps.add("CPU=schedutil") }
-        runCatching { setHwnat(true); steps.add("HWNAT=ON") }
-        runCatching { setTelemetryPrivacy(false); steps.add("Telemetry=Restored") }
-        runCatching { setDiagStream(false); steps.add("DiagTCP=OFF") }
-        runCatching { controlMobiledog("start"); steps.add("mobiledog=ON") }
-        runCatching { modemRepo.unlockAll(); steps.add("Radio=Unlocked") }
-        runCatching {
+        val failed = mutableListOf<String>()
+        fun step(name: String, block: () -> Unit) {
+            runCatching(block).onSuccess { steps.add(name) }.onFailure { failed.add("$name(${it.message?.take(32)})") }
+        }
+        step("Fan=Factory") { applyFanFactory() }
+        step("CPU=schedutil") { setCpuGovernor("schedutil") }
+        step("HWNAT=ON") { setHwnat(true) }
+        step("Telemetry=Restored") { setTelemetryPrivacy(false) }
+        step("DiagTCP=OFF") { setDiagStream(false) }
+        step("mobiledog=ON") { controlMobiledog("start") }
+        step("Starlink=OFF") {
+            if (starlinkRepo != null && starlinkRepo.active) starlinkRepo.deactivate()
+            else ssh.at("AT+CEMODE=2", timeoutMs = 10_000L)
+        }
+        step("Radio=Unlocked") { modemRepo.unlockAll() }
+        step("WiFi5G") {
             val mounted = ssh.runShell("mount | grep -q 'tmpfs on /var/run/misc/misc_ro' && echo 1 || echo 0", timeoutMs = 5_000L)
             if ("1" in mounted) {
                 wifiRepo.revert160MhzStock()
-                steps.add("WiFi5G=Reverted")
             }
         }
-        return "Reverted: ${steps.joinToString(", ")}"
+        return buildString {
+            append("Reverted: ").append(steps.joinToString(", "))
+            if (failed.isNotEmpty()) append(" | Failed: ").append(failed.joinToString(", "))
+        }
     }
 
     // --- Mobiledog & Power ---

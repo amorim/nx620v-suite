@@ -159,7 +159,7 @@ const pt: TranslationSchema = {
   wifi: {
     readFull: 'Ler Estado Wi-Fi',
     tr181FallbackWarn:
-      'Aviso TR-181 ({{error}}): exibindo estado real ON/OFF e canal via SSH. Para salvar alterações persistentes, encerre outras sessões web em 192.168.1.1.',
+      'Aviso TR-181 ({{error}}): exibindo estado real ON/OFF e canal via SSH. Para salvar alterações persistentes, encerre outras sessões web no roteador.',
     ssid24: 'Rede 2.4 GHz (ra0)',
     ssid5: 'Rede 5 GHz (rai0)',
     ssidName: 'SSID',
@@ -566,7 +566,7 @@ const pt: TranslationSchema = {
     startLan: 'Iniciar Teste LAN',
     cancelBtn: 'Cancelar',
     runningOther: 'Já existe um teste em andamento',
-    phasePreparing: 'Preparando (CPU 2 GHz + Fan TURBO)...',
+    phasePreparing: 'Preparando (governor performance + Fan TURBO)...',
     phasePing: 'Medindo latência (Ping)...',
     phaseDownload: 'Testando Download...',
     phaseUpload: 'Testando Upload...',

@@ -812,9 +812,9 @@ export const SpeedtestPage: React.FC = () => {
   }, []);
 
   // SSE stream subscription
+  const uiPin = getUiPin();
   useEffect(() => {
-    const pin = getUiPin();
-    const url = pin ? `/api/speedtest/stream?pin=${encodeURIComponent(pin)}` : '/api/speedtest/stream';
+    const url = uiPin ? `/api/speedtest/stream?pin=${encodeURIComponent(uiPin)}` : '/api/speedtest/stream';
     const es = new EventSource(url);
 
     es.onmessage = (msg) => {
@@ -947,7 +947,7 @@ export const SpeedtestPage: React.FC = () => {
     return () => {
       es.close();
     };
-  }, [applySnapshot, notify, t]);
+  }, [applySnapshot, notify, t, uiPin]);
 
   const handleToggleEula = async (checked: boolean) => {
     try {
@@ -1301,7 +1301,7 @@ export const SpeedtestPage: React.FC = () => {
                       variant="contained"
                       disabled={installing || !status?.eula_accepted}
                       startIcon={installing ? <CircularProgress size={14} color="inherit" /> : <CloudDownloadRoundedIcon />}
-                      onClick={() => handleInstall(false)}
+                      onClick={() => handleInstall(Boolean(status?.installed))}
                     >
                       {installing
                         ? t('speedtest.installing')
@@ -1549,7 +1549,7 @@ export const SpeedtestPage: React.FC = () => {
                 ulLabel={t('speedtest.upload')}
               />
 
-              {/* Live / Post-test Rank Index % & Modulation Shift (Efira/NSG) */}
+              {/* Live / Post-test Rank Index % & Modulation Shift */}
               {(wanLive.rfTimeline.length > 0 || (wanLive.rankDist?.samples ?? 0) > 0) && (
                 <Box
                   sx={{

@@ -50,6 +50,8 @@ export interface CellInfo {
   ca_combo?: string;
   ca_count?: number;
   total_dl_bw_mhz?: number | null;
+  active_dl_bw_mhz?: number | null;
+  active_carrier_count?: number;
   total_ul_bw_mhz?: number | null;
 }
 
@@ -116,6 +118,8 @@ export interface CaInfo {
   nr_combo?: string;
   umts_combo?: string;
   total_dl_bw_mhz?: number | null;
+  active_dl_bw_mhz?: number | null;
+  active_carrier_count?: number;
   total_ul_bw_mhz?: number | null;
   summary?: string;
   rf_band?: string | null;
@@ -168,6 +172,8 @@ export interface FanStatus {
   rpm?: number | null;
   peak_temp?: number | null;
   peak_sensor?: string;
+  boost_active?: boolean;
+  emergency_override?: boolean;
   boot_reapply?: boolean;
   config?: FanConfig;
 }
@@ -308,6 +314,9 @@ export interface TelemetryData {
   e5g_opt?: number | null;
   e5g_opt_name?: string;
   e5g_sa_enabled?: boolean | null;
+  switched_rat_to?: number | null;
+  switched_rat_name?: string | null;
+  master_led?: number | null;
   cereg_raw?: string;
   c5greg_raw?: string;
   lock?: {

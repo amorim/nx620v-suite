@@ -10,14 +10,20 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
+import java.util.Base64
+import java.util.Locale
 import java.util.Random
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -38,9 +44,12 @@ class SpeedtestRepository(
         .build()
 
     private val cancelFlag = AtomicBoolean(false)
+    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
 
     fun cancel() {
         cancelFlag.set(true)
+        activeSockets.forEach { s -> runCatching { s.close() } }
+        activeSockets.clear()
         // Use an ephemeral SSH channel so cancelling a streaming WAN speedtest never deadlocks on ssh.lock
         runCatching { ssh.runEphemeralShell("killall speedtest nx_speedd 2>/dev/null || true", timeoutMs = 5_000L) }
     }
@@ -157,15 +166,21 @@ class SpeedtestRepository(
         onUpdate: (SpeedtestLiveState) -> Unit,
     ): SpeedtestLiveState {
         cancelFlag.set(false)
-        var state = SpeedtestLiveState(
-            running = true,
-            mode = "wan",
-            phase = "init",
-            detail = "Boosting CPU & Fan, starting Ookla CLI...",
-            rfSummary = rfSummary,
-            peakTempC = initialPeakTempC,
+        val stateRef = AtomicReference(
+            SpeedtestLiveState(
+                running = true,
+                mode = "wan",
+                phase = "init",
+                detail = "Boosting CPU & Fan, starting Ookla CLI...",
+                rfSummary = rfSummary,
+                peakTempC = initialPeakTempC,
+            )
         )
-        onUpdate(state)
+        fun emit(transform: (SpeedtestLiveState) -> SpeedtestLiveState) {
+            val next = stateRef.updateAndGet(transform)
+            onUpdate(next)
+        }
+        onUpdate(stateRef.get())
 
         return withPerformanceBoost {
             val cmdParts = mutableListOf(
@@ -194,9 +209,8 @@ class SpeedtestRepository(
                         Thread.sleep(1500)
                         if (!samplerRunning.get() || cancelFlag.get()) break
                         val (peakT, _) = samplePassiveThermalCpu()
-                        if (peakT != null) {
-                            state = state.copy(peakTempC = peakT)
-                            onUpdate(state)
+                        if (peakT != null && !cancelFlag.get()) {
+                            emit { it.copy(peakTempC = peakT) }
                         }
                     } catch (_: InterruptedException) {
                         break
@@ -218,54 +232,58 @@ class SpeedtestRepository(
                                     srv?.get("name")?.jsonPrimitive?.content,
                                     srv?.get("location")?.jsonPrimitive?.content,
                                 ).filter { it.isNotBlank() }.joinToString(" · ")
-                                state = state.copy(phase = "ping", serverLabel = srvLabel, detail = "Testing latency...")
-                                onUpdate(state)
+                                emit { it.copy(phase = "ping", serverLabel = srvLabel, detail = "Testing latency...") }
                             }
                             "ping" -> {
                                 val p = obj["ping"]?.jsonObject
                                 val lat = p?.get("latency")?.jsonPrimitive?.doubleOrNull
                                 val jit = p?.get("jitter")?.jsonPrimitive?.doubleOrNull
                                 val prog = p?.get("progress")?.jsonPrimitive?.doubleOrNull?.toFloat() ?: 0f
-                                state = state.copy(
-                                    phase = "ping",
-                                    pingMs = lat?.let { (it * 100).roundToInt() / 100.0 },
-                                    jitterMs = jit?.let { (it * 100).roundToInt() / 100.0 },
-                                    progress = prog * 0.15f,
-                                    detail = "Ping ${lat?.let { "%.1f ms".format(it) } ?: "..."}",
-                                )
-                                onUpdate(state)
+                                emit {
+                                    it.copy(
+                                        phase = "ping",
+                                        pingMs = lat?.let { v -> (v * 100).roundToInt() / 100.0 },
+                                        jitterMs = jit?.let { v -> (v * 100).roundToInt() / 100.0 },
+                                        progress = prog * 0.15f,
+                                        detail = "Ping ${lat?.let { v -> String.format(Locale.US, "%.1f ms", v) } ?: "..."}",
+                                    )
+                                }
                             }
                             "download" -> {
                                 val d = obj["download"]?.jsonObject
                                 val bw = d?.get("bandwidth")?.jsonPrimitive?.doubleOrNull ?: 0.0
                                 val mbps = ((bw * 8.0 / 1_000_000.0) * 100.0).roundToInt() / 100.0
                                 val prog = d?.get("progress")?.jsonPrimitive?.doubleOrNull?.toFloat() ?: 0f
-                                dlCurve.add(mbps)
-                                state = state.copy(
-                                    phase = "download",
-                                    liveMbps = mbps,
-                                    downloadMbps = mbps,
-                                    progress = 0.15f + prog * 0.42f,
-                                    dlCurve = dlCurve.toList(),
-                                    detail = "Download %.1f Mbps".format(mbps),
-                                )
-                                onUpdate(state)
+                                synchronized(dlCurve) { dlCurve.add(mbps) }
+                                val snapCurve = synchronized(dlCurve) { dlCurve.toList() }
+                                emit {
+                                    it.copy(
+                                        phase = "download",
+                                        liveMbps = mbps,
+                                        downloadMbps = mbps,
+                                        progress = 0.15f + prog * 0.42f,
+                                        dlCurve = snapCurve,
+                                        detail = String.format(Locale.US, "Download %.1f Mbps", mbps),
+                                    )
+                                }
                             }
                             "upload" -> {
                                 val u = obj["upload"]?.jsonObject
                                 val bw = u?.get("bandwidth")?.jsonPrimitive?.doubleOrNull ?: 0.0
                                 val mbps = ((bw * 8.0 / 1_000_000.0) * 100.0).roundToInt() / 100.0
                                 val prog = u?.get("progress")?.jsonPrimitive?.doubleOrNull?.toFloat() ?: 0f
-                                ulCurve.add(mbps)
-                                state = state.copy(
-                                    phase = "upload",
-                                    liveMbps = mbps,
-                                    uploadMbps = mbps,
-                                    progress = 0.57f + prog * 0.43f,
-                                    ulCurve = ulCurve.toList(),
-                                    detail = "Upload %.1f Mbps".format(mbps),
-                                )
-                                onUpdate(state)
+                                synchronized(ulCurve) { ulCurve.add(mbps) }
+                                val snapCurve = synchronized(ulCurve) { ulCurve.toList() }
+                                emit {
+                                    it.copy(
+                                        phase = "upload",
+                                        liveMbps = mbps,
+                                        uploadMbps = mbps,
+                                        progress = 0.57f + prog * 0.43f,
+                                        ulCurve = snapCurve,
+                                        detail = String.format(Locale.US, "Upload %.1f Mbps", mbps),
+                                    )
+                                }
                             }
                             "result" -> {
                                 val p = obj["ping"]?.jsonObject
@@ -274,25 +292,25 @@ class SpeedtestRepository(
                                 val res = obj["result"]?.jsonObject
                                 val dlMbps = d?.get("bandwidth")?.jsonPrimitive?.doubleOrNull?.let { ((it * 8.0 / 1_000_000.0) * 100.0).roundToInt() / 100.0 }
                                 val ulMbps = u?.get("bandwidth")?.jsonPrimitive?.doubleOrNull?.let { ((it * 8.0 / 1_000_000.0) * 100.0).roundToInt() / 100.0 }
-                                state = state.copy(
-                                    running = false,
-                                    phase = "done",
-                                    progress = 1f,
-                                    liveMbps = null,
-                                    pingMs = p?.get("latency")?.jsonPrimitive?.doubleOrNull?.let { (it * 100).roundToInt() / 100.0 } ?: state.pingMs,
-                                    jitterMs = p?.get("jitter")?.jsonPrimitive?.doubleOrNull?.let { (it * 100).roundToInt() / 100.0 } ?: state.jitterMs,
-                                    downloadMbps = dlMbps ?: state.downloadMbps,
-                                    uploadMbps = ulMbps ?: state.uploadMbps,
-                                    packetLossPct = obj["packetLoss"]?.jsonPrimitive?.doubleOrNull,
-                                    resultUrl = res?.get("url")?.jsonPrimitive?.content.orEmpty(),
-                                    detail = "WAN test complete",
-                                )
-                                onUpdate(state)
+                                emit {
+                                    it.copy(
+                                        running = false,
+                                        phase = if (cancelFlag.get()) "cancelled" else "done",
+                                        progress = 1f,
+                                        liveMbps = null,
+                                        pingMs = p?.get("latency")?.jsonPrimitive?.doubleOrNull?.let { v -> (v * 100).roundToInt() / 100.0 } ?: it.pingMs,
+                                        jitterMs = p?.get("jitter")?.jsonPrimitive?.doubleOrNull?.let { v -> (v * 100).roundToInt() / 100.0 } ?: it.jitterMs,
+                                        downloadMbps = dlMbps ?: it.downloadMbps,
+                                        uploadMbps = ulMbps ?: it.uploadMbps,
+                                        packetLossPct = obj["packetLoss"]?.jsonPrimitive?.doubleOrNull,
+                                        resultUrl = res?.get("url")?.jsonPrimitive?.content.orEmpty(),
+                                        detail = if (cancelFlag.get()) "Cancelled" else "WAN test complete",
+                                    )
+                                }
                             }
                             "error" -> {
                                 val msg = obj["message"]?.jsonPrimitive?.content ?: "Ookla CLI error"
-                                state = state.copy(running = false, phase = "error", detail = msg)
-                                onUpdate(state)
+                                emit { it.copy(running = false, phase = "error", detail = msg) }
                             }
                         }
                     }
@@ -301,11 +319,10 @@ class SpeedtestRepository(
                 samplerRunning.set(false)
                 samplerThread.interrupt()
             }
-            if (state.running) {
-                state = state.copy(running = false, phase = if (cancelFlag.get()) "cancelled" else "done", progress = 1f)
-                onUpdate(state)
+            if (stateRef.get().running) {
+                emit { it.copy(running = false, phase = if (cancelFlag.get()) "cancelled" else "done", progress = 1f) }
             }
-            state
+            stateRef.get()
         }
     }
 
@@ -346,6 +363,11 @@ class SpeedtestRepository(
                 onUpdate(state)
 
                 // 2. LAN Download burst (router -> phone)
+                if (cancelFlag.get()) {
+                    state = state.copy(running = false, phase = "cancelled", liveMbps = null, detail = "Cancelled")
+                    onUpdate(state)
+                    return@withPerformanceBoost state
+                }
                 val dlCurve = mutableListOf<Double>()
                 val dlMbps = runTcpBurst(routerHost, DEFAULT_SPEEDD_PORT, isDownload = true, secs = durationSec, streams = streams) { curMbps, frac ->
                     dlCurve.add(curMbps)
@@ -355,12 +377,17 @@ class SpeedtestRepository(
                         downloadMbps = curMbps,
                         progress = 0.15f + frac * 0.42f,
                         dlCurve = dlCurve.toList(),
-                        detail = "LAN DL %.1f Mbps".format(curMbps),
+                        detail = String.format(Locale.US, "LAN DL %.1f Mbps", curMbps),
                     )
                     onUpdate(state)
                 }
 
                 // 3. LAN Upload burst (phone -> router)
+                if (cancelFlag.get()) {
+                    state = state.copy(running = false, phase = "cancelled", liveMbps = null, downloadMbps = dlMbps, detail = "Cancelled")
+                    onUpdate(state)
+                    return@withPerformanceBoost state
+                }
                 val ulCurve = mutableListOf<Double>()
                 val ulMbps = runTcpBurst(routerHost, DEFAULT_SPEEDD_PORT, isDownload = false, secs = durationSec, streams = streams) { curMbps, frac ->
                     ulCurve.add(curMbps)
@@ -370,19 +397,20 @@ class SpeedtestRepository(
                         uploadMbps = curMbps,
                         progress = 0.57f + frac * 0.43f,
                         ulCurve = ulCurve.toList(),
-                        detail = "LAN UL %.1f Mbps".format(curMbps),
+                        detail = String.format(Locale.US, "LAN UL %.1f Mbps", curMbps),
                     )
                     onUpdate(state)
                 }
 
+                val cancelled = cancelFlag.get()
                 state = state.copy(
                     running = false,
-                    phase = "done",
+                    phase = if (cancelled) "cancelled" else "done",
                     progress = 1f,
                     liveMbps = null,
                     downloadMbps = dlMbps,
                     uploadMbps = ulMbps,
-                    detail = "LAN test complete (${streams} streams × ${durationSec}s)",
+                    detail = if (cancelled) "Cancelled" else "LAN test complete (${streams} streams × ${durationSec}s)",
                 )
                 onUpdate(state)
                 state
@@ -404,45 +432,54 @@ class SpeedtestRepository(
     }
 
     private fun uploadBytesToRouter(bytes: ByteArray, remotePath: String) {
-        ssh.runShell("rm -f $remotePath", timeoutMs = 6_000L)
-        val step = 1024
-        val batch = mutableListOf<String>()
+        val quotedPath = SshBridge.shellQuote(remotePath)
+        val localMd5 = md5Hex(bytes)
+        val b64 = Base64.getEncoder().encodeToString(bytes)
+        ssh.runShell("rm -f $quotedPath", timeoutMs = 6_000L)
+        val chunkChars = 24_000 // divisible by 4 for valid base64 blocks
         var offset = 0
-        while (offset < bytes.size) {
-            val end = minOf(offset + step, bytes.size)
-            val sb = StringBuilder((end - offset) * 4)
-            for (i in offset until end) {
-                sb.append("\\x%02x".format(bytes[i].toInt() and 0xFF))
-            }
-            batch.add("""echo -ne "$sb" >> $remotePath""")
-            if (batch.size >= 6) {
-                ssh.runShell(batch.joinToString("; "), timeoutMs = 15_000L)
-                batch.clear()
-            }
+        while (offset < b64.length) {
+            val end = minOf(offset + chunkChars, b64.length)
+            val slice = b64.substring(offset, end).chunked(76).joinToString("\n")
+            val marker = "EOF_NX_B64_${offset}"
+            ssh.runShell(
+                "/usr/sbin/openssl base64 -d >> $quotedPath << '$marker'\n$slice\n$marker",
+                timeoutMs = 20_000L,
+            )
             offset = end
         }
-        if (batch.isNotEmpty()) {
-            ssh.runShell(batch.joinToString("; "), timeoutMs = 15_000L)
+        val remoteMd5 = ssh.runShell("md5sum $quotedPath 2>/dev/null | awk '{print \$1}'", timeoutMs = 8_000L).trim()
+        if (!remoteMd5.equals(localMd5, ignoreCase = true)) {
+            error("Upload MD5 mismatch for $remotePath (got=$remoteMd5 expected=$localMd5)")
         }
     }
 
     private fun measureLanPing(host: String, port: Int, count: Int = 5): Pair<Double, Double> {
         val samples = mutableListOf<Double>()
         repeat(count) {
+            if (cancelFlag.get()) return@repeat
             val t0 = System.nanoTime()
             Socket().use { s ->
-                s.tcpNoDelay = true
-                s.connect(InetSocketAddress(host, port), 4_000)
-                s.soTimeout = 4_000
-                s.getOutputStream().write("GET /ping HTTP/1.1\r\nHost: lan\r\nConnection: close\r\n\r\n".toByteArray())
-                val buf = ByteArray(256)
-                val n = s.getInputStream().read(buf)
-                if (n > 0 && String(buf, 0, n).contains("pong")) {
-                    samples.add(((System.nanoTime() - t0) / 1_000_000.0 * 100.0).roundToInt() / 100.0)
+                activeSockets.add(s)
+                try {
+                    s.tcpNoDelay = true
+                    s.connect(InetSocketAddress(host, port), 4_000)
+                    s.soTimeout = 4_000
+                    s.getOutputStream().write("GET /ping HTTP/1.1\r\nHost: lan\r\nConnection: close\r\n\r\n".toByteArray())
+                    val buf = ByteArray(256)
+                    val n = s.getInputStream().read(buf)
+                    if (n > 0 && String(buf, 0, n).contains("pong")) {
+                        samples.add(((System.nanoTime() - t0) / 1_000_000.0 * 100.0).roundToInt() / 100.0)
+                    }
+                } finally {
+                    activeSockets.remove(s)
                 }
             }
         }
-        if (samples.isEmpty()) error("nx_speedd did not respond on $host:$port")
+        if (samples.isEmpty()) {
+            if (cancelFlag.get()) return 0.0 to 0.0
+            error("nx_speedd did not respond on $host:$port")
+        }
         samples.sort()
         val median = samples[samples.size / 2]
         val mean = samples.average()
@@ -460,66 +497,82 @@ class SpeedtestRepository(
         streams: Int,
         onTick: (Double, Float) -> Unit,
     ): Double {
+        val safeStreams = streams.coerceAtLeast(1)
         val totalBytes = AtomicLong(0L)
         val connectedStreams = java.util.concurrent.atomic.AtomicInteger(0)
         val startNs = System.nanoTime()
-        val durationMs = secs * 1000L
+        val durationMs = secs.coerceAtLeast(1) * 1000L
         val deadlineMs = System.currentTimeMillis() + durationMs
         val ulChunk = ByteArray(131072).also { Random().nextBytes(it) }
-        val pool = Executors.newFixedThreadPool(streams)
-        val futures = (0 until streams).map {
-            pool.submit {
-                runCatching {
-                    Socket().use { s ->
-                        s.tcpNoDelay = true
-                        s.connect(InetSocketAddress(host, port), 5_000)
-                        connectedStreams.incrementAndGet()
-                        s.soTimeout = 200
-                        val out = s.getOutputStream()
-                        val inp = s.getInputStream()
-                        if (isDownload) {
-                            val reqSecs = (secs + 1).coerceIn(2, 20)
-                            out.write("DL $reqSecs\n".toByteArray(Charsets.US_ASCII))
-                            out.flush()
-                            val buf = ByteArray(131072)
-                            while (!cancelFlag.get() && System.currentTimeMillis() < deadlineMs) {
-                                val n = runCatching { inp.read(buf) }.getOrElse { -2 }
-                                if (n == -1) break
-                                if (n > 0) totalBytes.addAndGet(n.toLong())
+        val pool = Executors.newFixedThreadPool(safeStreams)
+        val endNs: Long
+        try {
+            val futures = (0 until safeStreams).map {
+                pool.submit {
+                    runCatching {
+                        Socket().use { s ->
+                            activeSockets.add(s)
+                            try {
+                                s.tcpNoDelay = true
+                                s.connect(InetSocketAddress(host, port), 5_000)
+                                connectedStreams.incrementAndGet()
+                                s.soTimeout = 200
+                                val out = s.getOutputStream()
+                                val inp = s.getInputStream()
+                                if (isDownload) {
+                                    val reqSecs = (secs + 1).coerceIn(2, 20)
+                                    out.write("DL $reqSecs\n".toByteArray(Charsets.US_ASCII))
+                                    out.flush()
+                                    val buf = ByteArray(131072)
+                                    while (!cancelFlag.get() && System.currentTimeMillis() < deadlineMs) {
+                                        val n = try {
+                                            inp.read(buf)
+                                        } catch (_: SocketTimeoutException) {
+                                            0
+                                        } catch (_: IOException) {
+                                            -1
+                                        }
+                                        if (n == -1) break
+                                        if (n > 0) totalBytes.addAndGet(n.toLong())
+                                    }
+                                } else {
+                                    out.write("UL\n".toByteArray(Charsets.US_ASCII))
+                                    out.flush()
+                                    while (!cancelFlag.get() && System.currentTimeMillis() < deadlineMs) {
+                                        val ok = runCatching {
+                                            out.write(ulChunk)
+                                            totalBytes.addAndGet(ulChunk.size.toLong())
+                                        }.isSuccess
+                                        if (!ok) break
+                                    }
+                                    runCatching { s.shutdownOutput() }
+                                }
+                            } finally {
+                                activeSockets.remove(s)
                             }
-                        } else {
-                            out.write("UL\n".toByteArray(Charsets.US_ASCII))
-                            out.flush()
-                            while (!cancelFlag.get() && System.currentTimeMillis() < deadlineMs) {
-                                val ok = runCatching {
-                                    out.write(ulChunk)
-                                    totalBytes.addAndGet(ulChunk.size.toLong())
-                                }.isSuccess
-                                if (!ok) break
-                            }
-                            runCatching { s.shutdownOutput() }
                         }
                     }
                 }
             }
-        }
 
-        var prevBytes = 0L
-        var prevTimeNs = startNs
-        while (!cancelFlag.get() && System.currentTimeMillis() < deadlineMs) {
-            Thread.sleep(250)
-            val nowNs = System.nanoTime()
-            val curBytes = totalBytes.get()
-            val dtSec = ((nowNs - prevTimeNs) / 1_000_000_000.0).coerceAtLeast(0.05)
-            val instMbps = (((curBytes - prevBytes) * 8.0) / (dtSec * 1_000_000.0) * 100.0).roundToInt() / 100.0
-            val frac = (((nowNs - startNs) / 1_000_000.0) / durationMs).toFloat().coerceIn(0f, 1f)
-            onTick(instMbps, frac)
-            prevBytes = curBytes
-            prevTimeNs = nowNs
+            var prevBytes = 0L
+            var prevTimeNs = startNs
+            while (!cancelFlag.get() && System.currentTimeMillis() < deadlineMs) {
+                Thread.sleep(250)
+                val nowNs = System.nanoTime()
+                val curBytes = totalBytes.get()
+                val dtSec = ((nowNs - prevTimeNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                val instMbps = (((curBytes - prevBytes) * 8.0) / (dtSec * 1_000_000.0) * 100.0).roundToInt() / 100.0
+                val frac = (((nowNs - startNs) / 1_000_000.0) / durationMs).toFloat().coerceIn(0f, 1f)
+                onTick(instMbps, frac)
+                prevBytes = curBytes
+                prevTimeNs = nowNs
+            }
+            endNs = System.nanoTime()
+            futures.forEach { runCatching { it.get(1500, TimeUnit.MILLISECONDS) } }
+        } finally {
+            pool.shutdownNow()
         }
-        val endNs = System.nanoTime()
-        futures.forEach { runCatching { it.get(1500, TimeUnit.MILLISECONDS) } }
-        pool.shutdownNow()
 
         if (connectedStreams.get() == 0 && !cancelFlag.get()) {
             error("Failed to connect to nx_speedd on $host:$port")

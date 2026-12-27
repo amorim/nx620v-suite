@@ -358,14 +358,18 @@ class TPLinkGDPRClient:
             status, headers, set_cookies, resp_raw = self._http("/cgi_gdpr?9", method="POST", body=body)
             jsession = ""
             for sc in set_cookies:
-                if "JSESSIONID=" in sc and "deleted" not in sc:
+                if "JSESSIONID=" in sc and "deleted" not in sc.lower():
                     jsession = sc.split(";", 1)[0].strip()
                     break
             if not jsession:
                 fallback = headers.get("Set-Cookie") or headers.get("set-cookie") or ""
-                if "JSESSIONID=" in fallback and "deleted" not in fallback:
+                if "JSESSIONID=" in fallback and "deleted" not in fallback.lower():
                     jsession = fallback.split(";", 1)[0].strip()
             if status != 200 or not jsession:
+                if "user account has logged in" in resp_raw.lower():
+                    raise TPLinkAPIError(
+                        f"Conflito de sessão web: há um navegador logado em {self.host}. Faça logout antes de usar TR-181."
+                    )
                 try:
                     dec = self._decrypt_response(resp_raw)
                 except Exception:
@@ -554,6 +558,10 @@ class TPLinkGDPRClient:
         if enable:
             if nrarfcn is None or pci is None or band is None:
                 raise ValueError("5G Cell Lock exige NRARFCN, PCI e Band (ex.: 78).")
+            if not (0 <= int(pci) <= 1007):
+                raise ValueError(f"PCI 5G inválido: {pci} (use 0..1007).")
+            if int(scs) not in (15, 30, 60, 120, 240):
+                raise ValueError(f"SCS inválido: {scs} (use 15, 30, 60, 120 ou 240).")
             data["NRARFCN"] = str(nrarfcn)
             data["pci"] = str(pci)
             data["band"] = str(band)

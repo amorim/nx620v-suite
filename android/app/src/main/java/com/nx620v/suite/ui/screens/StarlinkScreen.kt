@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.nx620v.suite.core.RfCalc
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.MetricTile
@@ -125,13 +126,17 @@ fun StarlinkScreen(
                     Text("Force PLMN lock (AT+COPS=1)", style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = forcePlmn, onCheckedChange = { forcePlmn = it })
                 }
+                val parsedEarfcn = earfcnText.toIntOrNull()
+                val earfcnValid = parsedEarfcn != null && RfCalc.earfcnToInfo(parsedEarfcn) != null
+                val plmnValid = Regex("""^\d{5,6}$""").matches(plmnText.trim())
+                val apnValid = apnText.trim().isNotEmpty()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
-                            val e = earfcnText.toIntOrNull() ?: 3425
+                            val e = parsedEarfcn ?: return@Button
                             vm.activateStarlink(e, plmnText, apnText, pauseMobiledog, forcePlmn)
                         },
-                        enabled = !state.busy,
+                        enabled = !state.busy && earfcnValid && plmnValid && apnValid,
                     ) { Text(if (sl.active) "Re-Apply D2D" else "Activate D2D") }
                     OutlinedButton(
                         onClick = { vm.deactivateStarlink() },

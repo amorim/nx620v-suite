@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.SatelliteAlt
-import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Sms
@@ -97,7 +96,7 @@ fun OverviewScreen(
             val primaryRsrp = if (isEndc && ca.rfRsrp != null) ca.rfRsrp else serving?.rsrp
             val primaryRsrq = if (isEndc && ca.rfRsrq != null) ca.rfRsrq else serving?.rsrq
             val primarySinr = if (isEndc && ca.rfSinr != null) ca.rfSinr else serving?.sinr
-            val primaryBand = if (isEndc && !ca.rfBand.isNullOrBlank()) ca.rfBand else (serving?.band ?: "-")
+            val primaryBand = ca.rfBand?.takeIf { it.isNotBlank() } ?: (serving?.band ?: "-")
             val nrPcc = ca.carriers.firstOrNull { it.tech == "NR" && it.isPcc }
             val primaryPci = if (isEndc && nrPcc?.pci != null) nrPcc.pci else serving?.pci
             val primaryArfcn = if (isEndc && nrPcc?.arfcn != null) nrPcc.arfcn else serving?.arfcn
@@ -171,7 +170,10 @@ fun OverviewScreen(
                         Text(
                             text = buildString {
                                 append("LTE Anchor: ${ca.anchorBand}")
-                                ca.anchorBwMhz?.let { append(" (${it.toInt()} MHz)") }
+                                ca.anchorBwMhz?.let { bw ->
+                                    val s = if (bw % 1.0 == 0.0) bw.toInt().toString() else String.format(Locale.US, "%.1f", bw)
+                                    append(" ($s MHz)")
+                                }
                                 ca.anchorPci?.let { append(" · PCI $it") }
                                 ca.anchorRsrp?.let { append(" · %.0f dBm".format(Locale.US, it)) }
                                 ca.anchorSinr?.let { append(" · SINR %.1f dB".format(Locale.US, it)) }
@@ -245,7 +247,10 @@ fun OverviewScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         ca.carriers.forEach { c ->
-                            val bwTxt = c.dlBwMhz?.let { " ${it.toInt()}M" }.orEmpty()
+                            val bwTxt = c.dlBwMhz?.let { bw ->
+                                val s = if (bw % 1.0 == 0.0) bw.toInt().toString() else String.format(Locale.US, "%.1f", bw)
+                                " ${s}M"
+                            }.orEmpty()
                             val col = when (c.tech) {
                                 "NR" -> SignalGood
                                 "3G" -> SignalFair
@@ -277,7 +282,10 @@ fun OverviewScreen(
                                 Text(
                                     text = buildString {
                                         append("${c.tech} ${c.role} ${c.band}")
-                                        c.dlBwMhz?.let { append(" ${it.toInt()}M") }
+                                        c.dlBwMhz?.let { bw ->
+                                            val s = if (bw % 1.0 == 0.0) bw.toInt().toString() else String.format(Locale.US, "%.1f", bw)
+                                            append(" ${s}M")
+                                        }
                                         c.scsKhz?.let { append(" · ${it}kHz") }
                                         c.pci?.let { append(" · PCI $it") }
                                     },
@@ -524,7 +532,7 @@ fun OverviewScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),

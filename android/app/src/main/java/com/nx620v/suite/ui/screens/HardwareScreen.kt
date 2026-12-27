@@ -70,10 +70,10 @@ fun HardwareScreen(
 
     var diagPortText by remember(cfg.diagPort) { mutableStateOf(cfg.diagPort.toString()) }
     var netDiagTarget by remember { mutableStateOf("1.1.1.1") }
-    var t1Text by remember(cfg.fanT1) { mutableStateOf(cfg.fanT1.toInt().toString()) }
-    var t2Text by remember(cfg.fanT2) { mutableStateOf(cfg.fanT2.toInt().toString()) }
-    var t3Text by remember(cfg.fanT3) { mutableStateOf(cfg.fanT3.toInt().toString()) }
-    var hystText by remember(cfg.fanHysteresis) { mutableStateOf(cfg.fanHysteresis.toInt().toString()) }
+    var t1Text by remember(cfg.fanT1) { mutableStateOf(if (cfg.fanT1 % 1.0 == 0.0) cfg.fanT1.toInt().toString() else cfg.fanT1.toString()) }
+    var t2Text by remember(cfg.fanT2) { mutableStateOf(if (cfg.fanT2 % 1.0 == 0.0) cfg.fanT2.toInt().toString() else cfg.fanT2.toString()) }
+    var t3Text by remember(cfg.fanT3) { mutableStateOf(if (cfg.fanT3 % 1.0 == 0.0) cfg.fanT3.toInt().toString() else cfg.fanT3.toString()) }
+    var hystText by remember(cfg.fanHysteresis) { mutableStateOf(if (cfg.fanHysteresis % 1.0 == 0.0) cfg.fanHysteresis.toInt().toString() else cfg.fanHysteresis.toString()) }
 
     var pendingDanger by remember { mutableStateOf<Pair<String, String>?>(null) }
     var confirmRevertAll by remember { mutableStateOf(false) }
@@ -127,20 +127,23 @@ fun HardwareScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val parsedDiagPort = diagPortText.toIntOrNull()
+                    val validDiagPort = parsedDiagPort != null && parsedDiagPort in 1024..65535
                     OutlinedTextField(
                         value = diagPortText,
                         onValueChange = { diagPortText = it.filter(Char::isDigit) },
                         label = { Text("TCP Port") },
                         singleLine = true,
+                        isError = diagPortText.isNotBlank() && !validDiagPort,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.width(120.dp),
                     )
                     Button(
                         onClick = {
-                            val p = diagPortText.toIntOrNull()?.coerceIn(1024, 65535) ?: 10001
+                            val p = parsedDiagPort ?: return@Button
                             vm.setDiagStream(!ds.running, p)
                         },
-                        enabled = !state.busy,
+                        enabled = !state.busy && validDiagPort,
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(if (ds.running) "Stop Stream" else "Start Stream")
@@ -178,6 +181,7 @@ fun HardwareScreen(
                         FilterChip(
                             selected = cfg.fanMode == m,
                             onClick = { vm.setFanMode(m) },
+                            enabled = !state.busy,
                             label = { Text(lbl) },
                         )
                     }
@@ -188,35 +192,41 @@ fun HardwareScreen(
                             FilterChip(
                                 selected = cfg.fanManualGear == g,
                                 onClick = { vm.setFanMode("manual", g) },
+                                enabled = !state.busy,
                                 label = { Text("G$g $lbl") },
                             )
                         }
                     }
                 }
                 if (cfg.fanMode == "curve") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val sanitizeDec: (String) -> String = { raw ->
+                        raw.filter { it.isDigit() || it == '.' }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = t1Text, onValueChange = { t1Text = it.filter(Char::isDigit) },
+                            value = t1Text, onValueChange = { t1Text = sanitizeDec(it) },
                             label = { Text("G1 °C") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedTextField(
-                            value = t2Text, onValueChange = { t2Text = it.filter(Char::isDigit) },
+                            value = t2Text, onValueChange = { t2Text = sanitizeDec(it) },
                             label = { Text("G2 °C") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = t3Text, onValueChange = { t3Text = it.filter(Char::isDigit) },
+                            value = t3Text, onValueChange = { t3Text = sanitizeDec(it) },
                             label = { Text("G3 °C") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedTextField(
-                            value = hystText, onValueChange = { hystText = it.filter(Char::isDigit) },
-                            label = { Text("Hyst") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            value = hystText, onValueChange = { hystText = sanitizeDec(it) },
+                            label = { Text("Hysteresis °C") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -241,7 +251,7 @@ fun HardwareScreen(
                 title = "Thermal Sensors",
                 icon = Icons.Filled.DeviceThermostat,
                 trailing = {
-                    IconButton(onClick = { vm.refreshHardware() }) {
+                    IconButton(onClick = { vm.refreshHardware() }, enabled = !state.busy) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh hardware")
                     }
                 },
@@ -293,6 +303,7 @@ fun HardwareScreen(
                             FilterChip(
                                 selected = hw.cpuFreq.governor == gov,
                                 onClick = { vm.setCpuGovernor(gov) },
+                                enabled = !state.busy,
                                 label = { Text(gov) },
                             )
                         }
@@ -358,7 +369,7 @@ fun HardwareScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(led.name, style = MaterialTheme.typography.bodyMedium)
                                 Text(
                                     "trigger: ${led.trigger}",
@@ -479,7 +490,7 @@ fun HardwareScreen(
                 title = "LAN Clients (${state.lanClients.size})",
                 icon = Icons.Filled.Devices,
                 trailing = {
-                    IconButton(onClick = { vm.refreshLanClients() }) {
+                    IconButton(onClick = { vm.refreshLanClients() }, enabled = !state.busy) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh LAN clients")
                     }
                 },
@@ -494,7 +505,7 @@ fun HardwareScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(c.hostname.ifBlank { c.ip }, style = MaterialTheme.typography.bodySmall)
                                 Text(
                                     "${c.ip} · ${c.mac}",

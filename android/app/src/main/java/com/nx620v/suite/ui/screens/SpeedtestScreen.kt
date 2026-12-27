@@ -95,9 +95,15 @@ fun SpeedtestScreen(
                     icon = Icons.Filled.Speed,
                     trailing = {
                         if (st.phase.isNotBlank()) {
+                            val pillColor = when {
+                                st.running -> MaterialTheme.colorScheme.primary
+                                st.phase == "error" -> SignalPoor
+                                st.phase == "cancelled" -> SignalFair
+                                else -> SignalGood
+                            }
                             StatusPill(
                                 text = st.phase.uppercase(),
-                                color = if (st.running) MaterialTheme.colorScheme.primary else SignalGood,
+                                color = pillColor,
                             )
                         }
                     },
@@ -180,7 +186,10 @@ fun SpeedtestScreen(
                             FilledTonalButton(
                                 onClick = {
                                     runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(st.resultUrl)))
+                                        val uri = Uri.parse(st.resultUrl)
+                                        if (uri.scheme == "https" || uri.scheme == "http") {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                        }
                                     }
                                 },
                             ) {
@@ -235,7 +244,7 @@ fun SpeedtestScreen(
                             ) { Text("Install Ookla CLI 1.2.0 on Router") }
                         } else {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (st.running) {
+                                if (st.running && st.mode == "wan") {
                                     Button(
                                         onClick = { vm.cancelSpeedtest() },
                                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
@@ -244,7 +253,7 @@ fun SpeedtestScreen(
                                 } else {
                                     Button(
                                         onClick = { vm.runWanSpeedtest() },
-                                        enabled = !state.busy,
+                                        enabled = !state.busy && !st.running,
                                         modifier = Modifier.weight(1f),
                                     ) { Text("Start WAN Test") }
                                 }
@@ -258,12 +267,14 @@ fun SpeedtestScreen(
                                     FilterChip(
                                         selected = state.selectedOoklaServerId == null,
                                         onClick = { vm.selectOoklaServer(null) },
+                                        enabled = !st.running,
                                         label = { Text("Auto") },
                                     )
                                     state.ooklaServers.take(8).forEach { srv ->
                                         FilterChip(
                                             selected = state.selectedOoklaServerId == srv.id,
                                             onClick = { vm.selectOoklaServer(srv.id) },
+                                            enabled = !st.running,
                                             label = { Text("${srv.name} (${srv.location})") },
                                         )
                                     }
@@ -284,7 +295,7 @@ fun SpeedtestScreen(
                                 FilterChip(selected = lanStreams == n, onClick = { lanStreams = n }, label = { Text("$n streams") })
                             }
                         }
-                        if (st.running) {
+                        if (st.running && st.mode == "lan") {
                             Button(
                                 onClick = { vm.cancelSpeedtest() },
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
@@ -293,7 +304,7 @@ fun SpeedtestScreen(
                         } else {
                             FilledTonalButton(
                                 onClick = { vm.runLanSpeedtest(lanDuration, lanStreams) },
-                                enabled = !state.busy,
+                                enabled = !state.busy && !st.running,
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("Start LAN Burst (nx_speedd)") }
                         }
@@ -340,7 +351,10 @@ fun SpeedtestScreen(
                                     IconButton(
                                         onClick = {
                                             runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(h.resultUrl)))
+                                                val uri = Uri.parse(h.resultUrl)
+                                                if (uri.scheme == "https" || uri.scheme == "http") {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                                }
                                             }
                                         },
                                     ) {

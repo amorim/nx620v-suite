@@ -69,12 +69,14 @@ class TPLinkGdprClient(
     private var tokenId: String = ""
     private var loggedIn: Boolean = false
     private var sessionDepth: Int = 0
+    @Volatile private var sessionEpoch: Long = 0L
 
     val isLoggedIn: Boolean
         get() = synchronized(lock) { loggedIn }
 
     fun configure(host: String, password: String, username: String = "admin") {
         // Abort any in-flight HTTP call (e.g. timing out on an unreachable IP) before waiting for lock
+        sessionEpoch++
         httpClient.dispatcher.cancelAll()
         synchronized(lock) {
             this.host = sanitizeHost(host)
@@ -150,7 +152,8 @@ class TPLinkGdprClient(
 
         rsaN = nnMatch.groupValues[1]
         rsaE = eeMatch.groupValues[1]
-        seq = seqMatch.groupValues[1].toLong()
+        seq = seqMatch.groupValues[1].toLongOrNull()
+            ?: throw TPLinkApiException("Invalid seq number in getGDPRParm response")
         aesKey = TPLinkGdprCrypto.randomAsciiDigits(16)
         aesIv = TPLinkGdprCrypto.randomAsciiDigits(16)
         pwdHash = TPLinkGdprCrypto.md5Hex(username + password)
@@ -225,6 +228,7 @@ class TPLinkGdprClient(
         val tokMatch = Regex("""var\s+token\s*=\s*"([^"]+)"""").find(tokenPage)
         tokenId = tokMatch?.groupValues?.get(1).orEmpty()
         if (tokenId.isEmpty()) {
+            resetSessionLocked()
             throw TPLinkApiException("TokenID not found after login")
         }
         loggedIn = true
@@ -274,12 +278,13 @@ class TPLinkGdprClient(
      */
     fun <T> withSession(block: () -> T): T {
         synchronized(lock) {
+            val epoch = sessionEpoch
             sessionDepth++
             return try {
                 block()
             } finally {
                 sessionDepth = (sessionDepth - 1).coerceAtLeast(0)
-                if (sessionDepth == 0) {
+                if (sessionDepth == 0 && sessionEpoch == epoch) {
                     logoutLocked()
                 }
             }
@@ -308,8 +313,13 @@ class TPLinkGdprClient(
                     throw TPLinkApiException("Network error on $op $oid: ${e.message}", e)
                 }
             } catch (e: SessionExpiredException) {
-                loginLocked()
-                dmOnceLocked(oid, op, data)
+                if (isReadOnly) {
+                    loginLocked()
+                    dmOnceLocked(oid, op, data)
+                } else {
+                    resetSessionLocked()
+                    throw TPLinkApiException("Session expired during $op $oid (not retried): ${e.message}", e)
+                }
             }
         }
     }
@@ -369,14 +379,17 @@ class TPLinkGdprClient(
         val decrypted = try {
             TPLinkGdprCrypto.aesDecrypt(rawResp, aesKey, aesIv)
         } catch (e: Exception) {
-            throw SessionExpiredException("Response decrypt failed (session likely expired)")
+            if (op == "go" || op == "gl") {
+                throw SessionExpiredException("Response decrypt failed (session likely expired)")
+            }
+            throw TPLinkApiException("Response decrypt failed during $op $oid", e)
         }
 
         val root = runCatching { json.parseToJsonElement(decrypted).jsonObject }.getOrElse {
             throw TPLinkApiException("Malformed DM JSON for $op $oid: ${decrypted.take(160)}")
         }
         val errCode = root["errorcode"]?.jsonPrimitive?.intOrNull
-        if (errCode == 500 || errCode == 401 || errCode == 9805) {
+        if (errCode == 401 || errCode == 9805 || (errCode == 500 && (op == "go" || op == "gl"))) {
             throw SessionExpiredException("TP-Link errorcode=$errCode")
         }
 
@@ -484,7 +497,14 @@ class TPLinkGdprClient(
             var s = raw.trim()
             if (s.startsWith("http://", ignoreCase = true)) s = s.substring(7)
             else if (s.startsWith("https://", ignoreCase = true)) s = s.substring(8)
-            s = s.substringBefore("/").trim()
+            s = s.substringBefore("/").substringBefore("?").substringBefore("#").trim()
+            if ("@" in s) s = s.substringAfterLast("@").trim()
+            if (s.startsWith("[")) {
+                val end = s.indexOf(']')
+                if (end > 0) return s.substring(0, end + 1)
+            } else if (s.count { it == ':' } == 1) {
+                s = s.substringBefore(":").trim()
+            }
             return s
         }
 

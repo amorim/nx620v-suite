@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Visibility
@@ -159,6 +161,8 @@ fun StatusPill(
             color = color,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }
@@ -221,9 +225,11 @@ fun SignalSparkline(
                     } else {
                         path.lineTo(x, y)
                     }
+                } else {
+                    started = false
                 }
             }
-            if (started) {
+            if (!path.isEmpty) {
                 drawPath(path, color = color, style = Stroke(width = 4f, cap = StrokeCap.Round))
             }
         }
@@ -266,18 +272,21 @@ fun RouterSettingsDialog(
     onDismiss: () -> Unit,
     onSave: (RouterConfig) -> Unit,
 ) {
-    var host by remember { mutableStateOf(initial.host) }
-    var port by remember { mutableStateOf(initial.sshPort.toString()) }
-    var user by remember { mutableStateOf(initial.username) }
-    var pass by remember { mutableStateOf(initial.password) }
-    var poll by remember { mutableStateOf(initial.pollIntervalSec.toString()) }
+    var host by remember(initial) { mutableStateOf(initial.host) }
+    var port by remember(initial) { mutableStateOf(initial.sshPort.toString()) }
+    var user by remember(initial) { mutableStateOf(initial.username) }
+    var pass by remember(initial) { mutableStateOf(initial.password) }
+    var poll by remember(initial) { mutableStateOf(initial.pollIntervalSec.toString()) }
     var showPass by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Router Connection") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it },
@@ -346,7 +355,7 @@ fun RouterSettingsDialog(
                 onClick = {
                     onSave(
                         initial.copy(
-                            host = host.trim().ifEmpty { "192.168.1.1" },
+                            host = host.trim().ifEmpty { detectedGateway ?: "192.168.1.1" },
                             sshPort = port.toIntOrNull()?.coerceIn(1, 65535) ?: 22,
                             username = user.trim().ifEmpty { "admin" },
                             password = pass,
@@ -354,6 +363,7 @@ fun RouterSettingsDialog(
                         )
                     )
                 },
+                enabled = pass.isNotBlank(),
             ) {
                 Text("Connect")
             }

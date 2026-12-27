@@ -43,9 +43,11 @@ class SshBridge(
         private set
     @Volatile var lastError: String = ""
         private set
+    @Volatile private var configEpoch: Long = 0L
 
     fun configure(host: String, password: String, username: String = "admin", port: Int = 22) {
-        // Disconnect any in-flight session outside the lock so a stuck connect() aborts immediately
+        // Bump epoch and disconnect any in-flight session outside the lock so a stuck connect() aborts immediately
+        configEpoch++
         runCatching { channel?.disconnect() }
         runCatching { session?.disconnect() }
         synchronized(lock) {
@@ -92,7 +94,6 @@ class SshBridge(
         val cfg = Properties().apply {
             put("StrictHostKeyChecking", "no")
             put("PreferredAuthentications", "password,keyboard-interactive")
-            put("ConnectTimeout", "7000")
         }
         s.setConfig(cfg)
         s.setServerAliveInterval(15_000)
@@ -165,6 +166,7 @@ class SshBridge(
     }
 
     private fun ensureConnectedLocked() {
+        val startEpoch = configEpoch
         val ch = channel
         val s = session
         if (connected && s != null && s.isConnected && ch != null && ch.isConnected) {
@@ -173,26 +175,31 @@ class SshBridge(
         try {
             spawnLocked()
         } catch (exc: SshBridgeException) {
+            if (configEpoch != startEpoch) throw SshBridgeException("SSH configuration changed")
             lastError = exc.message.orEmpty()
             if (isAuthError(lastError)) throw exc
             if (api != null) {
                 try {
                     api.ensureSshEnabled(lifetimeSeconds = 7200, forceRestart = false)
                     Thread.sleep(600)
+                    if (configEpoch != startEpoch) throw SshBridgeException("SSH configuration changed")
                     try {
                         spawnLocked()
                         return
                     } catch (exc2: SshBridgeException) {
+                        if (configEpoch != startEpoch) throw SshBridgeException("SSH configuration changed")
                         if (isAuthError(exc2.message.orEmpty())) {
                             lastError = exc2.message.orEmpty()
                             throw exc2
                         }
                         api.ensureSshEnabled(lifetimeSeconds = 7200, forceRestart = true)
                         Thread.sleep(900)
+                        if (configEpoch != startEpoch) throw SshBridgeException("SSH configuration changed")
                         spawnLocked()
                         return
                     }
                 } catch (autoExc: Exception) {
+                    if (configEpoch != startEpoch) throw SshBridgeException("SSH configuration changed", autoExc)
                     lastError = "${exc.message} | auto-enable SSH: ${autoExc.message}"
                 }
             }
@@ -242,6 +249,10 @@ class SshBridge(
                     continue
                 }
                 if (endMarker in ln) {
+                    if (capturing) {
+                        val before = ln.substringBefore(endMarker)
+                        if (before.isNotEmpty()) collected.append(before).append('\n')
+                    }
                     return collected.toString()
                 }
                 if (capturing) {
@@ -326,6 +337,13 @@ class SshBridge(
                     continue
                 }
                 if (endMarker in ln) {
+                    if (capturing) {
+                        val before = ln.substringBefore(endMarker)
+                        if (before.isNotEmpty()) {
+                            collected.append(before).append('\n')
+                            onLine(before)
+                        }
+                    }
                     return collected.toString()
                 }
                 if (capturing) {
@@ -356,7 +374,6 @@ class SshBridge(
             Properties().apply {
                 put("StrictHostKeyChecking", "no")
                 put("PreferredAuthentications", "password,keyboard-interactive")
-                put("ConnectTimeout", minOf(timeoutMs, 6_000L).toString())
             }
         )
         var ch: com.jcraft.jsch.ChannelExec? = null
@@ -365,9 +382,12 @@ class SshBridge(
             ch = s.openChannel("exec") as com.jcraft.jsch.ChannelExec
             ch.setCommand(command)
             val inp = ch.inputStream
+            val err = ch.errStream
             ch.connect(minOf(timeoutMs.toInt(), 5_000))
             val out = StringBuilder()
             val buf = ByteArray(4096)
+            val errBuf = ByteArray(2048)
+            var closed = false
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline) {
                 while (inp.available() > 0) {
@@ -375,8 +395,23 @@ class SshBridge(
                     if (n <= 0) break
                     out.append(String(buf, 0, n, Charsets.UTF_8))
                 }
-                if (ch.isClosed) break
+                while (err.available() > 0) {
+                    val n = err.read(errBuf)
+                    if (n <= 0) break
+                }
+                if (ch.isClosed) {
+                    closed = true
+                    break
+                }
                 Thread.sleep(50)
+            }
+            while (inp.available() > 0) {
+                val n = inp.read(buf)
+                if (n <= 0) break
+                out.append(String(buf, 0, n, Charsets.UTF_8))
+            }
+            if (!closed) {
+                throw SshBridgeException("Ephemeral SSH command timed out (${timeoutMs / 1000}s)")
             }
             out.toString()
         } finally {

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.SimCard
@@ -89,11 +90,13 @@ fun CommsScreen(
                                 OutlinedButton(onClick = { vm.readSms(1) }, enabled = !state.busy) { Text("Outbox") }
                             }
                             if (state.smsOutput.isNotBlank()) {
-                                Text(
-                                    text = state.smsOutput,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = state.smsOutput,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
                             }
                         }
                     }
@@ -114,11 +117,13 @@ fun CommsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("Send USSD") }
                             if (state.ussdOutput.isNotBlank()) {
-                                Text(
-                                    text = state.ussdOutput,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = state.ussdOutput,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
                             }
                         }
                     }
@@ -129,12 +134,16 @@ fun CommsScreen(
                             FilledTonalButton(onClick = { vm.loadSimInfo() }, enabled = !state.busy) { Text("Refresh SIM") }
                             val sim = state.simInfo
                             if (sim != null) {
-                                Text("CPIN: ${sim.cpin}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                Text("ICCID: ${sim.iccid}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                Text("IMSI: ${sim.imsi}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                Text("IMEI: ${sim.imei}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                if (sim.mobileCli.isNotBlank()) {
-                                    Text(sim.mobileCli, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
+                                SelectionContainer {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("CPIN: ${sim.cpin}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                        Text("ICCID: ${sim.iccid}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                        Text("IMSI: ${sim.imsi}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                        Text("IMEI: ${sim.imei}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                        if (sim.mobileCli.isNotBlank()) {
+                                            Text(sim.mobileCli, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
                                 }
                             }
                         }

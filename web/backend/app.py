@@ -1435,7 +1435,7 @@ async def speedtest_servers_sync(req: SpeedtestInstallReq):
 async def speedtest_wan_start(req: SpeedtestWanStartReq):
     try:
         eff_server_id = None if (req.server_id is None or int(req.server_id) <= 0) else int(req.server_id)
-        res = speedtest_mgr.start_wan(server_id=eff_server_id, iface=req.iface, note=req.note)
+        res = await asyncio.to_thread(speedtest_mgr.start_wan, eff_server_id, req.iface, req.note)
         # Só persiste preferência de servidor após start_wan confirmar execução
         if eff_server_id is None:
             await asyncio.to_thread(db.set_settings, {"speedtest_last_server_json": ""})
@@ -1464,12 +1464,13 @@ async def speedtest_lan_start(req: WifiSpeedtestReq, request: Request):
             client_ip = request.client.host if request.client else ""
             det = await asyncio.to_thread(speedtest_service.detect_lan_client_interface, ssh_bridge, client_ip)
             eff_iface = det.get("iface") or "rai0"
-        res = speedtest_mgr.start_lan(
-            duration_secs=req.duration_secs,
-            streams=req.streams,
-            mode=req.mode,
-            iface=eff_iface,
-            note=req.note,
+        res = await asyncio.to_thread(
+            speedtest_mgr.start_lan,
+            req.duration_secs,
+            req.streams,
+            req.mode,
+            eff_iface,
+            req.note,
         )
         if det is not None and isinstance(res, dict):
             res["detected_lan"] = det
@@ -1617,12 +1618,13 @@ async def renew_ssh(restart: bool = Query(default=False)):
 
 @app.get("/api/hw/pcap", dependencies=[Depends(check_pin)])
 async def download_pcap(
-    interface: str = Query(default="ccmni2"),
+    interface: Optional[str] = Query(default=None),
     duration: int = Query(default=10, ge=1, le=60),
     bpf: str = Query(default=""),
 ):
-    data = await asyncio.to_thread(ssh_bridge.capture_pcap, interface, duration, bpf)
-    safe_iface = re.sub(r"[^A-Za-z0-9_.-]", "_", interface)
+    eff_iface = (interface or "").strip() or (state.telemetry or {}).get("wan_iface") or "ccmni2"
+    data = await asyncio.to_thread(ssh_bridge.capture_pcap, eff_iface, duration, bpf)
+    safe_iface = re.sub(r"[^A-Za-z0-9_.-]", "_", eff_iface)
     fname = f"nx620v_{safe_iface}_{int(time.time())}.pcap"
     return Response(content=data, media_type="application/vnd.tcpdump.pcap", headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
@@ -1903,7 +1905,7 @@ def _revert_all_mods() -> Dict[str, Any]:
         tr_errs = [
             f"{k}: {v.get('error')}"
             for k, v in (r_priv.get("tr181_results") or {}).items()
-            if isinstance(v, dict) and not v.get("ok", True)
+            if isinstance(v, dict) and (v.get("ok") is False or v.get("success") is False)
         ]
         steps["privacy"] = {
             "ok": bool(r_priv.get("ok", True)) and not tr_errs,
@@ -2180,7 +2182,10 @@ async def anatel_status():
 
 @app.post("/api/anatel/sync", dependencies=[Depends(check_pin)])
 async def anatel_sync(req: AnatelSyncReq):
-    return anatel_svc.start_sync_async(req.ufs)
+    try:
+        return anatel_svc.start_sync_async(req.ufs)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @app.get("/api/anatel/sites", dependencies=[Depends(check_pin)])

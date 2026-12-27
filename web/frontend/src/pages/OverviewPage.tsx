@@ -122,15 +122,19 @@ export const OverviewPage: React.FC = () => {
   const wc = (telemetry?.web?.serving_cells || [])[0];
   const rf = telemetry?.extra_rf || {};
 
-  const isEndc = Boolean(ca?.is_endc);
-  const is3gServing = srv?.rat != null && [2, 4, 5, 6].includes(srv.rat);
+  const isEndc = Boolean(ca?.is_endc) || telemetry?.rat_active === 13 || srv?.rat === 13;
+  const is3gServing = !isEndc && srv?.rat != null && [2, 4, 5, 6].includes(srv.rat);
+  const hasMatchingCa = Boolean(
+    ca?.active && (!is3gServing || (ca.carriers || []).some((c) => c.tech === 'UMTS' || c.tech === '3G'))
+  );
+  const effCa = hasMatchingCa ? ca : undefined;
   const techBadge = telemetry?.tech_badge || srv?.rat_name || telemetry?.rat_active_name || '--';
-  const bandHeadline = ca?.combo || srv?.band || '-';
-  const primaryRsrp = ca?.rf_rsrp != null && ca.rf_rsrp < 0 ? ca.rf_rsrp : (srv?.rsrp != null && srv.rsrp < 0 ? srv.rsrp : null);
-  const primaryRsrq = ca?.rf_rsrq != null ? ca.rf_rsrq : (srv?.rsrq ?? null);
-  const primarySinr = ca?.rf_sinr != null ? ca.rf_sinr : (srv?.sinr ?? null);
-  const primaryArfcn = ca?.rf_arfcn ?? srv?.arfcn ?? null;
-  const primaryPci = ca?.rf_pci ?? srv?.pci ?? null;
+  const bandHeadline = effCa?.combo || srv?.band || '-';
+  const primaryRsrp = effCa?.rf_rsrp != null && effCa.rf_rsrp < 0 ? effCa.rf_rsrp : (srv?.rsrp != null && srv.rsrp < 0 ? srv.rsrp : null);
+  const primaryRsrq = effCa?.rf_rsrq != null ? effCa.rf_rsrq : (srv?.rsrq ?? null);
+  const primarySinr = effCa?.rf_sinr != null ? effCa.rf_sinr : (srv?.sinr ?? null);
+  const primaryArfcn = isEndc ? (effCa?.rf_arfcn ?? null) : (effCa?.rf_arfcn ?? srv?.arfcn ?? null);
+  const primaryPci = isEndc ? (effCa?.rf_pci ?? null) : (effCa?.rf_pci ?? srv?.pci ?? null);
   const caSubheader = useMemo(() => {
     const parts: string[] = [];
     if (ca?.summary) {
@@ -198,15 +202,21 @@ export const OverviewPage: React.FC = () => {
   }, [rfStats]);
 
   const cellScore = useMemo<number | null>(() => {
-    if (!srv && primaryRsrp == null && primarySinr == null) return null;
+    if (!srv && primaryRsrp == null && primarySinr == null && primaryRsrq == null) return null;
     const validRsrp = primaryRsrp != null && primaryRsrp < 0 ? primaryRsrp : null;
+    if (is3gServing) {
+      const rScore = validRsrp !== null ? Math.max(0, Math.min(100, ((validRsrp + 115) / 45) * 100)) : null;
+      const eScore = primaryRsrq != null ? Math.max(0, Math.min(100, ((primaryRsrq + 20) / 16) * 100)) : null;
+      if (rScore !== null && eScore !== null) return Math.round(rScore * 0.65 + eScore * 0.35);
+      return rScore !== null ? Math.round(rScore) : eScore !== null ? Math.round(eScore) : null;
+    }
     const validSinr = primarySinr != null ? primarySinr : null;
     if (validRsrp === null && validSinr === null) return null;
     const rScore = validRsrp !== null ? Math.max(0, Math.min(100, ((validRsrp + 125) / 50) * 100)) : null;
     const sScore = validSinr !== null ? Math.max(0, Math.min(100, ((validSinr + 5) / 30) * 100)) : null;
     if (rScore !== null && sScore !== null) return Math.round(rScore * 0.6 + sScore * 0.4);
     return Math.round((rScore ?? sScore) as number);
-  }, [primaryRsrp, primarySinr, srv]);
+  }, [is3gServing, primaryRsrp, primaryRsrq, primarySinr, srv]);
 
   const isRegistered =
     Boolean(telemetry?.ipv4) ||
@@ -336,7 +346,7 @@ export const OverviewPage: React.FC = () => {
         up: Boolean(ep.up),
       }))
     : [
-        { id: 'lan1', label: 'LAN 1', sub: '1G', up: Boolean(sys.ports?.eth0?.up) },
+        { id: 'lan1', label: 'LAN 1', sub: '1G', up: false },
         { id: 'lan2', label: 'LAN 2', sub: '1G', up: false },
         { id: 'eth1', label: '2.5G', sub: '2.5G', up: Boolean(sys.ports?.eth1?.up) },
       ];
@@ -446,7 +456,7 @@ export const OverviewPage: React.FC = () => {
                 )}
               </Stack>
               <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 0.5, mb: 0.25 }}>
-                {ca?.carriers && ca.carriers.length > 0 && ca.carriers.map((car, ci) => (
+                {effCa?.carriers && effCa.carriers.length > 0 && effCa.carriers.map((car, ci) => (
                   <Chip
                     key={`${car.label}-${ci}`}
                     size="small"
@@ -460,10 +470,10 @@ export const OverviewPage: React.FC = () => {
                     }}
                   />
                 ))}
-                {ca?.total_dl_bw_mhz != null && (
+                {effCa?.total_dl_bw_mhz != null && (
                   <Chip
                     size="small"
-                    label={`= ${ca.total_dl_bw_mhz} MHz${ca.carrier_count && ca.carrier_count > 1 ? ` · ${ca.carrier_count}CC` : ''}`}
+                    label={`= ${effCa.total_dl_bw_mhz} MHz${effCa.carrier_count && effCa.carrier_count > 1 ? ` · ${effCa.carrier_count}CC` : ''}`}
                     sx={{
                       height: 19,
                       fontSize: '0.67rem',
@@ -476,17 +486,17 @@ export const OverviewPage: React.FC = () => {
                 )}
               </Stack>
               <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont, display: 'block' }}>
-                {srv || ca?.active
-                  ? `${isEndc && ca?.rf_band ? `${ca.rf_band} · ` : ''}${is3gServing ? 'UARFCN' : 'ARFCN'} ${primaryArfcn ?? '-'} · ${is3gServing ? 'PSC' : 'PCI'} ${primaryPci ?? '-'} · ${srv?.operator || '-'}`
+                {srv || effCa?.active
+                  ? `${isEndc && effCa?.rf_band ? `${effCa.rf_band} · ` : ''}${is3gServing ? 'UARFCN' : 'ARFCN'} ${primaryArfcn ?? '-'} · ${is3gServing ? 'PSC' : 'PCI'} ${primaryPci ?? '-'} · ${srv?.operator || '-'}`
                   : (telemetry?.cereg_raw || '--').split('\n')[0]}
               </Typography>
-              {isEndc && ca?.anchor_band && (
+              {isEndc && effCa?.anchor_band && (
                 <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont, display: 'block', fontSize: '0.68rem' }}>
-                  Anchor {ca.anchor_band}
-                  {ca.anchor_bw_mhz != null ? ` (${ca.anchor_bw_mhz}M)` : ''}
-                  {ca.anchor_pci != null ? ` · PCI ${ca.anchor_pci}` : ''}
-                  {ca.anchor_rsrp != null ? ` · RSRP ${ca.anchor_rsrp}` : ''}
-                  {ca.anchor_sinr != null ? ` · SINR ${ca.anchor_sinr}` : ''}
+                  Anchor {effCa.anchor_band}
+                  {effCa.anchor_bw_mhz != null ? ` (${effCa.anchor_bw_mhz}M)` : ''}
+                  {effCa.anchor_pci != null ? ` · PCI ${effCa.anchor_pci}` : ''}
+                  {effCa.anchor_rsrp != null ? ` · RSRP ${effCa.anchor_rsrp}` : ''}
+                  {effCa.anchor_sinr != null ? ` · SINR ${effCa.anchor_sinr}` : ''}
                 </Typography>
               )}
               <LinearProgress

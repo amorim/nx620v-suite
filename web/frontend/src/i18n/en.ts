@@ -157,7 +157,7 @@ const en = {
   wifi: {
     readFull: 'Read Wi-Fi State',
     tr181FallbackWarn:
-      'TR-181 warning ({{error}}): showing live ON/OFF and channel state via SSH. To save persistent changes, log out of other 192.168.1.1 web sessions.',
+      'TR-181 warning ({{error}}): showing live ON/OFF and channel state via SSH. To save persistent changes, log out of other router web sessions.',
     ssid24: '2.4 GHz Network (ra0)',
     ssid5: '5 GHz Network (rai0)',
     ssidName: 'SSID',
@@ -523,7 +523,7 @@ const en = {
   speedtest: {
     title: 'Speedtest',
     subtitle: 'Direct Quectel WAN (Ookla CLI on router) and LAN Wi-Fi throughput testing',
-    boostBanner: 'Auto-boost active on every test: CPU locked at 2.0 GHz (performance) + Fan at TURBO (100%), automatically restored afterward.',
+    boostBanner: 'Auto-boost active on every test: CPU locked to performance governor + Fan at TURBO (100%), automatically restored afterward.',
     wanTitle: 'WAN — Quectel Modem (Ookla CLI)',
     wanSubtitle: 'Runs directly inside NX620v bound to the cellular interface (zero Wi-Fi/PC bottleneck)',
     lanTitle: 'LAN — Wi-Fi / Local (nx_speedd)',
@@ -564,7 +564,7 @@ const en = {
     startLan: 'Start LAN Test',
     cancelBtn: 'Cancel',
     runningOther: 'Another test is already running',
-    phasePreparing: 'Preparing (CPU 2 GHz + Fan TURBO)...',
+    phasePreparing: 'Preparing (performance governor + Fan TURBO)...',
     phasePing: 'Measuring latency (Ping)...',
     phaseDownload: 'Testing Download...',
     phaseUpload: 'Testing Upload...',

@@ -59,20 +59,25 @@ fun EsimScreen(
             onDismissRequest = { editingNick = null },
             title = { Text("Profile Nickname") },
             text = {
+                val byteLen = nick.trim().toByteArray(Charsets.UTF_8).size
                 OutlinedTextField(
                     value = nick,
                     onValueChange = { nick = it },
-                    label = { Text("Nickname (max 64 bytes)") },
+                    label = { Text("Nickname ($byteLen/64 bytes)") },
+                    isError = byteLen > 64,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
             dismissButton = { TextButton(onClick = { editingNick = null }) { Text("Cancel") } },
             confirmButton = {
-                Button(onClick = {
-                    vm.setEsimNickname(prof.iccid, nick)
-                    editingNick = null
-                }) { Text("Save") }
+                Button(
+                    onClick = {
+                        vm.setEsimNickname(prof.iccid, nick)
+                        editingNick = null
+                    },
+                    enabled = !state.busy && nick.trim().toByteArray(Charsets.UTF_8).size <= 64,
+                ) { Text("Save") }
             },
         )
     }
@@ -105,7 +110,7 @@ fun EsimScreen(
                         vm.deleteEsimProfile(prof.iccid, last4)
                         deletingProf = null
                     },
-                    enabled = last4 == prof.iccid.takeLast(4),
+                    enabled = !state.busy && last4 == prof.iccid.takeLast(4),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                 ) { Text("Delete") }
             },
@@ -140,8 +145,9 @@ fun EsimScreen(
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                     )
-                    esim.memory?.let { mem ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val mem = esim.memory
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (mem != null) {
                             MetricTile(
                                 label = "Free NVM",
                                 value = String.format(Locale.US, "%.1f", mem.freeNvmBytes / 1024.0),
@@ -154,12 +160,12 @@ fun EsimScreen(
                                 unit = if (mem.freeRamBytes >= 0L) "KB" else "",
                                 modifier = Modifier.weight(1f),
                             )
-                            MetricTile(
-                                label = "Profiles",
-                                value = esim.profiles.size.toString(),
-                                modifier = Modifier.weight(1f),
-                            )
                         }
+                        MetricTile(
+                            label = "Profiles",
+                            value = esim.profiles.size.toString(),
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }

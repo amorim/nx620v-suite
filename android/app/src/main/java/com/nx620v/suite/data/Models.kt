@@ -24,7 +24,7 @@ data class CellInfo(
 data class CaCarrierInfo(
     val label: String,
     val role: String,
-    val tech: String, // "LTE" or "NR"
+    val tech: String, // "LTE", "NR", or "3G"
     val isPcc: Boolean,
     val band: String,
     val pci: Int? = null,
@@ -32,6 +32,8 @@ data class CaCarrierInfo(
     val freqMhz: Double? = null,
     val dlBwMhz: Double? = null,
     val ulBwMhz: Double? = null,
+    val dlState: Int? = null,
+    val ulState: Int? = null,
     val scsKhz: Int? = null,
     val rsrp: Double? = null,
     val rsrq: Double? = null,
@@ -54,9 +56,11 @@ data class CaInfo(
     val isCa: Boolean = false,
     val isEndc: Boolean = false,
     val carrierCount: Int = 0,
+    val activeCarrierCount: Int = 0,
     val combo: String = "",
     val summary: String = "",
     val totalDlBwMhz: Double? = null,
+    val activeDlBwMhz: Double? = null,
     val totalUlBwMhz: Double? = null,
     val cqi: Int? = null,
     val ri: Int? = null,
@@ -428,7 +432,7 @@ data class OoklaServer(
 data class SpeedtestLiveState(
     val running: Boolean = false,
     val mode: String = "", // "wan" or "lan"
-    val phase: String = "", // "init", "ping", "download", "upload", "done", "error"
+    val phase: String = "", // "init", "ping", "download", "upload", "done", "cancelled", "error"
     val progress: Float = 0f,
     val liveMbps: Double? = null,
     val pingMs: Double? = null,

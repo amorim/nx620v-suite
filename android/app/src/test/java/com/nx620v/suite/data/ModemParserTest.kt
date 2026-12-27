@@ -36,12 +36,14 @@ class ModemParserTest {
     @Test
     fun parseEdmfappCaExtractsComboRankAndModulation() {
         // Real Vivo 5G SA n78 100 MHz + NR SCC 1 n40 80 MHz capture (SCS numerology at vals[21]=1 -> 30 kHz)
+        // Includes the 3-int header line `+EDMFAPP: 6,4,11,0,1` which must be ignored (never parsed as W11!).
         val caRaw = """
+            +EDMFAPP: 6,4,11,0,1
             +EDMFAPP: 6,4,"NR PCC",78,350,636666,11,11,4,2,3,4,0,4,24,27,18,0,0,15,0,285,0,0,1
             +EDMFAPP: 6,4,"NR SCC 1",2,0,40,497,472850,9,9
         """.trimIndent()
         val measRaw = """
-            +EDMFAPP: 6,10,"NR PCC",1,0,-72,62,24,4,0,-90,15,0,74,-70
+            +EDMFAPP: 6,10,"NR PCC",105,3,-89,75,65,0,18,-86,18,-89,87,-70
         """.trimIndent()
         val ca = ModemRepository.parseEdmfappCa(caRaw, measRaw)
         assertTrue(ca.active)
@@ -57,12 +59,50 @@ class ModemParserTest {
         assertEquals(285, ca.dlPrb)
         assertEquals(18, ca.txPwr)
         assertEquals(30, ca.scsKhz)
+        assertEquals(-81.0, ca.rfRsrp!!, 0.1)
+        assertEquals(-10.5, ca.rfRsrq!!, 0.1)
+        assertEquals(20.5, ca.rfSinr!!, 0.1)
+    }
+
+    @Test
+    fun parseEdmfappEndcRealCaptureIgnoresBogus610FieldsAndTracksDlState() {
+        // Real NX620v 5G NSA EN-DC capture from rat_sweep_results.json:
+        // - LTE SCC 1/2 are deactivated (dl_state=1, rssi=-140, rsrp_idx=1, rsrq_idx=-1) and 6,10 puts bogus 4 in vals[1]
+        // - NR PCC 6,10 puts 0 in vals[5] (not RI) and 17 in vals[8] (not CQI)
+        val caRaw = """
+            +EDMFAPP: 6,4,13,3,1
+            +EDMFAPP: 6,4,"LTE PCC",3,395,1750,5,5,1,1,1,4,0,2,0,23,-15,4,1,9,0,0,255,255,255,255
+            +EDMFAPP: 6,4,"LTE SCC 1",1,0,7,210,3350,5,255,2,255,4,255,50,255,5,255,255,4,0,255,0,0,255,255,255,255
+            +EDMFAPP: 6,4,"LTE SCC 2",1,0,28,210,9510,3,255,0,255,0,255,0,255,0,255,255,4,0,255,0,0,255,255,255,255
+            +EDMFAPP: 6,4,"NR PCC",78,230,628704,11,11,2,1,1,4,2,2,0,26,-14,0,0,7,0,8,11,11,1,1
+        """.trimIndent()
+        val measRaw = """
+            +EDMFAPP: 6,10,3,1
+            +EDMFAPP: 6,10,"LTE PCC",106,2,50,22,71,-72
+            +EDMFAPP: 6,10,"LTE SCC 1",155,4,1,-1,7,-140
+            +EDMFAPP: 6,10,"LTE SCC 2",155,0,1,-1,7,-140
+            +EDMFAPP: 6,10,"NR PCC",101,2,-88,76,65,2,16,-85,17,-88,81,-67
+        """.trimIndent()
+        val ca = ModemRepository.parseEdmfappCa(caRaw, measRaw)
+        assertTrue(ca.isEndc)
+        assertEquals(4, ca.carrierCount)
+        assertEquals(2, ca.activeCarrierCount)
+        assertEquals(150.0, ca.totalDlBwMhz!!, 0.1)
+        assertEquals(120.0, ca.activeDlBwMhz!!, 0.1)
+        assertEquals(2, ca.ri)
+        assertEquals(7, ca.cqi)
+        val scc1 = ca.carriers.first { it.label == "LTE SCC 1" }
+        assertEquals(1, scc1.dlState)
+        assertEquals(null, scc1.ri)
+        assertEquals(null, scc1.rsrp)
     }
 
     @Test
     fun parseEdmfappCaEndcPrioritizesNrPccAndFixesScs120Bug() {
         // Real EN-DC capture (LTE B3+B1+B7 + NR n78 100 MHz, vals[10]=4 MUST NOT become 120 kHz!)
+        // Includes the 3-int header line `+EDMFAPP: 6,4,13,3,1` which must be ignored (never parsed as W13!).
         val caRaw = """
+            +EDMFAPP: 6,4,13,3,1
             +EDMFAPP: 6,4,"LTE PCC",3,47,1450,5,5,2,1,1,3,0,0,14,19,12,0,0,11,0,65
             +EDMFAPP: 6,4,"LTE SCC 1",2,0,1,47,300,4,4
             +EDMFAPP: 6,4,"LTE SCC 2",2,0,7,47,3150,4,4
@@ -89,8 +129,9 @@ class ModemParserTest {
 
     @Test
     fun parseEdmfappCaAndEcellSupport3gUmts() {
-        val ca = ModemRepository.parseEdmfappCa("+EDMFAPP: 6,4,5,224,4379,0,0")
+        val ca = ModemRepository.parseEdmfappCa("+EDMFAPP: 6,4,2,0,0\n+EDMFAPP: 6,4,5,224,4379,0,0")
         assertTrue(ca.active)
+        assertEquals(1, ca.carrierCount)
         assertEquals("W5", ca.combo)
         assertEquals(5.0, ca.totalDlBwMhz!!, 0.1)
         assertEquals("3G+ (HSPA+)", ModemRepository.resolveTechBadge(6, ca))
@@ -101,20 +142,46 @@ class ModemParserTest {
         assertEquals(875.8, ecell[0].freqMhz!!, 0.1)
         assertEquals(-80.0, ecell[0].rsrp!!, 0.1)
         assertEquals(-6.0, ecell[0].rsrq!!, 0.1)
+
+        // Verify 3G RSCP fallback formula (-121 + v6) against real T750 capture (v6=49 -> -72 dBm)
+        val ecellFb = ModemRepository.parseEcell("""+ECELL: 1,2,"00201F1DA","9EA5",724,10,224,49,38,0,0,,,,,4379""")
+        assertEquals(-72.0, ecellFb[0].rsrp!!, 0.1)
+        assertEquals(-5.5, ecellFb[0].rsrq!!, 0.1)
     }
 
     @Test
     fun parsePhysicalEthernetPortsDecodesRtl8367sAndEth1State() {
-        val phy = "0 1 0 0 0\n0 2 0 0 0\n0 1 0 0 0\n"
-        val br = "port=1 dev=eth0.3\nport=2 dev=eth0.4\n"
+        // Real unplugged NX620v format captured live from /proc/rtl8367s/phy_status & hw_bridge
+        val phyDown = "0 0 0 0 0\n10M 10M 10M 10M 10M\nHD HD HD HD HD\n"
+        val realBr = """
+            port=0 dev=eth0.2 group=-1
+            port=1 dev=eth0.3 group=37
+            port=2 dev=eth0.4 group=37
+            port=3 dev=eth0.5 group=-1
+            port=4 dev=eth0.6 group=-1
+        """.trimIndent()
+        val portsDown = ModemRepository.parsePhysicalEthernetPorts(phyDown, realBr, "")
+        assertEquals(3, portsDown.size)
+        assertEquals("LAN 1", portsDown[0].name)
+        assertFalse(portsDown[0].linkUp)
+        assertEquals("LAN 2", portsDown[1].name)
+        assertFalse(portsDown[1].linkUp)
+        assertEquals("2.5G", portsDown[2].name)
+        assertFalse(portsDown[2].linkUp)
+
+        // Active string-encoded speeds (1000M / FD) and 2.5G eth1
+        val phyUp = "0 1 1 0 0\n10M 1000M 100M 10M 10M\nHD FD HD HD HD\n"
         val eth1 = "link:1\nspeed:2500\nduplex:1\n"
-        val ports = ModemRepository.parsePhysicalEthernetPorts(phy, br, eth1)
+        val ports = ModemRepository.parsePhysicalEthernetPorts(phyUp, realBr, eth1)
         assertEquals(3, ports.size)
         assertEquals("LAN 1", ports[0].name)
         assertTrue(ports[0].linkUp)
         assertEquals("1000Mb/s", ports[0].speed)
+        assertEquals("Full", ports[0].duplex)
         assertEquals("LAN 2", ports[1].name)
-        assertFalse(ports[1].linkUp)
+        assertTrue(ports[1].linkUp)
+        assertEquals("100Mb/s", ports[1].speed)
+        assertEquals("Half", ports[1].duplex)
         assertEquals("2.5G", ports[2].name)
         assertTrue(ports[2].linkUp)
         assertEquals("2500Mb/s", ports[2].speed)

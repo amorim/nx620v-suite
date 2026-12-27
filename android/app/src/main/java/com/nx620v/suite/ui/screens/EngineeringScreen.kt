@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
@@ -78,6 +79,7 @@ fun EngineeringScreen(
                                             atCmd = preset
                                             vm.sendAtCommand(preset)
                                         },
+                                        enabled = !state.busy,
                                         label = { Text(preset, style = MaterialTheme.typography.labelSmall) },
                                     )
                                 }
@@ -196,11 +198,13 @@ private fun TerminalOutputBox(text: String) {
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Text(
-            text = text,
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(12.dp),
-        )
+        SelectionContainer {
+            Text(
+                text = text,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(12.dp),
+            )
+        }
     }
 }

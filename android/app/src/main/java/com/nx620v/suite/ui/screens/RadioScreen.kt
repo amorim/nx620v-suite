@@ -60,14 +60,14 @@ fun RadioScreen(
     vm: MainViewModel,
 ) {
     val t = state.telemetry
-    var selectedLte by remember { mutableStateOf(RfCalc.SUPPORTED_LTE_BANDS.toSet()) }
-    var selectedNr by remember { mutableStateOf(RfCalc.SUPPORTED_NR_BANDS.toSet()) }
-    var initializedBands by remember { mutableStateOf(false) }
+    var selectedLte by remember(state.config.host) { mutableStateOf(RfCalc.SUPPORTED_LTE_BANDS.toSet()) }
+    var selectedNr by remember(state.config.host) { mutableStateOf(RfCalc.SUPPORTED_NR_BANDS.toSet()) }
+    var initializedBands by remember(state.config.host) { mutableStateOf(false) }
 
-    var tech3g by remember { mutableStateOf(true) }
-    var tech4g by remember { mutableStateOf(true) }
-    var tech5g by remember { mutableStateOf(true) }
-    var initializedRat by remember { mutableStateOf(false) }
+    var tech3g by remember(state.config.host) { mutableStateOf(true) }
+    var tech4g by remember(state.config.host) { mutableStateOf(true) }
+    var tech5g by remember(state.config.host) { mutableStateOf(true) }
+    var initializedRat by remember(state.config.host) { mutableStateOf(false) }
 
     LaunchedEffect(t.bands) {
         if (!initializedBands && t.bands != null) {
@@ -120,7 +120,8 @@ fun RadioScreen(
     ) {
         // RAT Technology Checkboxes & 5G SA Toggle
         item {
-            val saOn = t.e5gSaEnabled ?: true
+            val saKnown = t.e5gSaEnabled != null
+            val saOn = t.e5gSaEnabled == true
             val ratSelection = ModemRepository.techsToRatKey(tech3g, tech4g, tech5g)
             SectionCard(
                 title = "Technologies (RAT) & 5G",
@@ -167,10 +168,10 @@ fun RadioScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("5G SA (Standalone)", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = if (saOn) {
-                                "Active (${t.e5gOptName})"
-                            } else {
-                                "Disabled — 5G operates in NSA (EN-DC) mode"
+                            text = when {
+                                !saKnown -> "Reading modem 5G state..."
+                                saOn -> "Active (${t.e5gOptName})"
+                                else -> "Disabled — 5G operates in NSA (EN-DC) mode"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -179,7 +180,7 @@ fun RadioScreen(
                     Switch(
                         checked = saOn,
                         onCheckedChange = { vm.set5gSaEnabled(it) },
-                        enabled = !state.busy,
+                        enabled = !state.busy && saKnown,
                     )
                 }
             }
@@ -223,7 +224,7 @@ fun RadioScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { vm.applyBandLock(selectedLte.sorted(), selectedNr.sorted()) },
-                        enabled = !state.busy && (selectedLte.isNotEmpty() || selectedNr.isNotEmpty()),
+                        enabled = !state.busy && selectedLte.isNotEmpty() && selectedNr.isNotEmpty(),
                     ) {
                         Text("Apply Bands")
                     }
@@ -232,6 +233,7 @@ fun RadioScreen(
                             selectedLte = RfCalc.SUPPORTED_LTE_BANDS.toSet()
                             selectedNr = RfCalc.SUPPORTED_NR_BANDS.toSet()
                         },
+                        enabled = !state.busy,
                     ) {
                         Text("Select All")
                     }
@@ -303,17 +305,17 @@ fun RadioScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = nrBandText,
                         onValueChange = { nrBandText = it.filter(Char::isDigit) },
                         label = { Text("NR Band (e.g. 78)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(15, 30).forEach { s ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(15, 30, 60, 120).forEach { s ->
                             FilterChip(selected = nrScs == s, onClick = { nrScs = s }, label = { Text("${s}kHz") })
                         }
                     }

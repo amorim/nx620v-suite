@@ -465,7 +465,7 @@ class SystemSuitesService:
 
     def pdn_action(self, action: str, apn: str = "zap.vivo.com.br", ip_type: int = 1) -> Dict[str, Any]:
         safe_apn = re.sub(r"[^A-Za-z0-9._-]", "", apn or "").strip()
-        if not safe_apn:
+        if action in ("start", "stop", "status") and not safe_apn:
             raise ValueError("APN inválida ou vazia.")
         ipt = int(ip_type)
         if ipt not in (1, 2, 3):

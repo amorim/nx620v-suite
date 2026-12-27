@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Devices
@@ -39,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.nx620v.suite.data.WifiRadioInfo
 import com.nx620v.suite.data.WifiRepository
@@ -70,18 +73,25 @@ fun WifiScreen(
         var hidden by remember(radio.iface) { mutableStateOf(radio.hidden) }
         var autoCh by remember(radio.iface) { mutableStateOf(radio.autoChannel) }
         var chText by remember(radio.iface) { mutableStateOf(radio.channel?.toString().orEmpty()) }
-        var bw by remember(radio.iface) { mutableStateOf(radio.bandwidth.ifBlank { if (radio.iface == "rai0") "80MHz" else "40MHz" }) }
+        var bw by remember(radio.iface) {
+            val initBw = radio.bandwidth.ifBlank { if (radio.iface == "rai0") "80MHz" else "40MHz" }
+            mutableStateOf(if (initBw == "160MHz") "80MHz" else initBw)
+        }
         val bwChoices = if (radio.iface == "rai0") listOf("20MHz", "40MHz", "80MHz") else listOf("20MHz", "40MHz")
         AlertDialog(
             onDismissRequest = { editingRadio = null },
             title = { Text("Edit ${radio.band} Radio") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     OutlinedTextField(value = ssid, onValueChange = { ssid = it }, label = { Text("SSID") }, singleLine = true)
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
                         label = { Text("New Password (optional)") },
+                        visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                     )
                     Row(
@@ -191,7 +201,7 @@ fun WifiScreen(
                     ) { Text("Apply 160 MHz (Ch $selected160Ch)") }
                     OutlinedButton(
                         onClick = { vm.revertWifi160Mhz() },
-                        enabled = !state.busy,
+                        enabled = !state.busy && !b2.applying,
                     ) { Text("Revert 80M") }
                 }
             }
@@ -203,7 +213,7 @@ fun WifiScreen(
                 title = "Radios & SSIDs",
                 icon = Icons.Filled.Wifi,
                 trailing = {
-                    IconButton(onClick = { vm.refreshWifi() }) {
+                    IconButton(onClick = { vm.refreshWifi() }, enabled = !state.busy) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh Wi-Fi")
                     }
                 },
@@ -232,7 +242,7 @@ fun WifiScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = { editingRadio = radio }) {
+                            IconButton(onClick = { editingRadio = radio }, enabled = !state.busy) {
                                 Icon(Icons.Filled.Edit, contentDescription = "Edit SSID")
                             }
                             Switch(
@@ -293,7 +303,7 @@ fun WifiScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(c.mac, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                                 Text("${c.band} ${c.standard}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
