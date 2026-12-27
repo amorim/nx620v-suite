@@ -40,10 +40,15 @@ RAT_CODES: Dict[str, int] = {
     "3g": 1,
     "4g": 3,
     "4g3g": 5,
+    "3g4g": 5,
     "5g": 15,
+    "5g3g": 17,
+    "3g5g": 17,
     "5g4g": 19,
     "4g5g": 19,
-    "auto": 22,
+    "5g4g3g": 21,
+    "3g4g5g": 21,
+    "auto": 21,
 }
 
 # RATs reportados em +ERAT (1º campo) e +ECELL (campo 0)

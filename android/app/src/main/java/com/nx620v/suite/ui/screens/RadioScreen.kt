@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.nx620v.suite.core.RfCalc
+import com.nx620v.suite.data.ModemRepository
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.DangerConfirmDialog
@@ -62,11 +64,27 @@ fun RadioScreen(
     var selectedNr by remember { mutableStateOf(RfCalc.SUPPORTED_NR_BANDS.toSet()) }
     var initializedBands by remember { mutableStateOf(false) }
 
+    var tech3g by remember { mutableStateOf(true) }
+    var tech4g by remember { mutableStateOf(true) }
+    var tech5g by remember { mutableStateOf(true) }
+    var initializedRat by remember { mutableStateOf(false) }
+
     LaunchedEffect(t.bands) {
         if (!initializedBands && t.bands != null) {
             selectedLte = t.bands.lte.toSet().ifEmpty { RfCalc.SUPPORTED_LTE_BANDS.toSet() }
             selectedNr = t.bands.nr.toSet().ifEmpty { RfCalc.SUPPORTED_NR_BANDS.toSet() }
             initializedBands = true
+        }
+    }
+
+    LaunchedEffect(t.ratPref) {
+        if (!initializedRat && t.ratPref != null) {
+            ModemRepository.ratPrefToTechs(t.ratPref)?.let { (u, l, n) ->
+                tech3g = u
+                tech4g = l
+                tech5g = n
+                initializedRat = true
+            }
         }
     }
 
@@ -100,18 +118,45 @@ fun RadioScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // RAT & 5G SA Toggle
+        // RAT Technology Checkboxes & 5G SA Toggle
         item {
             val saOn = t.e5gSaEnabled ?: true
+            val ratSelection = ModemRepository.techsToRatKey(tech3g, tech4g, tech5g)
             SectionCard(
-                title = "RAT & 5G Mode",
+                title = "Technologies (RAT) & 5G",
                 icon = Icons.Filled.NetworkCell,
                 trailing = { StatusPill(t.ratPrefName, MaterialTheme.colorScheme.primary) },
             ) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("auto" to "Auto", "5g4g" to "5G+4G", "5g" to "5G Only", "4g" to "4G Only", "3g" to "3G Only").forEach { (key, label) ->
-                        FilledTonalButton(onClick = { vm.setRat(key) }, enabled = !state.busy) { Text(label) }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = tech5g, onCheckedChange = { tech5g = it })
+                        Text("5G", style = MaterialTheme.typography.bodyMedium)
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = tech4g, onCheckedChange = { tech4g = it })
+                        Text("4G", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = tech3g, onCheckedChange = { tech3g = it })
+                        Text("3G", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (tech5g && !tech4g) {
+                    Text(
+                        text = "5G without 4G operates in 5G SA (Standalone) only — NSA requires a 4G anchor.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Button(
+                    onClick = { ratSelection?.let { (key, _) -> vm.setRat(key) } },
+                    enabled = !state.busy && ratSelection != null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(ratSelection?.let { "Apply ${it.second}" } ?: "Select at least 1 technology")
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 Row(

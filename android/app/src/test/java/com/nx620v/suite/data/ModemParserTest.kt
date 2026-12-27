@@ -121,6 +121,26 @@ class ModemParserTest {
     }
 
     @Test
+    fun ratTechnologyCheckboxesMapAllSevenCombinations() {
+        val cases = listOf(
+            Triple(true, false, false) to ("3g" to 1),
+            Triple(false, true, false) to ("4g" to 3),
+            Triple(true, true, false) to ("4g3g" to 5),
+            Triple(false, false, true) to ("5g" to 15),
+            Triple(true, false, true) to ("5g3g" to 17),
+            Triple(false, true, true) to ("5g4g" to 19),
+            Triple(true, true, true) to ("auto" to 21),
+        )
+        for ((techs, expected) in cases) {
+            val (key, _) = ModemRepository.techsToRatKey(techs.first, techs.second, techs.third)!!
+            assertEquals(expected.first, key)
+            assertEquals(expected.second, ModemRepository.RAT_CODES[key])
+            assertEquals(techs, ModemRepository.ratPrefToTechs(expected.second))
+        }
+        assertEquals(null, ModemRepository.techsToRatKey(false, false, false))
+    }
+
+    @Test
     fun parseFanGearFromTpLedMatchesRealColumnFormat() {
         val gear0 = "FAN0 0 0 0 0 1\nFAN1 0 0 0 0 0\nFAN2 0 0 0 0 0"
         val gear1 = "FAN0 0 0 0 0 0\nFAN1 0 0 0 0 1\nFAN2 0 0 0 0 0"

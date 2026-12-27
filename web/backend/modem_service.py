@@ -38,10 +38,15 @@ RAT_CODES: Dict[str, int] = {
     "3g": 1,
     "4g": 3,
     "4g3g": 5,
+    "3g4g": 5,
     "5g": 15,
+    "5g3g": 17,
+    "3g5g": 17,
     "5g4g": 19,
     "4g5g": 19,
-    "auto": 22,
+    "5g4g3g": 21,
+    "3g4g5g": 21,
+    "auto": 21,
 }
 
 # Códigos 3GPP AcT / RAT ativo reportados em +ECELL e no 1º campo de +ERAT
@@ -2054,18 +2059,25 @@ class ModemService:
         outs = self.ssh.at_batch(cmds, sleep_after=sleeps)
         web_out = None
         if persist_web:
+            # Só persiste no TR-181 para modos nativos do firmware TP-Link (evita sobrescrever combos como 5G+3G ou 4G+3G)
             m = {
                 "3g": "3G Only",
                 "4g": "4G Only",
                 "5g": "5G Only",
-                "4g5g": "5G Preferred",
-                "5g4g": "5G Preferred",
                 "auto": "5G Preferred",
+                "5g4g3g": "5G Preferred",
+                "3g4g5g": "5G Preferred",
             }
             if key in m:
                 web_out = self.api.set_network_mode(m[key])
         self._last_at_ts = 0.0
-        return {"at": outs, "web": web_out}
+        return {
+            "at": outs,
+            "resp": outs[0] if outs else "",
+            "rat_code": code,
+            "rat_pref_name": ERAT_PREF_NAMES.get(code, str(code)),
+            "web": web_out,
+        }
 
     def set_5g_opt(self, opt: str, cycle: bool = False) -> Dict[str, Any]:
         key = (opt or "").strip().lower()
@@ -2106,6 +2118,9 @@ class ModemService:
         sleeps: Dict[int, float] = {}
         if not enabled and cur_pref == 15:
             cmds.append("AT+ERAT=19")
+            switched_rat_from_15 = True
+        elif not enabled and cur_pref == 17:
+            cmds.append("AT+ERAT=21")
             switched_rat_from_15 = True
         if cycle:
             cfun4_idx = len(cmds)

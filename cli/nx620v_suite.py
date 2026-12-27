@@ -1330,7 +1330,7 @@ def interactive_menu(args: argparse.Namespace) -> None:
                     umts_spec=umts_in if umts_in else None,
                 )
             elif choice == "6":
-                rat_in = input("RAT (2g, 3g, 4g, 4g3g, 5g, 4g5g, auto): ").strip().lower()
+                rat_in = input("RAT (3g, 4g, 4g3g, 5g, 5g3g, 5g4g, auto): ").strip().lower()
                 print("AT+ERAT ->", modem.set_rat(rat_in))
                 modem.cycle_radio(wait=1.5)
                 time.sleep(4)

@@ -404,7 +404,8 @@ class ModemRepository(
     // --- Radio Controls ---
 
     fun setRat(modeKey: String, persistWeb: Boolean = true, cycle: Boolean = true): String {
-        val code = RAT_CODES[modeKey.lowercase()] ?: error("Invalid RAT mode: $modeKey")
+        val key = modeKey.lowercase()
+        val code = RAT_CODES[key] ?: error("Invalid RAT mode: $modeKey")
         val cmds = mutableListOf("AT+ERAT=$code")
         val sleeps = mutableMapOf<Int, Double>()
         if (cycle) {
@@ -413,13 +414,16 @@ class ModemRepository(
         }
         val outs = ssh.atBatch(cmds, sleeps)
         if (persistWeb) {
-            val webMode = when (modeKey.lowercase()) {
+            val webMode = when (key) {
                 "3g" -> "3G Only"
                 "4g" -> "4G Only"
                 "5g" -> "5G Only"
-                else -> "5G Preferred"
+                "auto", "5g4g3g", "3g4g5g" -> "5G Preferred"
+                else -> null
             }
-            runCatching { api.setNetworkMode(webMode) }
+            if (webMode != null) {
+                runCatching { api.setNetworkMode(webMode) }
+            }
         }
         return outs.joinToString("\n")
     }
@@ -449,6 +453,9 @@ class ModemRepository(
             val ratPref = Regex("""\+ERAT:\s*\d+,\s*\d+,\s*(\d+)""").find(eratRaw)?.groupValues?.get(1)?.toIntOrNull()
             if (ratPref == 15) {
                 cmds.add("AT+ERAT=19")
+                switchedRat = true
+            } else if (ratPref == 17) {
+                cmds.add("AT+ERAT=21")
                 switchedRat = true
             }
         }
@@ -676,8 +683,42 @@ class ModemRepository(
         val EDMFAPP_MOD_NAMES = mapOf(0 to "BPSK", 1 to "QPSK", 2 to "16QAM", 3 to "64QAM", 4 to "256QAM")
 
         val RAT_CODES = mapOf(
-            "2g" to 0, "3g" to 1, "4g" to 3, "4g3g" to 5, "5g" to 15, "5g4g" to 19, "auto" to 22,
+            "2g" to 0,
+            "3g" to 1,
+            "4g" to 3,
+            "4g3g" to 5,
+            "3g4g" to 5,
+            "5g" to 15,
+            "5g3g" to 17,
+            "3g5g" to 17,
+            "5g4g" to 19,
+            "4g5g" to 19,
+            "5g4g3g" to 21,
+            "3g4g5g" to 21,
+            "auto" to 21,
         )
+
+        fun techsToRatKey(has3g: Boolean, has4g: Boolean, has5g: Boolean): Pair<String, String>? = when {
+            has5g && has4g && has3g -> "auto" to "5G + 4G + 3G"
+            has5g && has4g && !has3g -> "5g4g" to "5G + 4G"
+            has5g && !has4g && has3g -> "5g3g" to "5G + 3G"
+            has5g && !has4g && !has3g -> "5g" to "5G Only"
+            !has5g && has4g && has3g -> "4g3g" to "4G + 3G"
+            !has5g && has4g && !has3g -> "4g" to "4G Only"
+            !has5g && !has4g && has3g -> "3g" to "3G Only"
+            else -> null
+        }
+
+        fun ratPrefToTechs(ratPref: Int?): Triple<Boolean, Boolean, Boolean>? = when (ratPref) {
+            1, 2 -> Triple(true, false, false)
+            3, 4 -> Triple(false, true, false)
+            5, 6 -> Triple(true, true, false)
+            15, 16 -> Triple(false, false, true)
+            17, 18 -> Triple(true, false, true)
+            19, 20 -> Triple(false, true, true)
+            21, 22 -> Triple(true, true, true)
+            else -> null
+        }
 
         val ACTIVE_RAT_NAMES = mapOf(
             0 to "2G (GSM)", 1 to "2G (GSM)", 2 to "3G (WCDMA)", 3 to "2G (EDGE)",
@@ -687,8 +728,8 @@ class ModemRepository(
         )
 
         val ERAT_PREF_NAMES = mapOf(
-            0 to "2G Only", 1 to "3G Only", 3 to "4G Only", 5 to "4G+3G",
-            15 to "5G Only", 19 to "5G+4G", 21 to "Auto (5G/4G/3G)", 22 to "Auto (5G/4G/3G)",
+            0 to "2G Only", 1 to "3G Only", 3 to "4G Only", 5 to "4G + 3G",
+            15 to "5G Only", 17 to "5G + 3G", 19 to "5G + 4G", 21 to "5G + 4G + 3G", 22 to "5G + 4G + 3G",
         )
 
         val E5GOPT_CODES = mapOf("off" to 1, "sa" to 3, "nsa" to 5, "both" to 7)

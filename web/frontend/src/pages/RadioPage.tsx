@@ -5,6 +5,7 @@ import {
   Card,
   CardContent,
   CardHeader,
+  Checkbox,
   Chip,
   Dialog,
   DialogActions,
@@ -51,7 +52,9 @@ export const RadioPage: React.FC = () => {
   const [nrPci, setNrPci] = useState('100');
   const [nrBand, setNrBand] = useState('78');
   const [nrScs, setNrScs] = useState('30');
-  const [selRat, setSelRat] = useState('auto');
+  const [tech3g, setTech3g] = useState(true);
+  const [tech4g, setTech4g] = useState(true);
+  const [tech5g, setTech5g] = useState(true);
   const [persistWeb, setPersistWeb] = useState(false);
   const [saToggleBusy, setSaToggleBusy] = useState(false);
   const ratSyncedRef = useRef(false);
@@ -87,20 +90,41 @@ export const RadioPage: React.FC = () => {
   useEffect(() => {
     if (ratSyncedRef.current || telemetry?.rat_pref == null) return;
     ratSyncedRef.current = true;
-    const map: Record<number, string> = {
-      0: '2g',
-      1: '3g',
-      3: '4g',
-      5: '4g3g',
-      15: '5g',
-      19: '4g5g',
-      21: 'auto',
-      22: 'auto',
+    const pref = telemetry.rat_pref;
+    const decode: Record<number, [boolean, boolean, boolean]> = {
+      1: [true, false, false],
+      2: [true, false, false],
+      3: [false, true, false],
+      4: [false, true, false],
+      5: [true, true, false],
+      6: [true, true, false],
+      15: [false, false, true],
+      16: [false, false, true],
+      17: [true, false, true],
+      18: [true, false, true],
+      19: [false, true, true],
+      20: [false, true, true],
+      21: [true, true, true],
+      22: [true, true, true],
     };
-    if (map[telemetry.rat_pref]) {
-      setSelRat(map[telemetry.rat_pref]);
+    const tuple = decode[pref];
+    if (tuple) {
+      setTech3g(tuple[0]);
+      setTech4g(tuple[1]);
+      setTech5g(tuple[2]);
     }
   }, [telemetry?.rat_pref]);
+
+  const selectedRatMode = (() => {
+    if (tech5g && tech4g && tech3g) return { key: 'auto', label: '5G + 4G + 3G', nativePersist: true };
+    if (tech5g && tech4g && !tech3g) return { key: '5g4g', label: '5G + 4G', nativePersist: false };
+    if (tech5g && !tech4g && tech3g) return { key: '5g3g', label: '5G + 3G', nativePersist: false };
+    if (tech5g && !tech4g && !tech3g) return { key: '5g', label: '5G Only', nativePersist: true };
+    if (!tech5g && tech4g && tech3g) return { key: '4g3g', label: '4G + 3G', nativePersist: false };
+    if (!tech5g && tech4g && !tech3g) return { key: '4g', label: '4G Only', nativePersist: true };
+    if (!tech5g && !tech4g && tech3g) return { key: '3g', label: '3G Only', nativePersist: true };
+    return null;
+  })();
 
   useEffect(() => {
     const ch = parseInt(lckEarfcn, 10);
@@ -202,13 +226,21 @@ export const RadioPage: React.FC = () => {
   };
 
   const applyRat = async () => {
+    if (!selectedRatMode) {
+      notify('Selecione ao menos uma tecnologia (3G, 4G ou 5G).', 'warning');
+      return;
+    }
     try {
       const r = await apiFetch('/api/radio/rat', {
         method: 'POST',
-        body: JSON.stringify({ mode: selRat, persist_web: persistWeb, cycle: true }),
+        body: JSON.stringify({
+          mode: selectedRatMode.key,
+          persist_web: persistWeb && selectedRatMode.nativePersist,
+          cycle: true,
+        }),
       });
       const failed = isModemError(r.resp);
-      notify(`RAT → ${selRat}${failed ? ` (${r.resp})` : ''}`, failed ? 'error' : 'success');
+      notify(`RAT → ${selectedRatMode.label}${failed ? ` (${r.resp})` : ''}`, failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -504,27 +536,60 @@ export const RadioPage: React.FC = () => {
 
               <Divider sx={{ my: 1.5 }} />
 
-              <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
-                <FormControl size="small" sx={{ minWidth: 130 }}>
-                  <InputLabel>{t('radio.ratMode')}</InputLabel>
-                  <Select label={t('radio.ratMode')} value={selRat} onChange={(e) => setSelRat(e.target.value)}>
-                    <MenuItem value="5g">5G Only</MenuItem>
-                    <MenuItem value="4g">4G Only</MenuItem>
-                    <MenuItem value="4g3g">4G + 3G</MenuItem>
-                    <MenuItem value="4g5g">5G + 4G</MenuItem>
-                    <MenuItem value="auto">Auto</MenuItem>
-                    <MenuItem value="3g">3G Only</MenuItem>
-                    <MenuItem value="2g">2G Only</MenuItem>
-                  </Select>
-                </FormControl>
-                <FormControlLabel
-                  sx={{ m: 0 }}
-                  control={<Switch size="small" checked={persistWeb} onChange={(e) => setPersistWeb(e.target.checked)} />}
-                  label={<Typography variant="caption">{t('radio.persistWeb')}</Typography>}
-                />
-                <Button size="small" variant="contained" onClick={applyRat}>
-                  {t('common.apply')}
-                </Button>
+              <Stack spacing={1}>
+                <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                  <Typography variant="body2" fontWeight={600}>
+                    {t('radio.ratMode')}
+                  </Typography>
+                  <Chip
+                    size="small"
+                    label={selectedRatMode ? selectedRatMode.label : 'Selecione ao menos 1'}
+                    sx={{
+                      height: 20,
+                      fontSize: '0.68rem',
+                      fontFamily: theme.m3.monoFont,
+                      bgcolor: selectedRatMode ? theme.m3.primaryContainer : theme.m3.errorContainer,
+                      color: selectedRatMode ? theme.m3.onPrimaryContainer : theme.m3.onErrorContainer,
+                    }}
+                  />
+                  {telemetry?.rat_pref_name && (
+                    <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
+                      ({telemetry.rat_pref_name})
+                    </Typography>
+                  )}
+                </Stack>
+                <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                  <FormControlLabel
+                    sx={{ m: 0 }}
+                    control={<Checkbox size="small" checked={tech5g} onChange={(e) => setTech5g(e.target.checked)} />}
+                    label={<Typography variant="body2" fontWeight={600}>5G</Typography>}
+                  />
+                  <FormControlLabel
+                    sx={{ m: 0 }}
+                    control={<Checkbox size="small" checked={tech4g} onChange={(e) => setTech4g(e.target.checked)} />}
+                    label={<Typography variant="body2" fontWeight={600}>4G</Typography>}
+                  />
+                  <FormControlLabel
+                    sx={{ m: 0 }}
+                    control={<Checkbox size="small" checked={tech3g} onChange={(e) => setTech3g(e.target.checked)} />}
+                    label={<Typography variant="body2" fontWeight={600}>3G</Typography>}
+                  />
+                  {selectedRatMode?.nativePersist && (
+                    <FormControlLabel
+                      sx={{ m: 0 }}
+                      control={<Switch size="small" checked={persistWeb} onChange={(e) => setPersistWeb(e.target.checked)} />}
+                      label={<Typography variant="caption">{t('radio.persistWeb')}</Typography>}
+                    />
+                  )}
+                  <Button size="small" variant="contained" disabled={!selectedRatMode} onClick={applyRat}>
+                    {t('common.apply')}
+                  </Button>
+                </Stack>
+                {tech5g && !tech4g && (
+                  <Typography variant="caption" color="text.secondary">
+                    5G sem 4G opera apenas em 5G SA (Standalone), pois 5G NSA requer âncora 4G.
+                  </Typography>
+                )}
               </Stack>
 
               <Divider sx={{ my: 1.5 }} />
