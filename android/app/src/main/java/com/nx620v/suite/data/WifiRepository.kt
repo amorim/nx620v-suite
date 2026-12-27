@@ -466,16 +466,49 @@ class WifiRepository(
     }
 
     /**
-     * Applies live TX Power (1-100%) immediately via `iwpriv <iface> set TxPower=<pct>`.
+     * Applies real live TX Power drop (10-100%) on MT7915 via PercentageCtrl=1 + PowerDropCtrl=<pct> + TxPower=<pct>,
+     * then verifies real `Power Drop: X [dbm]` from `TxPowerInfo=0` in `dmesg`.
      */
-    fun setTxPowerLive(iface: String, percent: Int): String {
+    fun setTxPowerLive(iface: String, percent: Int): WifiTxPowerLiveResult {
         require(iface in setOf("ra0", "rai0")) { "Invalid Wi-Fi interface: $iface" }
-        val pct = percent.coerceIn(1, 100)
-        val out = ssh.runShell("/usr/sbin/iwpriv $iface set TxPower=$pct 2>&1", timeoutMs = 10_000L).trim()
-        if (Regex("Invalid|not found|No such device|Error|failed", RegexOption.IGNORE_CASE).containsMatchIn(out)) {
-            error("TxPower live rejected: $out")
+        val pct = percent.coerceIn(10, 100)
+        val mark = "NXTXP_${UUID.randomUUID().toString().take(6)}"
+        val cmd = """
+            _f=""; read -r _f < /sys/class/net/$iface/flags 2>/dev/null
+            if [ ${'$'}(( ${'$'}{_f:-0} & 1 )) -eq 0 ]; then echo "__IF_DOWN__"; exit 0; fi
+            /usr/sbin/iwpriv $iface set PercentageCtrl=1 2>&1
+            /usr/sbin/iwpriv $iface set PowerDropCtrl=$pct 2>&1
+            /usr/sbin/iwpriv $iface set TxPower=$pct 2>&1
+            echo "$mark" > /dev/kmsg 2>/dev/null || true
+            /usr/sbin/iwpriv $iface set TxPowerInfo=0 >/dev/null 2>&1
+            sleep 1
+            echo "__TXP_INFO__"
+            dmesg | tail -n 180
+        """.trimIndent()
+        val out = ssh.runShell(cmd, timeoutMs = 12_000L)
+        if ("__IF_DOWN__" in out) {
+            error("Radio $iface is disabled (IFF_DOWN)")
         }
-        return "$iface TxPower live -> $pct%"
+        val preInfo = out.substringBefore("__TXP_INFO__")
+        if (Regex("Invalid|not found|No such device|Error|failed", RegexOption.IGNORE_CASE).containsMatchIn(preInfo)) {
+            error("TxPower live rejected: ${preInfo.trim()}")
+        }
+        val infoChunk = out.substringAfter("__TXP_INFO__", "").let {
+            if (mark in it) it.substringAfterLast(mark) else it
+        }
+        val (pctEn, dropDbm) = parseTxPowerInfo(infoChunk)
+        val msg = if (dropDbm != null) {
+            "$iface Live TxP → $pct% (Power Drop ${dropDbm} dB)"
+        } else {
+            "$iface Live TxP → $pct%"
+        }
+        return WifiTxPowerLiveResult(
+            iface = iface,
+            percent = pct,
+            powerDropDbm = dropDbm,
+            percentageEnabled = pctEn,
+            message = msg,
+        )
     }
 
     fun setRadioEnabled(stack: String, enabled: Boolean): String {
@@ -662,6 +695,22 @@ class WifiRepository(
         /**
          * Normalizes MT7915 `Channel Utilization` from IEEE 802.11 QBSS Load (0..255) to 0..100%.
          */
+        fun parseTxPowerInfo(raw: String): Pair<Boolean?, Int?> {
+            var pctEnabled: Boolean? = null
+            var powerDropDbm: Int? = null
+            for (ln in raw.lineSequence()) {
+                val mPct = Regex("""Percentage\s*:\s*(Enable|Disable)""", RegexOption.IGNORE_CASE).find(ln)
+                if (mPct != null) {
+                    pctEnabled = mPct.groupValues[1].equals("Enable", ignoreCase = true)
+                }
+                val mDrop = Regex("""Power\s+Drop\s*:\s*(-?\d+)\s*\[?dbm]?""", RegexOption.IGNORE_CASE).find(ln)
+                if (mDrop != null) {
+                    powerDropDbm = mDrop.groupValues[1].toIntOrNull()
+                }
+            }
+            return pctEnabled to powerDropDbm
+        }
+
         fun parseIwprivStat(raw: String): WifiRadioStat {
             var temp: Int? = null
             var utilPct: Int? = null

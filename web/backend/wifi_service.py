@@ -1111,6 +1111,11 @@ class WifiEngineeringService:
             if not enabled:
                 return self.get_guard_status()
 
+            # Em v1.2+, reboots não disparam auto-apply silencioso (o usuário confirma via Modal Pós-Reboot).
+            # Mantém apenas a guarda anti-drift de largura de banda dentro do boot atual.
+            if reboot_detected:
+                return self.get_guard_status()
+
             # Cooldown de 210s após disparar 160 MHz (primer legal pós-CAC ~75s + reload final + CAC ~75s + margem)
             if self._last_enforce_ts and (now - self._last_enforce_ts) < 210.0 and not reboot_detected:
                 return self.get_guard_status()
@@ -1619,10 +1624,68 @@ class WifiEngineeringService:
                     res["dfs_warning"] = str(exc)
             return res
 
+    def set_tx_power_live(self, iface: str, percent: int, save_boot_profile: bool = True) -> Dict[str, Any]:
+        """Aplica Live TxP real no MT7915 via PercentageCtrl=1 + PowerDropCtrl=<pct> + TxPower=<pct>
+        e valida o Power Drop efetivo no firmware N9 via TxPowerInfo=0."""
+        if iface not in ALLOWED_IFACES:
+            raise ValueError(f"Interface Wi-Fi inválida: {iface}")
+        pct = max(1, min(100, int(percent)))
+        # Checa se a interface está UP antes de invocar iwpriv
+        up_raw = self.ssh.run_shell(
+            f'cat /sys/class/net/{iface}/operstate /sys/class/net/{iface}/flags 2>/dev/null || true',
+            timeout=6.0,
+        )
+        up_lines = [ln.strip() for ln in up_raw.splitlines() if ln.strip()]
+        op_st = up_lines[0].lower() if len(up_lines) >= 1 else ""
+        fl_st = up_lines[1] if len(up_lines) >= 2 else ""
+        if not _is_wifi_port_up(op_st, "1", fl_st):
+            raise ValueError(f"Interface {iface} está desligada (DOWN). Ligue o rádio antes de ajustar o Live TxP.")
+
+        mark = f"NX_TXP_{int(time.time() * 1000)}"
+        cmd = (
+            f'/usr/sbin/iwpriv {iface} set PercentageCtrl=1 2>&1; '
+            f'/usr/sbin/iwpriv {iface} set PowerDropCtrl={pct} 2>&1; '
+            f'/usr/sbin/iwpriv {iface} set TxPower={pct} 2>&1; '
+            f'echo "{mark}" > /dev/kmsg 2>/dev/null || true; '
+            f'/usr/sbin/iwpriv {iface} set TxPowerInfo=0 2>&1; '
+            f'sleep 1; '
+            f'dmesg | tail -n 180 | awk "/{mark}/{{f=1;next}} f"'
+        )
+        out = self.ssh.run_shell(cmd, timeout=12.0)
+        out_clean = out.strip()
+        rejected = bool(re.search(r"Invalid argument|not found|No such device", out_clean, re.I))
+        drop_m = re.search(r"Power Drop:\s*(-?\d+)\s*\[?d[bB]m\]?", out_clean)
+        pct_en_m = re.search(r"Percentage:\s*(Enable|Disable)", out_clean, re.I)
+        power_drop_dbm = int(drop_m.group(1)) if drop_m else None
+        pct_enabled = (pct_en_m.group(1).lower() == "enable") if pct_en_m else True
+
+        if not rejected and save_boot_profile and self.db:
+            key = f"boot_wifi_txp_{iface}"
+            self.db.set_settings({key: "" if pct >= 100 else str(pct)})
+
+        summary = f"{iface} Live TxP → {pct}%"
+        if power_drop_dbm is not None:
+            summary += f" (Power Drop: {power_drop_dbm} dBm)"
+        return {
+            "ok": not rejected,
+            "iface": iface,
+            "percent": pct,
+            "power_drop_dbm": power_drop_dbm,
+            "percentage_enabled": pct_enabled,
+            "cmd": f"/usr/sbin/iwpriv {iface} set PercentageCtrl=1; PowerDropCtrl={pct}; TxPower={pct}",
+            "output": summary if not rejected else out_clean,
+        }
+
     def iwpriv_set(self, iface: str, param: str, value: str) -> Dict[str, Any]:
         if iface not in ALLOWED_IFACES:
             raise ValueError(f"Interface Wi-Fi inválida: {iface}")
         raw_p = (param or "").strip()
+        if raw_p.lower() == "txpower":
+            try:
+                pct_val = int(str(value).strip())
+            except ValueError:
+                raise ValueError(f"Valor TxPower inválido: '{value}' (esperado 1-100).")
+            return self.set_tx_power_live(iface, pct_val)
         if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", raw_p):
             raise ValueError(f"Parâmetro iwpriv inválido: '{param}'")
         raw_v = str(value).strip()

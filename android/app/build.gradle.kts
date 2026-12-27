@@ -32,15 +32,23 @@ val hasReleaseSigning = resolvedStoreFile != null &&
 
 val resolvedVersionName = (project.findProperty("versionName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
     ?: System.getenv("ANDROID_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
-    ?: "1.1.3"
+    ?: "1.2.0"
 val rawVersionCode = (project.findProperty("versionCode") as? String)?.trim()?.takeIf { it.isNotEmpty() }
     ?: System.getenv("ANDROID_VERSION_CODE")?.trim()?.takeIf { it.isNotEmpty() }
 val resolvedVersionCode = if (rawVersionCode != null) {
     rawVersionCode.toIntOrNull()?.takeIf { it >= 1 }
         ?: throw GradleException("Invalid versionCode '$rawVersionCode' (expected positive integer)")
 } else {
-    10103
+    10200
 }
+val resolvedGitCommit = providers.exec {
+    commandLine("git", "rev-parse", "--short=7", "HEAD")
+    workingDir = rootProject.projectDir
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { out ->
+    val clean = out.trim()
+    if (clean.matches(Regex("[0-9a-fA-F]{7,12}"))) clean else "local"
+}.getOrElse("local")
 
 android {
     namespace = "com.nx620v.suite"
@@ -53,6 +61,15 @@ android {
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "GIT_COMMIT", "\"$resolvedGitCommit\"")
+        buildConfigField("String", "GITHUB_REPO", "\"londresarthur/nx620v-suite\"")
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    androidResources {
+        localeFilters += listOf("pt", "en")
     }
 
     signingConfigs {
@@ -115,6 +132,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-splashscreen:1.2.0")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")

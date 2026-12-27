@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -13,17 +14,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -34,12 +42,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,7 +63,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nx620v.suite.data.OoklaServer
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.MetricTile
@@ -72,10 +88,23 @@ fun SpeedtestScreen(
     var tab by remember { mutableIntStateOf(0) }
     var lanDuration by remember { mutableIntStateOf(5) }
     var lanStreams by remember { mutableIntStateOf(4) }
+    var showServerPicker by remember { mutableStateOf(false) }
     val st = state.speedtest
     val ookla = state.ooklaStatus
     val context = LocalContext.current
     val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
+
+    if (showServerPicker) {
+        OoklaServerPickerDialog(
+            state = state,
+            vm = vm,
+            onDismiss = { showServerPicker = false },
+            onSelect = { srv ->
+                vm.selectOoklaServer(srv)
+                showServerPicker = false
+            },
+        )
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(selectedTabIndex = tab) {
@@ -243,6 +272,43 @@ fun SpeedtestScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("Install Ookla CLI 1.2.0 on Router") }
                         } else {
+                            // Current selected server summary
+                            val selSrv = state.selectedOoklaServer
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !st.running) { showServerPicker = true },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Servidor Ookla",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = if (selSrv != null) {
+                                                "${selSrv.name} (${selSrv.location}) · #${selSrv.id}"
+                                            } else {
+                                                "Automático (melhor servidor próximo)"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(Icons.Filled.Search, contentDescription = "Escolher servidor")
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (st.running && st.mode == "wan") {
                                     Button(
@@ -258,27 +324,9 @@ fun SpeedtestScreen(
                                     ) { Text("Start WAN Test") }
                                 }
                                 OutlinedButton(
-                                    onClick = { vm.loadOoklaServers() },
-                                    enabled = !state.busy && !st.running,
-                                ) { Text("Servers") }
-                            }
-                            if (state.ooklaServers.isNotEmpty()) {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    FilterChip(
-                                        selected = state.selectedOoklaServerId == null,
-                                        onClick = { vm.selectOoklaServer(null) },
-                                        enabled = !st.running,
-                                        label = { Text("Auto") },
-                                    )
-                                    state.ooklaServers.take(8).forEach { srv ->
-                                        FilterChip(
-                                            selected = state.selectedOoklaServerId == srv.id,
-                                            onClick = { vm.selectOoklaServer(srv.id) },
-                                            enabled = !st.running,
-                                            label = { Text("${srv.name} (${srv.location})") },
-                                        )
-                                    }
-                                }
+                                    onClick = { showServerPicker = true },
+                                    enabled = !st.running,
+                                ) { Text("Servidores") }
                             }
                         }
                     }
@@ -368,6 +416,146 @@ fun SpeedtestScreen(
             }
         }
     }
+}
+
+@Composable
+private fun OoklaServerPickerDialog(
+    state: AppUiState,
+    vm: MainViewModel,
+    onDismiss: () -> Unit,
+    onSelect: (OoklaServer?) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        if (state.ooklaServers.isEmpty() || state.ooklaCatalogCount == 0) {
+            vm.loadOoklaServers()
+        }
+    }
+
+    val results = remember(query, state.ooklaServers, state.ooklaCatalogCount) {
+        vm.searchOoklaServers(query)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Selecionar Servidor", style = MaterialTheme.typography.titleMedium)
+                Row {
+                    IconButton(onClick = { vm.loadOoklaServers() }, enabled = !state.busy) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Atualizar próximos")
+                    }
+                    IconButton(onClick = { vm.syncOoklaCatalog(force = true) }, enabled = !state.busy) {
+                        Icon(Icons.Filled.CloudDownload, contentDescription = "Sincronizar catálogo")
+                    }
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Buscar por ID, nome, cidade ou país") },
+                    placeholder = { Text("Ex.: 30306, São Paulo, Claro…") },
+                    singleLine = true,
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Filled.Clear, contentDescription = "Limpar")
+                            }
+                        }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "${state.ooklaServers.size} próximos · ${state.ooklaCatalogCount} no catálogo global",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 340.dp),
+                ) {
+                    // Automático sempre fixo em 1º lugar
+                    item(key = "auto_server") {
+                        val isAuto = state.selectedOoklaServerId == null
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(null) }
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Automático (melhor servidor próximo)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isAuto) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isAuto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    "Seleção automática por menor latência",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (isAuto) StatusPill("ATIVO", SignalGood)
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    }
+                    itemsIndexed(results, key = { _, srv -> srv.id }) { idx, srv ->
+                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                        val isSelected = state.selectedOoklaServerId == srv.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(srv) }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = srv.name.ifBlank { "Server #${srv.id}" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = listOf(srv.location, srv.country, "#${srv.id}")
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (srv.isNearby) {
+                                StatusPill("PRÓXIMO", SignalGood)
+                            } else if (srv.countryCode.isNotBlank()) {
+                                StatusPill(srv.countryCode, MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Fechar") }
+        },
+    )
 }
 
 @Composable

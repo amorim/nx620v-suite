@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NetworkCell
 import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
@@ -25,6 +27,8 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -182,6 +186,104 @@ fun RadioScreen(
                         onCheckedChange = { vm.set5gSaEnabled(it) },
                         enabled = !state.busy && saKnown,
                     )
+                }
+            }
+        }
+
+        // Advanced 5G/4G RF Capabilities (AT+ESBP)
+        item {
+            val rfPerf = state.rfPerf
+            var rfDraft by remember(rfPerf) {
+                mutableStateOf(rfPerf?.blocks?.associate { it.key to it.active } ?: emptyMap())
+            }
+            val rfDirty = rfPerf != null && rfPerf.blocks.any { (rfDraft[it.key] ?: it.active) != it.active }
+            val stateLabel = when (rfPerf?.state) {
+                "max" -> "MÁXIMO"
+                "partial" -> "PARCIAL ${rfPerf.activeBlocks}/${rfPerf.totalBlocks}"
+                "default" -> "PADRÃO"
+                else -> "LER"
+            }
+            val stateColor = when (rfPerf?.state) {
+                "max" -> SignalGood
+                "partial" -> SignalFair
+                else -> MaterialTheme.colorScheme.outline
+            }
+            SectionCard(
+                title = "Capacidades Avançadas 5G/4G",
+                icon = Icons.Filled.Bolt,
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StatusPill(stateLabel, stateColor)
+                        IconButton(onClick = { vm.loadRfPerfProfile() }, enabled = !state.busy) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Ler perfil RF")
+                        }
+                    }
+                },
+            ) {
+                Text(
+                    text = "Flags AT+ESBP auditadas no baseband T750 (NVRAM) com renegociação RRC automática (CFUN 4→1).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { vm.applyRfPerfMax() },
+                        enabled = !state.busy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Liberar 5G Max.")
+                    }
+                    OutlinedButton(
+                        onClick = { vm.restoreRfPerfDefault() },
+                        enabled = !state.busy,
+                    ) {
+                        Text("Padrão")
+                    }
+                }
+                if (rfPerf != null) {
+                    rfPerf.blocks.forEachIndexed { idx, blk ->
+                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        val checked = rfDraft[blk.key] ?: blk.active
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(blk.label, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    blk.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = checked,
+                                onCheckedChange = { v -> rfDraft = rfDraft + (blk.key to v) },
+                                enabled = !state.busy,
+                            )
+                        }
+                    }
+                    if (rfPerf.puschLbrmDisabled == 0) {
+                        Text(
+                            text = "Proteção ativa: SBP_NR_CAP_DISABLE_PUSCH_LBRM = 0",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = SignalGood,
+                        )
+                    }
+                    if (rfDirty) {
+                        FilledTonalButton(
+                            onClick = { vm.applyRfPerfProfile(rfDraft) },
+                            enabled = !state.busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Aplicar Blocos Selecionados")
+                        }
+                    }
                 }
             }
         }

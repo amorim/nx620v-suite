@@ -9,13 +9,16 @@ class EngineeringRepository(
 ) {
     /**
      * Sends an AT command via safe `/usr/sbin/mobile_cli send_at_cmd`.
-     * Blocks known modem-hanging AT queries (`ue_cap_query`, `drdi_combine_idx`).
+     * Blocks known modem-hanging AT queries (`mpr_ctrl`, `ue_cap_query`, `drdi_combine_idx`, `AT+EGMC=0,"EndcMaxPwr"`).
      */
     fun sendAt(command: String): String {
         val clean = SshBridge.validateAtCommand(command)
-        val low = clean.lowercase()
-        require("ue_cap_query" !in low && "drdi_combine_idx" !in low) {
-            "Blocked unsafe AT command known to wedge mobile_cli"
+        val blocked = Regex(
+            """at\+egmc\s*=\s*0\s*,\s*"?(mpr_ctrl|ue_cap_query|drdi_combine_idx|endcmaxpwr)"?""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(clean)
+        require(!blocked) {
+            "Comando AT+EGMC bloqueado por segurança: este subcomando trava a fila AT do modem RG500L-EU."
         }
         return ssh.at(clean, timeoutMs = 20_000L)
     }

@@ -571,6 +571,12 @@ class HardwareRepository(
             if (starlinkRepo != null && starlinkRepo.active) starlinkRepo.deactivate()
             else ssh.at("AT+CEMODE=2", timeoutMs = 10_000L)
         }
+        step("RF5G=Default") {
+            modemRepo.applyRfPerfProfile(
+                ModemRepository.RF_PERF_BLOCKS.keys.associateWith { false },
+                renegotiate = false,
+            )
+        }
         step("Radio=Unlocked") { modemRepo.unlockAll() }
         step("WiFi5G") {
             val mounted = ssh.runShell("mount | grep -q 'tmpfs on /var/run/misc/misc_ro' && echo 1 || echo 0", timeoutMs = 5_000L)

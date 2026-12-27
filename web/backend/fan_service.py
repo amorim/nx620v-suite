@@ -255,6 +255,7 @@ class FanService:
 
             self.config = new_cfg
             self._save_cfg()
+            self.db.set_settings({"boot_fan_mode": mode if mode in ("manual", "curve") else ""})
             return self.get_status()
 
     @staticmethod
@@ -288,7 +289,8 @@ class FanService:
                     self._tach_inited = False
                 self._last_uptime = router_uptime
 
-            if rebooted and not self.config.get("boot_reapply", False) and self.config.get("mode") != "factory":
+            if rebooted and self.config.get("mode") != "factory":
+                self.db.set_settings({"boot_fan_mode": self.config["mode"]})
                 self.config["mode"] = "factory"
                 self.emergency_override = False
                 self._save_cfg()
@@ -313,7 +315,8 @@ class FanService:
                     self._tach_inited = False  # Recarrega módulo fan_speed.ko pós-reboot
                 self._last_uptime = router_uptime
 
-            if rebooted and not self.config.get("boot_reapply", False) and self.config.get("mode") != "factory":
+            if rebooted and self.config.get("mode") != "factory":
+                self.db.set_settings({"boot_fan_mode": self.config["mode"]})
                 self.config["mode"] = "factory"
                 self.emergency_override = False
                 self._save_cfg()

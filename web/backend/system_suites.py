@@ -769,7 +769,6 @@ class SystemSuitesService:
 
     def check_and_reapply_on_boot(self, router_uptime: Optional[int] = None) -> Dict[str, Any]:
         with self._lock:
-            s = self.db.get_settings() if self.db else {}
             rebooted = False
             if router_uptime is not None:
                 if self._last_uptime is not None and router_uptime < self._last_uptime:
@@ -779,10 +778,7 @@ class SystemSuitesService:
                 if self.db and (rebooted or (now_ts - self._last_uptime_persist_ts) >= 60.0):
                     self.db.set_settings({"last_router_uptime": str(router_uptime)})
                     self._last_uptime_persist_ts = now_ts
-
-            if s.get("boot_reapply_enabled") == "1" and rebooted:
-                if time.time() - self._last_reapply_ts > 30.0:
-                    self.apply_saved_boot_profile()
+            # Em v1.2+, a reaplicação pós-reboot é confirmada pelo usuário no Modal Pós-Reboot (sem auto-apply silencioso)
             return self.get_boot_reapply_status()
 
     def run_router_diag(self, tool: str, target: str, iface: str = "", count: int = 4) -> Dict[str, Any]:

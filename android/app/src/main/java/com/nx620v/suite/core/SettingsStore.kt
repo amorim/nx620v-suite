@@ -4,12 +4,16 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.nx620v.suite.data.OoklaServer
+import com.nx620v.suite.data.SavedBootProfile
 import com.nx620v.suite.data.SpeedtestHistoryItem
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -144,6 +148,102 @@ class SettingsStore(private val context: Context) {
         prefs.edit().putString(KEY_SPEEDTEST_HIST, arr.toString()).apply()
     }
 
+    fun loadBootProfile(): SavedBootProfile {
+        val raw = prefs.getString(KEY_BOOT_PROFILE, null).orEmpty()
+        if (raw.isBlank()) return SavedBootProfile()
+        return runCatching {
+            val o = json.parseToJsonElement(raw).jsonObject
+            SavedBootProfile(
+                wifi160Enabled = o["wifi160Enabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                wifi160Channel = o["wifi160Channel"]?.jsonPrimitive?.intOrNull ?: 36,
+                wifiTxpRai0 = o["wifiTxpRai0"]?.jsonPrimitive?.intOrNull,
+                wifiTxpRa0 = o["wifiTxpRa0"]?.jsonPrimitive?.intOrNull,
+                fanMode = o["fanMode"]?.jsonPrimitive?.content.orEmpty().ifBlank { "factory" },
+                fanManualGear = o["fanManualGear"]?.jsonPrimitive?.intOrNull ?: 2,
+                cpuGovernor = o["cpuGovernor"]?.jsonPrimitive?.content.orEmpty(),
+                hwnatDisabled = o["hwnatDisabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                ethLedOff = o["ethLedOff"]?.jsonPrimitive?.booleanOrNull ?: false,
+                privacyLocked = o["privacyLocked"]?.jsonPrimitive?.booleanOrNull ?: false,
+                mimo4g2x2 = o["mimo4g2x2"]?.jsonPrimitive?.booleanOrNull ?: false,
+            )
+        }.getOrDefault(SavedBootProfile())
+    }
+
+    fun saveBootProfile(profile: SavedBootProfile) {
+        val obj = buildJsonObject {
+            put("wifi160Enabled", JsonPrimitive(profile.wifi160Enabled))
+            put("wifi160Channel", JsonPrimitive(profile.wifi160Channel))
+            profile.wifiTxpRai0?.let { put("wifiTxpRai0", JsonPrimitive(it)) }
+            profile.wifiTxpRa0?.let { put("wifiTxpRa0", JsonPrimitive(it)) }
+            put("fanMode", JsonPrimitive(profile.fanMode))
+            put("fanManualGear", JsonPrimitive(profile.fanManualGear))
+            put("cpuGovernor", JsonPrimitive(profile.cpuGovernor))
+            put("hwnatDisabled", JsonPrimitive(profile.hwnatDisabled))
+            put("ethLedOff", JsonPrimitive(profile.ethLedOff))
+            put("privacyLocked", JsonPrimitive(profile.privacyLocked))
+            put("mimo4g2x2", JsonPrimitive(profile.mimo4g2x2))
+        }
+        prefs.edit().putString(KEY_BOOT_PROFILE, obj.toString()).apply()
+    }
+
+    fun loadLastUptimeSec(): Long? = if (prefs.contains(KEY_LAST_UPTIME)) prefs.getLong(KEY_LAST_UPTIME, 0L) else null
+    fun loadLastBootEpochSec(): Long? = if (prefs.contains(KEY_LAST_BOOT_EPOCH)) prefs.getLong(KEY_LAST_BOOT_EPOCH, 0L) else null
+    fun loadDismissedBootEpochSec(): Long? = if (prefs.contains(KEY_DISMISSED_BOOT_EPOCH)) prefs.getLong(KEY_DISMISSED_BOOT_EPOCH, 0L) else null
+
+    fun saveBootTracking(lastUptimeSec: Long?, lastBootEpochSec: Long?, dismissedBootEpochSec: Long?) {
+        val ed = prefs.edit()
+        if (lastUptimeSec != null) ed.putLong(KEY_LAST_UPTIME, lastUptimeSec)
+        if (lastBootEpochSec != null) ed.putLong(KEY_LAST_BOOT_EPOCH, lastBootEpochSec)
+        if (dismissedBootEpochSec != null) ed.putLong(KEY_DISMISSED_BOOT_EPOCH, dismissedBootEpochSec)
+        ed.apply()
+    }
+
+    fun clearBootTracking() {
+        prefs.edit()
+            .remove(KEY_LAST_UPTIME)
+            .remove(KEY_LAST_BOOT_EPOCH)
+            .remove(KEY_DISMISSED_BOOT_EPOCH)
+            .apply()
+    }
+
+    fun loadSelectedOoklaServer(): OoklaServer? {
+        val raw = prefs.getString(KEY_SELECTED_SERVER, null).orEmpty()
+        if (raw.isBlank()) return null
+        return runCatching {
+            val o = json.parseToJsonElement(raw).jsonObject
+            val id = o["id"]?.jsonPrimitive?.intOrNull ?: return null
+            OoklaServer(
+                id = id,
+                name = o["name"]?.jsonPrimitive?.content.orEmpty(),
+                location = o["location"]?.jsonPrimitive?.content.orEmpty(),
+                country = o["country"]?.jsonPrimitive?.content.orEmpty(),
+                host = o["host"]?.jsonPrimitive?.content.orEmpty(),
+                countryCode = o["cc"]?.jsonPrimitive?.content.orEmpty(),
+            )
+        }.getOrNull()
+    }
+
+    fun saveSelectedOoklaServer(server: OoklaServer?) {
+        if (server == null) {
+            prefs.edit().remove(KEY_SELECTED_SERVER).apply()
+            return
+        }
+        val obj = buildJsonObject {
+            put("id", JsonPrimitive(server.id))
+            put("name", JsonPrimitive(server.name))
+            put("location", JsonPrimitive(server.location))
+            put("country", JsonPrimitive(server.country))
+            put("host", JsonPrimitive(server.host))
+            put("cc", JsonPrimitive(server.countryCode))
+        }
+        prefs.edit().putString(KEY_SELECTED_SERVER, obj.toString()).apply()
+    }
+
+    fun loadAutoDownloadUpdates(): Boolean = prefs.getBoolean(KEY_AUTO_DOWNLOAD_UPDATES, false)
+    fun saveAutoDownloadUpdates(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_DOWNLOAD_UPDATES, enabled).apply()
+    }
+
     companion object {
         private const val KEY_HOST = "host"
         private const val KEY_SSH_PORT = "ssh_port"
@@ -159,5 +259,11 @@ class SettingsStore(private val context: Context) {
         private const val KEY_FAN_T3 = "fan_t3"
         private const val KEY_FAN_HYST = "fan_hyst"
         private const val KEY_SPEEDTEST_HIST = "speedtest_history_v1"
+        private const val KEY_BOOT_PROFILE = "boot_profile_v1"
+        private const val KEY_LAST_UPTIME = "last_uptime_sec"
+        private const val KEY_LAST_BOOT_EPOCH = "last_boot_epoch_sec"
+        private const val KEY_DISMISSED_BOOT_EPOCH = "dismissed_boot_epoch_sec"
+        private const val KEY_SELECTED_SERVER = "selected_ookla_server_v1"
+        private const val KEY_AUTO_DOWNLOAD_UPDATES = "auto_download_updates_v1"
     }
 }

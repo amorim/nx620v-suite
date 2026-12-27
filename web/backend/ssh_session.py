@@ -458,6 +458,14 @@ class PersistentSSHBridge:
             raise ValueError("Comando AT vazio.")
         if any(c in clean for c in ("\r", "\n", "\x00")):
             raise ValueError("Comando AT não pode conter quebras de linha ou byte nulo.")
+        if re.search(
+            r'at\+egmc\s*=\s*0\s*,\s*"?(mpr_ctrl|ue_cap_query|drdi_combine_idx|endcmaxpwr)"?',
+            clean,
+            re.IGNORECASE,
+        ):
+            raise ValueError(
+                "Comando AT+EGMC bloqueado por segurança: este subcomando trava a fila AT do modem RG500L-EU."
+            )
         return clean
 
     def at_batch(

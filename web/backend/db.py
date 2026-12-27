@@ -213,7 +213,13 @@ class AppDatabase:
                 "boot_hwnat_enabled": "",
                 "boot_eth_led": "",
                 "boot_master_led": "",
+                "boot_wifi_txp_ra0": "",
+                "boot_wifi_txp_rai0": "",
+                "boot_mimo_4g": "",
+                "boot_fan_mode": "",
                 "last_router_uptime": "",
+                "last_boot_epoch": "",
+                "dismissed_boot_epoch": "",
             }
             for k, v in defaults.items():
                 con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))

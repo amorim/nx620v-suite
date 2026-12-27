@@ -706,6 +706,64 @@ class ModemRepository(
         return outs.joinToString("\n")
     }
 
+    fun readRfPerfProfile(): RfPerfProfile {
+        val allFlags = RF_PERF_BLOCKS.values.flatMap { it.flags.keys } + RF_PERF_GUARD_FLAG
+        val cmds = allFlags.map { """AT+ESBP=7,"$it"""" }
+        val outs = ssh.atBatch(cmds, timeoutMs = 20_000L, retry = true)
+        val cur = mutableMapOf<String, Int?>()
+        allFlags.forEachIndexed { idx, flag ->
+            val raw = outs.getOrElse(idx) { "" }
+            val m = Regex("""\+ESBP:\s*(\d+)""").find(raw)
+            cur[flag] = m?.groupValues?.get(1)?.toIntOrNull()
+        }
+        val blockStates = RF_PERF_BLOCKS.map { (key, def) ->
+            val active = def.flags.all { (flag, pair) -> cur[flag] == pair.first }
+            RfPerfBlockState(
+                key = key,
+                label = def.label,
+                description = def.description,
+                active = active,
+            )
+        }
+        val activeCount = blockStates.count { it.active }
+        val state = when (activeCount) {
+            blockStates.size -> "max"
+            0 -> "default"
+            else -> "partial"
+        }
+        return RfPerfProfile(
+            state = state,
+            activeBlocks = activeCount,
+            totalBlocks = blockStates.size,
+            puschLbrmDisabled = cur[RF_PERF_GUARD_FLAG],
+            blocks = blockStates,
+        )
+    }
+
+    fun applyRfPerfProfile(blocks: Map<String, Boolean>, renegotiate: Boolean = true): RfPerfProfile {
+        val cmds = mutableListOf<String>()
+        RF_PERF_BLOCKS.forEach { (key, def) ->
+            val enable = blocks[key] ?: return@forEach
+            def.flags.forEach { (flag, pair) ->
+                val targetVal = if (enable) pair.first else pair.second
+                cmds.add("""AT+ESBP=5,"$flag",$targetVal""")
+            }
+        }
+        // Safeguard: NEVER allow SBP_NR_CAP_DISABLE_PUSCH_LBRM=1 (breaks 5G SA UL)
+        cmds.add("""AT+ESBP=5,"$RF_PERF_GUARD_FLAG",0""")
+        val sleeps = mutableMapOf<Int, Double>()
+        if (renegotiate) {
+            val cfun4Idx = cmds.size
+            cmds.add("AT+CFUN=4")
+            cmds.add("AT+CFUN=1")
+            sleeps[cfun4Idx] = 3.0
+        }
+        val outs = ssh.atBatch(cmds, sleepAfterSec = sleeps, timeoutMs = 35_000L)
+        invalidateAtCache()
+        assertNoAtError(outs.take(cmds.size - if (renegotiate) 2 else 0), "RF 5G/4G profile")
+        return readRfPerfProfile()
+    }
+
     fun setAntennaExternal(external: Boolean): String {
         val v = if (external) "1" else "0"
         val res = api.dm(
@@ -796,6 +854,51 @@ class ModemRepository(
 
     companion object {
         private val SENTINELS = setOf(255, 32767, -32768, 65535, -32767)
+
+        data class RfPerfBlockDef(
+            val label: String,
+            val description: String,
+            val flags: Map<String, Pair<Int, Int>>, // flag -> (targetMax, factoryDefault)
+        )
+
+        const val RF_PERF_GUARD_FLAG = "SBP_NR_CAP_DISABLE_PUSCH_LBRM"
+
+        val RF_PERF_BLOCKS: LinkedHashMap<String, RfPerfBlockDef> = linkedMapOf(
+            "srs" to RfPerfBlockDef(
+                label = "SRS TX Port Switching (Beamforming 5G)",
+                description = "Habilita SRS TX Port Switching (t1r4/t2r4) na NVRAM para ganhos de beamforming em TDD 5G.",
+                flags = mapOf("SBP_UE_CAP_SRS_TXPORTSWITCH" to (1 to 0)),
+            ),
+            "ca_endc" to RfPerfBlockDef(
+                label = "Combos CA / EN-DC / MR-DC",
+                description = "Libera combos fallback NR/LTE CA, otimização MR-DC e RX/TX simultâneo inter-banda em EN-DC.",
+                flags = linkedMapOf(
+                    "SBP_NR_REPORT_FALLBACK_CA" to (1 to 0),
+                    "SBP_NR_CA_FALLBACK_BAND_WIDTH_CLASS" to (1 to 0),
+                    "SBP_NR_CA_WHITE_LIST_FALLBACK" to (1 to 0),
+                    "SBP_LTE_REPORT_FALLBACK_CA" to (1 to 0),
+                    "SBP_UTILIZE_MRDC_CAP_SIZE" to (1 to 0),
+                    "SBP_SET_SIMULTANEOUSRXTXINTERBANDENDC_AS_SUPPORT" to (1 to 0),
+                    "SBP_INTER_BAND_CONTIGUOUS_MRDC_SUPPORT" to (1 to 0),
+                ),
+            ),
+            "qam" to RfPerfBlockDef(
+                label = "Modulação DL 256-QAM & UL 64-QAM",
+                description = "Remove restrição de tabela PLMN para DL 256-QAM e mantém UL 64-QAM ativo sem CA.",
+                flags = linkedMapOf(
+                    "SBP_CHECK_DL256QAM_PLMN_TABLE" to (0 to 1),
+                    "SBP_DISABLE_UL64QAM_WHEN_CA_DISABLED" to (0 to 1),
+                ),
+            ),
+            "rohc" to RfPerfBlockDef(
+                label = "ROHC TCP 5G SA",
+                description = "Habilita compressão de cabeçalho TCP ROHC (bidirecional e uplink-only) em 5G SA.",
+                flags = linkedMapOf(
+                    "SBP_5G_SA_ROHC_TCP_PROFILE_SUPPORT" to (1 to 0),
+                    "SBP_5G_SA_UPLINK_ONLY_ROHC_TCP_PROFILE_SUPPORT" to (1 to 0),
+                ),
+            ),
+        )
 
         val LTE_BW_KHZ = mapOf(0 to 1400, 1 to 3000, 2 to 5000, 3 to 10000, 4 to 15000, 5 to 20000)
         val NR_BW_KHZ = mapOf(

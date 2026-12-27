@@ -28,6 +28,9 @@ export const GlobalModals: React.FC = () => {
     submitPin,
     confirmReq,
     closeConfirm,
+    rebootPrompt,
+    applyBootProfile,
+    dismissBootProfile,
     snackbar,
     closeSnackbar,
     notify,
@@ -48,6 +51,38 @@ export const GlobalModals: React.FC = () => {
   // PIN unlock state
   const [pinInput, setPinInput] = useState('');
   const [confirmBusy, setConfirmBusy] = useState(false);
+
+  // Post-reboot confirmation state
+  const [rebootSelected, setRebootSelected] = useState<string[]>([]);
+  const [rebootBusy, setRebootBusy] = useState(false);
+
+  useEffect(() => {
+    if (rebootPrompt?.pending && rebootPrompt.items?.length) {
+      setRebootSelected(rebootPrompt.items.map((it) => it.key));
+    }
+  }, [rebootPrompt?.pending, rebootPrompt?.boot_epoch]);
+
+  const toggleRebootKey = (key: string) => {
+    setRebootSelected((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  };
+
+  const handleApplyReboot = async () => {
+    setRebootBusy(true);
+    try {
+      await applyBootProfile(rebootSelected);
+    } finally {
+      setRebootBusy(false);
+    }
+  };
+
+  const handleDismissReboot = async () => {
+    setRebootBusy(true);
+    try {
+      await dismissBootProfile();
+    } finally {
+      setRebootBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (settingsOpen && bootstrap?.settings) {
@@ -247,6 +282,54 @@ export const GlobalModals: React.FC = () => {
             }}
           >
             {t('common.unlock')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Post-Reboot Confirmation Dialog */}
+      <Dialog
+        open={Boolean(rebootPrompt?.pending && rebootPrompt.items?.length)}
+        onClose={() => !rebootBusy && void handleDismissReboot()}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>{t('dialogs.rebootTitle')}</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" mb={1.5}>
+            {t('dialogs.rebootSubtitle')}
+          </Typography>
+          <Stack spacing={0.5}>
+            {(rebootPrompt?.items || []).map((item) => (
+              <FormControlLabel
+                key={item.key}
+                sx={{ m: 0 }}
+                control={
+                  <Checkbox
+                    size="small"
+                    disabled={rebootBusy}
+                    checked={rebootSelected.includes(item.key)}
+                    onChange={() => toggleRebootKey(item.key)}
+                  />
+                }
+                label={
+                  <Typography variant="body2">
+                    <strong>{item.label}</strong> — {item.detail}
+                  </Typography>
+                }
+              />
+            ))}
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => void handleDismissReboot()} disabled={rebootBusy}>
+            {t('dialogs.rebootIgnore')}
+          </Button>
+          <Button
+            variant="contained"
+            disabled={rebootBusy || rebootSelected.length === 0}
+            onClick={() => void handleApplyReboot()}
+          >
+            {t('dialogs.rebootApplySelected')}
           </Button>
         </DialogActions>
       </Dialog>

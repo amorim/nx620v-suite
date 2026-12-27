@@ -29,6 +29,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -276,8 +277,25 @@ fun WifiScreen(
 
         // TxP Live Control
         item {
-            SectionCard(title = "TxP Live (Instant)", icon = Icons.Filled.Bolt) {
-                Text("5 GHz (rai0)", style = MaterialTheme.typography.labelMedium)
+            val radio5On = wifi.radios.firstOrNull { it.iface == "rai0" }?.enabled ?: true
+            val radio2On = wifi.radios.firstOrNull { it.iface == "ra0" }?.enabled ?: true
+            SectionCard(title = "TxP Live (Instantâneo · PowerDropCtrl)", icon = Icons.Filled.Bolt) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("5 GHz (rai0) · $txp5g%", style = MaterialTheme.typography.labelMedium)
+                    state.txpDrop5gDbm?.let { drop ->
+                        StatusPill("Drop ${drop} dB", if (drop != 0) SignalFair else SignalGood)
+                    }
+                }
+                Slider(
+                    value = txp5g.toFloat(),
+                    onValueChange = { txp5g = it.toInt().coerceIn(10, 100) },
+                    valueRange = 10f..100f,
+                    enabled = !state.busy && radio5On,
+                )
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -288,11 +306,26 @@ fun WifiScreen(
                     }
                     FilledTonalButton(
                         onClick = { vm.setWifiTxPowerLive("rai0", txp5g) },
-                        enabled = !state.busy,
-                    ) { Text("Apply TxP") }
+                        enabled = !state.busy && radio5On,
+                    ) { Text(if (radio5On) "Aplicar 5G" else "Rádio OFF") }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                Text("2.4 GHz (ra0)", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("2.4 GHz (ra0) · $txp2g%", style = MaterialTheme.typography.labelMedium)
+                    state.txpDrop2gDbm?.let { drop ->
+                        StatusPill("Drop ${drop} dB", if (drop != 0) SignalFair else SignalGood)
+                    }
+                }
+                Slider(
+                    value = txp2g.toFloat(),
+                    onValueChange = { txp2g = it.toInt().coerceIn(10, 100) },
+                    valueRange = 10f..100f,
+                    enabled = !state.busy && radio2On,
+                )
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -303,8 +336,8 @@ fun WifiScreen(
                     }
                     FilledTonalButton(
                         onClick = { vm.setWifiTxPowerLive("ra0", txp2g) },
-                        enabled = !state.busy,
-                    ) { Text("Apply TxP") }
+                        enabled = !state.busy && radio2On,
+                    ) { Text(if (radio2On) "Aplicar 2.4G" else "Rádio OFF") }
                 }
             }
         }

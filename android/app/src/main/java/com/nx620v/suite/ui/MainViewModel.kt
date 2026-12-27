@@ -3,6 +3,7 @@ package com.nx620v.suite.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.nx620v.suite.core.BootProfileDetector
 import com.nx620v.suite.core.LocalNetworkPermission
 import com.nx620v.suite.core.RouterConfig
 import com.nx620v.suite.core.SettingsStore
@@ -20,7 +21,10 @@ import com.nx620v.suite.data.ModemRepository
 import com.nx620v.suite.data.OoklaServer
 import com.nx620v.suite.data.OoklaStatus
 import com.nx620v.suite.data.RankDistribution
+import com.nx620v.suite.data.RebootPromptState
 import com.nx620v.suite.data.RfModRankSample
+import com.nx620v.suite.data.RfPerfProfile
+import com.nx620v.suite.data.SavedBootProfile
 import com.nx620v.suite.data.SignalSample
 import com.nx620v.suite.data.SimInfo
 import com.nx620v.suite.data.SpeedtestHistoryItem
@@ -29,8 +33,11 @@ import com.nx620v.suite.data.SpeedtestRepository
 import com.nx620v.suite.data.StarlinkRepository
 import com.nx620v.suite.data.StarlinkStatus
 import com.nx620v.suite.data.TelemetrySnapshot
+import com.nx620v.suite.data.UpdateRelease
+import com.nx620v.suite.data.UpdateStatus
 import com.nx620v.suite.data.WifiFullState
 import com.nx620v.suite.data.WifiRepository
+import com.nx620v.suite.update.AppUpdater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -82,6 +89,10 @@ data class AppUiState(
     val lanClients: List<LanClientInfo> = emptyList(),
     val diagOutput: String = "",
     val wifi: WifiFullState = WifiFullState(),
+    val txpDrop5gDbm: Int? = null,
+    val txpDrop2gDbm: Int? = null,
+    val rfPerf: RfPerfProfile? = null,
+    val rebootPrompt: RebootPromptState = RebootPromptState(),
     val siteSurveyOutput: String = "",
     val bandScanResults: List<BandScanEntry> = emptyList(),
     val bandScanProgress: String = "",
@@ -89,9 +100,13 @@ data class AppUiState(
     val esim: EsimInfo? = null,
     val ooklaStatus: OoklaStatus = OoklaStatus(),
     val ooklaServers: List<OoklaServer> = emptyList(),
+    val ooklaCatalogCount: Int = 0,
     val selectedOoklaServerId: Int? = null,
+    val selectedOoklaServer: OoklaServer? = null,
     val speedtest: SpeedtestLiveState = SpeedtestLiveState(),
     val speedtestHistory: List<SpeedtestHistoryItem> = emptyList(),
+    val autoDownloadUpdates: Boolean = false,
+    val updateStatus: UpdateStatus = UpdateStatus.Idle,
     val smsOutput: String = "",
     val ussdOutput: String = "",
     val simInfo: SimInfo? = null,
@@ -113,6 +128,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val speedtestRepo = SpeedtestRepository(app, ssh)
     private val engRepo = EngineeringRepository(ssh, api)
     private val starlinkRepo = StarlinkRepository(ssh, modemRepo, hardwareRepo)
+    private val appUpdater = AppUpdater(app)
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -151,6 +167,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val gw = settingsStore.detectWifiGateway()
         val hasLocalNetwork = LocalNetworkPermission.isGranted(app)
         val savedHist = settingsStore.loadSpeedtestHistory()
+        val savedServer = settingsStore.loadSelectedOoklaServer()
+        val autoDl = settingsStore.loadAutoDownloadUpdates()
         applyConfigInternal(cfg)
         _state.update {
             it.copy(
@@ -159,11 +177,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 localNetworkGranted = hasLocalNetwork,
                 showSettingsDialog = cfg.password.isBlank(),
                 speedtestHistory = savedHist,
+                selectedOoklaServer = savedServer,
+                selectedOoklaServerId = savedServer?.id,
+                autoDownloadUpdates = autoDl,
             )
         }
         if (cfg.password.isNotBlank() && hasLocalNetwork) {
             startPolling()
         }
+        AppUpdater.installEventListener = { success, message ->
+            _state.update {
+                it.copy(
+                    updateStatus = if (success) UpdateStatus.Idle else it.updateStatus,
+                    snackbarMessage = message,
+                )
+            }
+        }
+        checkForAppUpdates(manual = false)
     }
 
     private fun hasLocalNetworkAccess(): Boolean {
@@ -217,6 +247,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(destination = dest) }
         if (!hasLocalNetworkAccess()) return
         when (dest) {
+            Destination.RADIO -> if (_state.value.rfPerf == null) loadRfPerfProfile()
             Destination.ANTENNA -> refreshTelemetryNow(includeExtraRf = true)
             Destination.HARDWARE -> refreshHardware()
             Destination.WIFI -> refreshWifi()
@@ -254,6 +285,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val hasLocalNetwork = LocalNetworkPermission.isGranted(getApplication())
         if (endpointChanged) {
             lastRecordedAtMs = 0L
+            settingsStore.clearBootTracking()
         }
         _state.update {
             val base = if (endpointChanged) {
@@ -414,6 +446,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 } else null
                 val cutoffMs = snap.timestampMs - 60_000L
                 val slStatus = starlinkRepo.evaluateStatus(snap)
+                val bootOutcome = BootProfileDetector.evaluate(
+                    uptimeSec = snap.uptimeSec,
+                    nowEpochSec = System.currentTimeMillis() / 1000L,
+                    lastUptimeSec = settingsStore.loadLastUptimeSec(),
+                    lastBootEpochSec = settingsStore.loadLastBootEpochSec(),
+                    dismissedBootEpochSec = settingsStore.loadDismissedBootEpochSec(),
+                    profile = settingsStore.loadBootProfile(),
+                )
+                settingsStore.saveBootTracking(
+                    bootOutcome.newLastUptimeSec,
+                    bootOutcome.newLastBootEpochSec,
+                    bootOutcome.newDismissedBootEpochSec,
+                )
                 _state.update { prev ->
                     val updatedHistory = (prev.signalHistory + sample).takeLast(45)
                     val updatedModRank = (if (modRankSample != null) prev.modRankHistory + modRankSample else prev.modRankHistory)
@@ -424,6 +469,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         connectionError = null,
                         telemetry = snap,
                         starlink = slStatus,
+                        rebootPrompt = bootOutcome.prompt,
                         signalHistory = updatedHistory,
                         modRankHistory = updatedModRank,
                         rankDistribution = ModemRepository.computeRankDistribution(updatedModRank),
@@ -469,7 +515,144 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun updateBootProfile(transform: (SavedBootProfile) -> SavedBootProfile) {
+        val next = transform(settingsStore.loadBootProfile())
+        settingsStore.saveBootProfile(next)
+    }
+
+    fun dismissRebootPrompt() {
+        val epoch = _state.value.rebootPrompt.bootEpochSec ?: settingsStore.loadLastBootEpochSec() ?: (System.currentTimeMillis() / 1000L)
+        settingsStore.saveBootTracking(null, null, epoch)
+        _state.update {
+            it.copy(
+                rebootPrompt = it.rebootPrompt.copy(pending = false),
+                snackbarMessage = "Reaplicação pós-reboot ignorada",
+            )
+        }
+    }
+
+    fun applyRebootPrompt(selectedKeys: Set<String>) {
+        if (!hasLocalNetworkAccess()) return
+        val profile = settingsStore.loadBootProfile()
+        val epoch = _state.value.rebootPrompt.bootEpochSec ?: settingsStore.loadLastBootEpochSec() ?: (System.currentTimeMillis() / 1000L)
+        settingsStore.saveBootTracking(null, null, epoch)
+        _state.update { it.copy(rebootPrompt = it.rebootPrompt.copy(pending = false)) }
+        if (selectedKeys.isEmpty()) return
+        viewModelScope.launch {
+            beginBusy()
+            val applied = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+            try {
+                withContext(Dispatchers.IO) {
+                    if ("wifi_160" in selectedKeys && profile.wifi160Enabled) {
+                        runCatching { wifiRepo.apply160MhzAutonomous(profile.wifi160Channel, forceReprime = false) }
+                            .onSuccess { applied.add("160 MHz") }
+                            .onFailure { failed.add("160 MHz") }
+                    }
+                    if ("wifi_txp_rai0" in selectedKeys && profile.wifiTxpRai0 != null) {
+                        runCatching { wifiRepo.setTxPowerLive("rai0", profile.wifiTxpRai0) }
+                            .onSuccess { res ->
+                                applied.add("TxP 5G")
+                                _state.update { it.copy(txpDrop5gDbm = res.powerDropDbm) }
+                            }
+                            .onFailure { failed.add("TxP 5G") }
+                    }
+                    if ("wifi_txp_ra0" in selectedKeys && profile.wifiTxpRa0 != null) {
+                        runCatching { wifiRepo.setTxPowerLive("ra0", profile.wifiTxpRa0) }
+                            .onSuccess { res ->
+                                applied.add("TxP 2.4G")
+                                _state.update { it.copy(txpDrop2gDbm = res.powerDropDbm) }
+                            }
+                            .onFailure { failed.add("TxP 2.4G") }
+                    }
+                    if ("fan" in selectedKeys && profile.fanMode in setOf("manual", "curve")) {
+                        runCatching {
+                            val cfg = _state.value.config
+                            if (profile.fanMode == "manual") {
+                                hardwareRepo.applyFanManual(profile.fanManualGear)
+                            } else {
+                                hardwareRepo.evaluateAndApplyFanCurve(
+                                    peakTempC = _state.value.telemetry.thermals.values.maxOrNull(),
+                                    t1 = cfg.fanT1, t2 = cfg.fanT2, t3 = cfg.fanT3, hysteresis = cfg.fanHysteresis,
+                                )
+                            }
+                        }.onSuccess { applied.add("Cooler") }.onFailure { failed.add("Cooler") }
+                    }
+                    if ("cpu_governor" in selectedKeys && profile.cpuGovernor.isNotBlank()) {
+                        runCatching { hardwareRepo.setCpuGovernor(profile.cpuGovernor) }
+                            .onSuccess { applied.add("CPU") }.onFailure { failed.add("CPU") }
+                    }
+                    if ("hwnat" in selectedKeys && profile.hwnatDisabled) {
+                        runCatching { hardwareRepo.setHwnat(false) }
+                            .onSuccess { applied.add("HWNAT") }.onFailure { failed.add("HWNAT") }
+                    }
+                    if ("eth_led" in selectedKeys && profile.ethLedOff) {
+                        runCatching { hardwareRepo.setSwitchOption(hwLed = false, portMirror = null) }
+                            .onSuccess { applied.add("LEDs ETH") }.onFailure { failed.add("LEDs ETH") }
+                    }
+                    if ("privacy" in selectedKeys && profile.privacyLocked) {
+                        runCatching { hardwareRepo.setTelemetryPrivacy(true) }
+                            .onSuccess { applied.add("Privacidade") }.onFailure { failed.add("Privacidade") }
+                    }
+                    if ("mimo_4g" in selectedKeys && profile.mimo4g2x2) {
+                        runCatching { modemRepo.setMimo("4g", "2x2") }
+                            .onSuccess { applied.add("4G MIMO") }.onFailure { failed.add("4G MIMO") }
+                    }
+                }
+                val msg = buildString {
+                    append("Reaplicado pós-reboot: ${applied.joinToString(", ").ifBlank { "nenhum" }}")
+                    if (failed.isNotEmpty()) append(" | Erro: ${failed.joinToString(", ")}")
+                }
+                _state.update { it.copy(snackbarMessage = msg) }
+                if ("wifi_160" in selectedKeys && profile.wifi160Enabled) startWifi160AutoPoll()
+                pollOnce(false)
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
     // --- Radio actions ---
+
+    fun loadRfPerfProfile() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { modemRepo.readRfPerfProfile() } }
+                res.onSuccess { p -> _state.update { it.copy(rfPerf = p) } }
+                    .onFailure { err -> _state.update { it.copy(snackbarMessage = "Falha ao ler perfil RF 5G: ${err.message}") } }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun applyRfPerfProfile(blocks: Map<String, Boolean>) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { modemRepo.applyRfPerfProfile(blocks, renegotiate = true) } }
+                res.onSuccess { p ->
+                    val lbl = when (p.state) {
+                        "max" -> "Máximo (4/4)"
+                        "default" -> "Padrão de fábrica"
+                        else -> "Parcial (${p.activeBlocks}/${p.totalBlocks})"
+                    }
+                    _state.update { it.copy(rfPerf = p, snackbarMessage = "Capacidades 5G/4G → $lbl") }
+                    pollOnce(false)
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro RF 5G/4G: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun applyRfPerfMax() = applyRfPerfProfile(ModemRepository.RF_PERF_BLOCKS.keys.associateWith { true })
+    fun restoreRfPerfDefault() = applyRfPerfProfile(ModemRepository.RF_PERF_BLOCKS.keys.associateWith { false })
 
     fun setRat(mode: String) = runAction("RAT $mode") { modemRepo.setRat(mode); "RAT set to $mode" }
     fun set5gOpt(opt: String) = runAction("5G Option") { modemRepo.set5gOpt(opt); "5G mode set to $opt" }
@@ -530,6 +713,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun setMimo(tech: String, mode: String) = runAction("MIMO $tech $mode") {
         modemRepo.setMimo(tech, mode)
+        if (tech.equals("4g", ignoreCase = true)) {
+            updateBootProfile { it.copy(mimo4g2x2 = mode.equals("2x2", ignoreCase = true)) }
+        }
         "$tech MIMO set to $mode"
     }
     fun setAntennaExternal(external: Boolean) = runAction("Antenna") {
@@ -570,6 +756,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setFanMode(mode: String, manualGear: Int = _state.value.config.fanManualGear) {
         val nextCfg = _state.value.config.copy(fanMode = mode, fanManualGear = manualGear.coerceIn(0, 3))
         settingsStore.save(nextCfg)
+        updateBootProfile { it.copy(fanMode = mode, fanManualGear = nextCfg.fanManualGear) }
         _state.update { it.copy(config = nextCfg) }
         runAction("Fan $mode", refreshAfter = false, afterAction = { refreshHardwareSuspend() }) {
             when (mode) {
@@ -600,14 +787,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setCpuGovernor(gov: String) = runAction("CPU Governor", refreshAfter = false, afterAction = { refreshHardwareSuspend() }) {
         hardwareRepo.setCpuGovernor(gov)
+        updateBootProfile { it.copy(cpuGovernor = if (gov == "schedutil") "" else gov) }
         "CPU governor: $gov"
     }
     fun setHwnat(enabled: Boolean) = runAction("HWNAT", refreshAfter = false, afterAction = { refreshHardwareSuspend() }) {
         hardwareRepo.setHwnat(enabled)
+        updateBootProfile { it.copy(hwnatDisabled = !enabled) }
         "HWNAT ${if (enabled) "enabled" else "disabled"}"
     }
     fun setSwitchOption(hwLed: Boolean? = null, portMirror: Boolean? = null) = runAction("Switch RTL8367S", refreshAfter = false, afterAction = { refreshHardwareSuspend() }) {
         hardwareRepo.setSwitchOption(hwLed, portMirror)
+        if (hwLed != null) {
+            updateBootProfile { it.copy(ethLedOff = !hwLed) }
+        }
         "Switch updated"
     }
     fun setLed(name: String, brightness: Int) = runAction("LED $name", refreshAfter = false, afterAction = { refreshHardwareSuspend() }) {
@@ -635,7 +827,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun revertAllMods() = runAction("Revert All Mods", refreshAfter = true, afterAction = { refreshHardwareSuspend() }) {
         val nextCfg = _state.value.config.copy(fanMode = "factory")
         settingsStore.save(nextCfg)
-        _state.update { it.copy(config = nextCfg) }
+        settingsStore.saveBootProfile(SavedBootProfile())
+        _state.update { it.copy(config = nextCfg, rfPerf = null, txpDrop5gDbm = null, txpDrop2gDbm = null) }
         hardwareRepo.revertAllMods(modemRepo, wifiRepo, starlinkRepo)
     }
     fun setTelemetryPrivacy(block: Boolean) {
@@ -644,6 +837,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(busy = true) }
             val res = withContext(Dispatchers.IO) { runCatching { hardwareRepo.setTelemetryPrivacy(block) } }
             res.onSuccess { p ->
+                updateBootProfile { it.copy(privacyLocked = block) }
                 _state.update {
                     it.copy(
                         busy = false,
@@ -740,6 +934,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) { runCatching { wifiRepo.apply160MhzAutonomous(channel, forceReprime) } }
             res.onSuccess { b2 ->
+                updateBootProfile { it.copy(wifi160Enabled = true, wifi160Channel = channel) }
                 _state.update {
                     it.copy(
                         busy = false,
@@ -756,12 +951,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun revertWifi160Mhz() {
         runAction("Revert 160 MHz", refreshAfter = false, afterAction = { startWifi160AutoPoll() }) {
+            updateBootProfile { it.copy(wifi160Enabled = false) }
             wifiRepo.revert160MhzStock()
         }
     }
 
     fun setWifiTxPowerLive(iface: String, percent: Int) = runAction("TxP Live", refreshAfter = false, afterAction = { refreshWifiSuspend() }) {
-        wifiRepo.setTxPowerLive(iface, percent)
+        val res = wifiRepo.setTxPowerLive(iface, percent)
+        if (iface == "rai0") {
+            updateBootProfile { it.copy(wifiTxpRai0 = if (res.percent == 100) null else res.percent) }
+            _state.update { it.copy(txpDrop5gDbm = res.powerDropDbm) }
+        } else {
+            updateBootProfile { it.copy(wifiTxpRa0 = if (res.percent == 100) null else res.percent) }
+            _state.update { it.copy(txpDrop2gDbm = res.powerDropDbm) }
+        }
+        res.message
     }
 
     fun toggleWifiRadio(stack: String, enabled: Boolean) = runAction("Wi-Fi Radio", refreshAfter = false, afterAction = { refreshWifiSuspend() }) {
@@ -907,6 +1111,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun checkOoklaStatus() {
         if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
+            val catalog = withContext(Dispatchers.IO) { speedtestRepo.loadCachedServersCatalog() }
+            if (catalog.isNotEmpty()) {
+                _state.update { it.copy(ooklaCatalogCount = catalog.size) }
+            }
             val res = withContext(Dispatchers.IO) { runCatching { speedtestRepo.getOoklaStatus() } }
             res.onSuccess { st -> _state.update { it.copy(ooklaStatus = st) } }
         }
@@ -955,16 +1163,56 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(busy = true) }
             val wanIf = _state.value.telemetry.wanIface
             val res = withContext(Dispatchers.IO) { runCatching { speedtestRepo.listOoklaServers(wanIf) } }
+            val catCount = withContext(Dispatchers.IO) {
+                runCatching { speedtestRepo.syncServersCatalog(force = false).size }
+                    .getOrDefault(speedtestRepo.loadCachedServersCatalog().size)
+            }
             res.onSuccess { list ->
-                _state.update { it.copy(busy = false, ooklaServers = list) }
+                _state.update { it.copy(busy = false, ooklaServers = list, ooklaCatalogCount = catCount) }
             }.onFailure { err ->
-                _state.update { it.copy(busy = false, snackbarMessage = "Servers load failed: ${err.message}") }
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        ooklaCatalogCount = catCount,
+                        snackbarMessage = "Servers load failed: ${err.message}",
+                    )
+                }
             }
         }
     }
 
-    fun selectOoklaServer(id: Int?) {
-        _state.update { it.copy(selectedOoklaServerId = id) }
+    fun syncOoklaCatalog(force: Boolean = true) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val res = withContext(Dispatchers.IO) { runCatching { speedtestRepo.syncServersCatalog(force = force) } }
+            res.onSuccess { list ->
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        ooklaCatalogCount = list.size,
+                        snackbarMessage = "Catálogo sincronizado (${list.size} servidores)",
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(busy = false, snackbarMessage = "Erro ao sincronizar catálogo: ${err.message}") }
+            }
+        }
+    }
+
+    fun searchOoklaServers(query: String): List<OoklaServer> {
+        val nearby = _state.value.ooklaServers
+        val catalog = speedtestRepo.loadCachedServersCatalog()
+        return SpeedtestRepository.searchServers(query = query, nearby = nearby, catalog = catalog, limit = 60)
+    }
+
+    fun selectOoklaServer(server: OoklaServer?) {
+        settingsStore.saveSelectedOoklaServer(server)
+        _state.update {
+            it.copy(
+                selectedOoklaServer = server,
+                selectedOoklaServerId = server?.id,
+            )
+        }
     }
 
     private fun recordSpeedtestHistory(finalState: SpeedtestLiveState) {
@@ -1188,7 +1436,98 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // --- In-App OTA Updates ---
+
+    fun setAutoDownloadUpdates(enabled: Boolean) {
+        settingsStore.saveAutoDownloadUpdates(enabled)
+        _state.update { it.copy(autoDownloadUpdates = enabled) }
+    }
+
+    fun canInstallPackages(): Boolean = appUpdater.canInstallPackages()
+
+    fun createInstallPermissionIntent() = appUpdater.createInstallPermissionIntent()
+
+    fun dismissUpdateBanner() {
+        _state.update { it.copy(updateStatus = UpdateStatus.Idle) }
+    }
+
+    fun checkForAppUpdates(manual: Boolean = true) {
+        viewModelScope.launch {
+            if (manual) {
+                _state.update { it.copy(updateStatus = UpdateStatus.Checking) }
+            }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { appUpdater.checkForUpdate() } }
+            res.onSuccess { rel ->
+                if (rel != null) {
+                    _state.update { it.copy(updateStatus = UpdateStatus.Available(rel)) }
+                    if (_state.value.autoDownloadUpdates && !manual) {
+                        downloadAndStageUpdate(rel)
+                    }
+                } else if (manual) {
+                    _state.update {
+                        it.copy(
+                            updateStatus = UpdateStatus.UpToDate(System.currentTimeMillis()),
+                            snackbarMessage = "Você já está na versão mais recente.",
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                if (manual) {
+                    _state.update {
+                        it.copy(
+                            updateStatus = UpdateStatus.Error("Erro ao verificar atualizações: ${err.message}"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndStageUpdate(release: UpdateRelease) {
+        viewModelScope.launch {
+            _state.update { it.copy(updateStatus = UpdateStatus.Downloading(release, 0L, release.apkSize)) }
+            val res = runCatchingNonCancel {
+                withContext(Dispatchers.IO) {
+                    appUpdater.downloadAndStage(release) { st ->
+                        _state.update { it.copy(updateStatus = st) }
+                    }
+                }
+            }
+            res.onSuccess { sessionId ->
+                _state.update { it.copy(updateStatus = UpdateStatus.ReadyToInstall(release, sessionId)) }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        updateStatus = UpdateStatus.Error(
+                            message = err.message ?: "Falha ao preparar atualização",
+                            release = release,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun commitStagedUpdate(release: UpdateRelease, sessionId: Int) {
+        viewModelScope.launch {
+            val res = runCatchingNonCancel {
+                withContext(Dispatchers.IO) { appUpdater.commitSession(sessionId) }
+            }
+            res.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        updateStatus = UpdateStatus.Error(
+                            message = "Erro ao iniciar instalador: ${err.message}",
+                            release = release,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
     override fun onCleared() {
+        AppUpdater.installEventListener = null
         pollJob?.cancel()
         wifi160PollJob?.cancel()
         ssh.close()

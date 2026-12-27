@@ -384,8 +384,53 @@ export interface TelemetryData {
   wifi_160_guard?: Wifi160Guard;
   boot_reapply?: BootReapplyStatus;
   boot_all?: BootAllStatus;
+  reboot_prompt?: RebootPromptState;
   starlink?: StarlinkStatus;
   estimated_towers?: EstimatedTower[];
+}
+
+export interface RfPerfBlockInfo {
+  label: string;
+  description: string;
+  active: boolean;
+  flags: Record<string, { current: number | null; target: number; default: number }>;
+}
+
+export interface RfPerfProfile {
+  ok: boolean;
+  state: 'max' | 'default' | 'partial';
+  active_blocks: number;
+  total_blocks: number;
+  pusch_lbrm_disabled: number | null;
+  blocks: Record<string, RfPerfBlockInfo>;
+  renegotiated?: boolean;
+  errors?: string[];
+}
+
+export interface RebootPromptItem {
+  key: string;
+  label: string;
+  detail: string;
+}
+
+export interface RebootPromptState {
+  pending: boolean;
+  reboot_detected: boolean;
+  boot_epoch?: number | null;
+  uptime_sec?: number | null;
+  items: RebootPromptItem[];
+}
+
+export interface AppUpdateInfo {
+  current_version: string;
+  latest_version: string;
+  tag_name: string;
+  has_update: boolean;
+  release_url: string;
+  release_notes: string;
+  published_at: string;
+  checked_at: number;
+  error?: string;
 }
 
 export interface PresetItem {
@@ -410,6 +455,7 @@ export interface UbusEvent {
 }
 
 export interface BootstrapData {
+  version?: string;
   settings: Record<string, string>;
   supported_bands: { umts: number[]; lte: number[]; nr: number[] };
   ufs: string[];
@@ -419,6 +465,7 @@ export interface BootstrapData {
   wifi_160_guard?: Wifi160Guard;
   boot_reapply?: BootReapplyStatus;
   boot_all?: BootAllStatus;
+  reboot_prompt?: RebootPromptState;
   starlink_passes?: StarlinkPass[];
   anatel: { total_sites: number; ufs: Array<{ uf: string; count: number } | string> };
   anatel_sync: { running: boolean; phase: string; progress: number; error?: string };

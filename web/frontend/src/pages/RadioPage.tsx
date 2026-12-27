@@ -29,10 +29,13 @@ import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
+import BoltRoundedIcon from '@mui/icons-material/BoltRounded';
+import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import { useTranslation } from 'react-i18next';
 import { apiFetch, isApiSuccess, isModemError } from '../api/client';
 import { ConsoleBox } from '../components/ConsoleBox';
 import { useApp } from '../context/AppContext';
+import type { RfPerfProfile } from '../types/api';
 
 export const RadioPage: React.FC = () => {
   const { t } = useTranslation();
@@ -74,6 +77,71 @@ export const RadioPage: React.FC = () => {
   const [scanDwell, setScanDwell] = useState('4.5');
   const [scanOut, setScanOut] = useState(t('common.ready'));
   const [scanning, setScanning] = useState(false);
+
+  // Advanced 5G/4G RF Capabilities (AT+ESBP)
+  const [rfPerf, setRfPerf] = useState<RfPerfProfile | null>(null);
+  const [rfDraft, setRfDraft] = useState<Record<string, boolean>>({
+    srs: false,
+    ca_endc: false,
+    qam: false,
+    rohc: false,
+  });
+  const [rfPerfLoading, setRfPerfLoading] = useState(false);
+  const [rfPerfApplying, setRfPerfApplying] = useState(false);
+
+  const loadRfPerf = async () => {
+    setRfPerfLoading(true);
+    try {
+      const data = await apiFetch<RfPerfProfile>('/api/radio/rf-perf');
+      setRfPerf(data);
+      const next: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(data.blocks || {})) {
+        next[k] = Boolean(v.active);
+      }
+      setRfDraft(next);
+    } catch {
+      // ignore initial offline error
+    } finally {
+      setRfPerfLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadRfPerf();
+  }, []);
+
+  const applyRfPerf = async (payload: { preset?: 'max' | 'default'; blocks?: Record<string, boolean> }) => {
+    setRfPerfApplying(true);
+    try {
+      const data = await apiFetch<RfPerfProfile>('/api/radio/rf-perf', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, renegotiate: true }),
+      });
+      setRfPerf(data);
+      const next: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(data.blocks || {})) {
+        next[k] = Boolean(v.active);
+      }
+      setRfDraft(next);
+      const label =
+        data.state === 'max'
+          ? t('radio.rfPerfStateMax')
+          : data.state === 'default'
+            ? t('radio.rfPerfStateDefault')
+            : `${data.active_blocks}/${data.total_blocks}`;
+      notify(`5G/4G RF → ${label}`, data.ok ? 'success' : 'warning');
+      await refreshNow();
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setRfPerfApplying(false);
+    }
+  };
+
+  const rfPerfDirty = Boolean(
+    rfPerf &&
+      Object.entries(rfPerf.blocks || {}).some(([k, v]) => Boolean(rfDraft[k]) !== Boolean(v.active))
+  );
 
   const supported = bootstrap?.supported_bands || { lte: [], nr: [], umts: [] };
 
@@ -645,6 +713,125 @@ export const RadioPage: React.FC = () => {
           </Card>
         </Grid>
       </Grid>
+
+      {/* Advanced 5G/4G RF Capabilities */}
+      <Card>
+        <CardHeader
+          title={
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+              <span>{t('radio.rfPerfTitle')}</span>
+              {rfPerf && (
+                <Chip
+                  size="small"
+                  label={
+                    rfPerf.state === 'max'
+                      ? t('radio.rfPerfStateMax')
+                      : rfPerf.state === 'default'
+                        ? t('radio.rfPerfStateDefault')
+                        : `${t('radio.rfPerfStatePartial')} (${rfPerf.active_blocks}/${rfPerf.total_blocks})`
+                  }
+                  sx={{
+                    height: 22,
+                    fontSize: '0.72rem',
+                    fontFamily: theme.m3.monoFont,
+                    bgcolor:
+                      rfPerf.state === 'max'
+                        ? theme.m3.successContainer
+                        : rfPerf.state === 'partial'
+                          ? theme.m3.tertiaryContainer
+                          : theme.m3.surfaceContainerHigh,
+                    color:
+                      rfPerf.state === 'max'
+                        ? theme.m3.onSuccessContainer
+                        : rfPerf.state === 'partial'
+                          ? theme.m3.onTertiaryContainer
+                          : theme.m3.onSurfaceVariant,
+                  }}
+                />
+              )}
+              {rfPerf?.pusch_lbrm_disabled === 0 && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={t('radio.rfPerfLbrmGuard')}
+                  sx={{ height: 22, fontSize: '0.68rem', fontFamily: theme.m3.monoFont }}
+                />
+              )}
+            </Stack>
+          }
+          subheader={t('radio.rfPerfSubtitle')}
+          action={
+            <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+              <IconButton size="small" onClick={() => void loadRfPerf()} disabled={rfPerfLoading || rfPerfApplying}>
+                <RefreshRoundedIcon fontSize="small" />
+              </IconButton>
+              <Button
+                size="small"
+                variant="outlined"
+                disabled={rfPerfApplying}
+                onClick={() => void applyRfPerf({ preset: 'default' })}
+              >
+                {t('radio.rfPerfRestoreDefault')}
+              </Button>
+              <Button
+                size="small"
+                variant="contained"
+                startIcon={<BoltRoundedIcon />}
+                disabled={rfPerfApplying}
+                onClick={() => void applyRfPerf({ preset: 'max' })}
+              >
+                {rfPerfApplying ? t('radio.rfPerfApplying') : t('radio.rfPerfUnlockMax')}
+              </Button>
+            </Stack>
+          }
+        />
+        <CardContent>
+          <Grid container spacing={1.5}>
+            {Object.entries(rfPerf?.blocks || {}).map(([key, block]) => (
+              <Grid key={key} size={{ xs: 12, md: 6 }}>
+                <Box
+                  sx={{
+                    p: 1.25,
+                    borderRadius: 3,
+                    bgcolor: theme.m3.surfaceContainer,
+                    border: `1px solid ${rfDraft[key] ? theme.palette.primary.main : theme.m3.outlineVariant}`,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 1.5,
+                  }}
+                >
+                  <Box>
+                    <Typography variant="body2" fontWeight={600}>
+                      {block.label}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      {block.description}
+                    </Typography>
+                  </Box>
+                  <Switch
+                    checked={Boolean(rfDraft[key])}
+                    disabled={rfPerfApplying}
+                    onChange={(e) => setRfDraft((prev) => ({ ...prev, [key]: e.target.checked }))}
+                  />
+                </Box>
+              </Grid>
+            ))}
+          </Grid>
+          {rfPerfDirty && (
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1.5 }}>
+              <Button
+                size="small"
+                variant="contained"
+                disabled={rfPerfApplying}
+                onClick={() => void applyRfPerf({ blocks: rfDraft })}
+              >
+                {rfPerfApplying ? t('radio.rfPerfApplying') : t('radio.rfPerfApplyBlocks')}
+              </Button>
+            </Box>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Band Lock */}
       <Card>

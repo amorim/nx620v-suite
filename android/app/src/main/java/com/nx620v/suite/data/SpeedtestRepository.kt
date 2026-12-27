@@ -10,11 +10,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
+import java.text.Normalizer
 import java.util.Base64
 import java.util.Locale
 import java.util.Random
@@ -45,6 +47,51 @@ class SpeedtestRepository(
 
     private val cancelFlag = AtomicBoolean(false)
     private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val catalogLock = Any()
+    private var cachedCatalog: List<OoklaServer> = emptyList()
+    private var catalogLoaded: Boolean = false
+
+    private val serversCsvFile: File
+        get() = File(context.applicationContext.filesDir, "speedtest-servers.csv")
+
+    fun loadCachedServersCatalog(): List<OoklaServer> {
+        synchronized(catalogLock) {
+            if (!catalogLoaded && serversCsvFile.isFile) {
+                runCatching {
+                    cachedCatalog = parseServersCsv(serversCsvFile.readText(Charsets.UTF_8))
+                    catalogLoaded = true
+                }
+            }
+            return cachedCatalog
+        }
+    }
+
+    fun syncServersCatalog(force: Boolean = false): List<OoklaServer> {
+        val file = serversCsvFile
+        val needDownload = force || !file.isFile || (System.currentTimeMillis() - file.lastModified()) > CATALOG_TTL_MS
+        if (needDownload) {
+            val req = Request.Builder()
+                .url(SERVERS_CSV_URL)
+                .header("User-Agent", "nx620v-suite/1.2.0")
+                .get()
+                .build()
+            val bodyText = httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Server catalog HTTP ${resp.code}")
+                resp.body.string()
+            }
+            val parsed = parseServersCsv(bodyText)
+            if (parsed.isEmpty()) error("Downloaded server catalog was empty")
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(bodyText, Charsets.UTF_8)
+            tmp.renameTo(file)
+            synchronized(catalogLock) {
+                cachedCatalog = parsed
+                catalogLoaded = true
+            }
+            return parsed
+        }
+        return loadCachedServersCatalog()
+    }
 
     fun cancel() {
         cancelFlag.set(true)
@@ -142,13 +189,16 @@ class SpeedtestRepository(
                     for (srvElem in obj["servers"]?.jsonArray.orEmpty()) {
                         val srv = srvElem.jsonObject
                         val id = srv["id"]?.jsonPrimitive?.intOrNull ?: continue
+                        val country = srv["country"]?.jsonPrimitive?.content.orEmpty()
                         out.add(
                             OoklaServer(
                                 id = id,
                                 name = srv["name"]?.jsonPrimitive?.content.orEmpty(),
                                 location = srv["location"]?.jsonPrimitive?.content.orEmpty(),
-                                country = srv["country"]?.jsonPrimitive?.content.orEmpty(),
+                                country = country,
                                 host = srv["host"]?.jsonPrimitive?.content.orEmpty(),
+                                countryCode = if (country.equals("Brazil", ignoreCase = true)) "BR" else "",
+                                isNearby = true,
                             )
                         )
                     }
@@ -635,6 +685,150 @@ class SpeedtestRepository(
         private const val REMOTE_OOKLA_DIR = "/data/nx620v"
         private const val REMOTE_OOKLA_BIN = "$REMOTE_OOKLA_DIR/speedtest"
         private const val REMOTE_OOKLA_CA = "$REMOTE_OOKLA_DIR/cacert.pem"
+        private const val CATALOG_TTL_MS = 7L * 24L * 3600L * 1000L
+        private const val SERVERS_CSV_URL =
+            "https://gist.githubusercontent.com/stas-sl/eecfbf3ba2497d1171dcb28cc0fb73ee/raw/" +
+                "242ea6054340e0019fab135cd5e4d5ec6120c37a/speedtest-servers.csv"
+
+        private val DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
+
+        private fun norm(s: String): String {
+            val nfd = Normalizer.normalize(s, Normalizer.Form.NFD)
+            return DIACRITICS.replace(nfd, "").lowercase().trim()
+        }
+
+        internal fun parseCsvLine(line: String): List<String> {
+            val cols = ArrayList<String>(10)
+            val sb = StringBuilder()
+            var inQuotes = false
+            var i = 0
+            while (i < line.length) {
+                val c = line[i]
+                if (inQuotes) {
+                    if (c == '"') {
+                        if (i + 1 < line.length && line[i + 1] == '"') {
+                            sb.append('"')
+                            i++
+                        } else {
+                            inQuotes = false
+                        }
+                    } else {
+                        sb.append(c)
+                    }
+                } else {
+                    when (c) {
+                        '"' -> inQuotes = true
+                        ',' -> {
+                            cols.add(sb.toString())
+                            sb.setLength(0)
+                        }
+                        else -> sb.append(c)
+                    }
+                }
+                i++
+            }
+            cols.add(sb.toString())
+            return cols
+        }
+
+        fun parseServersCsv(csvText: String): List<OoklaServer> {
+            val lines = csvText.lineSequence().iterator()
+            if (!lines.hasNext()) return emptyList()
+            val header = parseCsvLine(lines.next()).map { it.trim().lowercase() }
+            val idxId = header.indexOf("id")
+            val idxSponsor = header.indexOf("sponsor")
+            val idxName = header.indexOf("name")
+            val idxCountry = header.indexOf("country")
+            val idxCc = header.indexOf("cc")
+            val idxHost = header.indexOf("host")
+            if (idxId < 0) return emptyList()
+
+            val out = ArrayList<OoklaServer>(16_000)
+            while (lines.hasNext()) {
+                val rawLine = lines.next()
+                if (rawLine.isBlank()) continue
+                val cols = parseCsvLine(rawLine)
+                val sid = cols.getOrNull(idxId)?.trim()?.toIntOrNull() ?: continue
+                val sponsor = cols.getOrNull(idxSponsor)?.trim().orEmpty()
+                val loc = cols.getOrNull(idxName)?.trim().orEmpty()
+                val country = cols.getOrNull(idxCountry)?.trim().orEmpty()
+                val cc = cols.getOrNull(idxCc)?.trim()?.uppercase().orEmpty()
+                val host = cols.getOrNull(idxHost)?.trim().orEmpty()
+                out.add(
+                    OoklaServer(
+                        id = sid,
+                        name = sponsor.ifBlank { loc },
+                        location = loc,
+                        country = country,
+                        host = host,
+                        countryCode = cc,
+                        isNearby = false,
+                    )
+                )
+            }
+            return out
+        }
+
+        fun searchServers(
+            query: String,
+            nearby: List<OoklaServer>,
+            catalog: List<OoklaServer>,
+            limit: Int = 60,
+        ): List<OoklaServer> {
+            val q = norm(query)
+            val seenIds = HashSet<Int>(nearby.size + 128)
+            val nearbyById = nearby.associateBy { it.id }
+
+            if (q.isEmpty()) {
+                val merged = ArrayList<OoklaServer>(limit)
+                for (s in nearby) {
+                    if (seenIds.add(s.id)) merged.add(s)
+                    if (merged.size >= limit) return merged
+                }
+                for (s in catalog) {
+                    if (s.countryCode == "BR" && seenIds.add(s.id)) {
+                        merged.add(s)
+                        if (merged.size >= limit) return merged
+                    }
+                }
+                for (s in catalog) {
+                    if (seenIds.add(s.id)) {
+                        merged.add(s)
+                        if (merged.size >= limit) return merged
+                    }
+                }
+                return merged
+            }
+
+            val qInt = q.toIntOrNull()
+            val tokens = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val ranked = ArrayList<Pair<Int, OoklaServer>>()
+
+            fun consider(srv: OoklaServer, isNearby: Boolean) {
+                if (!seenIds.add(srv.id)) return
+                val effective = if (isNearby) srv.copy(isNearby = true) else srv
+                if (qInt != null && effective.id == qInt) {
+                    ranked.add(0 to effective)
+                    return
+                }
+                val hay = norm("${effective.id} ${effective.name} ${effective.location} ${effective.country} ${effective.countryCode} ${effective.host}")
+                if (tokens.all { it in hay }) {
+                    val score = when {
+                        isNearby -> 1
+                        effective.countryCode == "BR" -> 2
+                        else -> 3
+                    }
+                    ranked.add(score to effective)
+                }
+            }
+
+            for (s in nearby) consider(s, isNearby = true)
+            for (s in catalog) consider(s, isNearby = s.id in nearbyById)
+
+            return ranked.sortedWith(compareBy<Pair<Int, OoklaServer>> { it.first }.thenBy { it.second.name })
+                .take(limit)
+                .map { it.second }
+        }
 
         private fun sha256Hex(bytes: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

@@ -46,6 +46,7 @@ import StopRoundedIcon from '@mui/icons-material/StopRounded';
 import RestartAltRoundedIcon from '@mui/icons-material/RestartAltRounded';
 import TranslateRoundedIcon from '@mui/icons-material/TranslateRounded';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
+import SystemUpdateAltRoundedIcon from '@mui/icons-material/SystemUpdateAltRounded';
 import { useTranslation } from 'react-i18next';
 import { setAppLanguage } from '../i18n';
 import { apiFetch } from '../api/client';
@@ -105,6 +106,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     bootAll,
     toggleAllBootReapply,
     confirmRevertAllMods,
+    updateInfo,
     setSettingsOpen,
     setAnatelSearchOverride,
     notify,
@@ -547,6 +549,27 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                         : theme.m3.onSurfaceVariant,
                 }}
               />
+
+              {updateInfo?.has_update && (
+                <Tooltip title={t('topbar.updateTooltip')}>
+                  <Chip
+                    size="small"
+                    clickable
+                    component="a"
+                    href={updateInfo.release_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    icon={<SystemUpdateAltRoundedIcon sx={{ fontSize: '15px !important' }} />}
+                    label={t('topbar.updateAvailable', { ver: updateInfo.latest_version })}
+                    sx={{
+                      bgcolor: theme.m3.primaryContainer,
+                      color: theme.m3.onPrimaryContainer,
+                      fontWeight: 600,
+                      textDecoration: 'none',
+                    }}
+                  />
+                </Tooltip>
+              )}
 
               <Tooltip title="System · Wi-Fi 160M · Cooler">
                 <Chip

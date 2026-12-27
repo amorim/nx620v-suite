@@ -427,6 +427,8 @@ data class OoklaServer(
     val location: String,
     val country: String,
     val host: String = "",
+    val countryCode: String = "",
+    val isNearby: Boolean = false,
 )
 
 data class SpeedtestLiveState(
@@ -462,3 +464,121 @@ data class SpeedtestHistoryItem(
     val rfSummary: String = "",
     val peakTempC: Double? = null,
 )
+
+// --- Advanced 5G/4G RF Capabilities (AT+ESBP) ---
+
+data class RfPerfBlockState(
+    val key: String,
+    val label: String,
+    val description: String,
+    val active: Boolean,
+)
+
+data class RfPerfProfile(
+    val state: String = "default", // "max", "default", "partial"
+    val activeBlocks: Int = 0,
+    val totalBlocks: Int = 4,
+    val puschLbrmDisabled: Int? = 0,
+    val blocks: List<RfPerfBlockState> = emptyList(),
+)
+
+// --- Wi-Fi Live TxPower ---
+
+data class WifiTxPowerLiveResult(
+    val iface: String,
+    val percent: Int,
+    val powerDropDbm: Int? = null,
+    val percentageEnabled: Boolean? = null,
+    val message: String = "",
+)
+
+// --- Volatile Boot Profile & Post-Reboot Confirmation ---
+
+data class SavedBootProfile(
+    val wifi160Enabled: Boolean = false,
+    val wifi160Channel: Int = 36,
+    val wifiTxpRai0: Int? = null,
+    val wifiTxpRa0: Int? = null,
+    val fanMode: String = "factory",
+    val fanManualGear: Int = 2,
+    val cpuGovernor: String = "",
+    val hwnatDisabled: Boolean = false,
+    val ethLedOff: Boolean = false,
+    val privacyLocked: Boolean = false,
+    val mimo4g2x2: Boolean = false,
+) {
+    fun toPromptItems(): List<RebootPromptItem> = buildList {
+        if (wifi160Enabled) {
+            add(RebootPromptItem("wifi_160", "Wi-Fi 5 GHz 160 MHz", "Canal $wifi160Channel"))
+        }
+        wifiTxpRai0?.takeIf { it in 10..99 }?.let {
+            add(RebootPromptItem("wifi_txp_rai0", "Wi-Fi 5 GHz Live TxP", "$it%"))
+        }
+        wifiTxpRa0?.takeIf { it in 10..99 }?.let {
+            add(RebootPromptItem("wifi_txp_ra0", "Wi-Fi 2.4 GHz Live TxP", "$it%"))
+        }
+        if (fanMode == "manual") {
+            val gearName = when (fanManualGear) {
+                0 -> "OFF"
+                1 -> "LOW"
+                2 -> "MID"
+                else -> "TURBO"
+            }
+            add(RebootPromptItem("fan", "Cooler / Ventoinha", "Manual ($gearName)"))
+        } else if (fanMode == "curve") {
+            add(RebootPromptItem("fan", "Cooler / Ventoinha", "Curva térmica"))
+        }
+        if (cpuGovernor.isNotBlank() && cpuGovernor != "schedutil") {
+            add(RebootPromptItem("cpu_governor", "CPU Governor", cpuGovernor))
+        }
+        if (hwnatDisabled) {
+            add(RebootPromptItem("hwnat", "HWNAT", "Desativado"))
+        }
+        if (ethLedOff) {
+            add(RebootPromptItem("eth_led", "LEDs Ethernet", "Desligados"))
+        }
+        if (privacyLocked) {
+            add(RebootPromptItem("privacy", "Privacidade / Telemetria", "Daemons externos pausados"))
+        }
+        if (mimo4g2x2) {
+            add(RebootPromptItem("mimo_4g", "4G LTE MIMO", "2x2"))
+        }
+    }
+}
+
+data class RebootPromptItem(
+    val key: String,
+    val label: String,
+    val detail: String,
+)
+
+data class RebootPromptState(
+    val pending: Boolean = false,
+    val bootEpochSec: Long? = null,
+    val items: List<RebootPromptItem> = emptyList(),
+)
+
+// --- In-App OTA Update ---
+
+data class UpdateRelease(
+    val versionName: String,
+    val versionCode: Int,
+    val tagName: String,
+    val releaseNotes: String,
+    val releaseUrl: String,
+    val apkUrl: String,
+    val apkSize: Long,
+    val sha256Url: String?,
+    val publishedAt: String,
+)
+
+sealed class UpdateStatus {
+    data object Idle : UpdateStatus()
+    data object Checking : UpdateStatus()
+    data class UpToDate(val checkedAtMs: Long) : UpdateStatus()
+    data class Available(val release: UpdateRelease) : UpdateStatus()
+    data class Downloading(val release: UpdateRelease, val downloadedBytes: Long, val totalBytes: Long) : UpdateStatus()
+    data class Staging(val release: UpdateRelease, val detail: String) : UpdateStatus()
+    data class ReadyToInstall(val release: UpdateRelease, val sessionId: Int) : UpdateStatus()
+    data class Error(val message: String, val release: UpdateRelease? = null) : UpdateStatus()
+}

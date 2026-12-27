@@ -4,6 +4,36 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## v1.2.0 (2026-12-27) — Capacidades Avançadas 5G/4G, correção de Live TxP, confirmação pós-reboot, autocompletar e Speedtest completo no Android + OTA in-app
+
+### Adicionado & Melhorado — Web NOC (`web/backend/`, `web/frontend/`) e Android (`android/`)
+- **Capacidades Avançadas 5G/4G (`AT+ESBP=5/7`) na aba Rádio (Web + Android):**
+  - Novo card dedicado com status em tempo real (`Máximo` / `Parcial` / `Padrão`), botão mestre **Liberar 5G Max.** + **Restaurar Padrão** e 4 switches independentes auditados no baseband MediaTek T750 (`RG500L-EU`):
+    1. **SRS TX Port Switching (Beamforming 5G):** `SBP_UE_CAP_SRS_TXPORTSWITCH=1`
+    2. **Combos CA / EN-DC / MR-DC:** `SBP_NR_REPORT_FALLBACK_CA=1`, `SBP_NR_CA_FALLBACK_BAND_WIDTH_CLASS=1`, `SBP_NR_CA_WHITE_LIST_FALLBACK=1`, `SBP_LTE_REPORT_FALLBACK_CA=1`, `SBP_UTILIZE_MRDC_CAP_SIZE=1`, `SBP_SET_SIMULTANEOUSRXTXINTERBANDENDC_AS_SUPPORT=1`, `SBP_INTER_BAND_CONTIGUOUS_MRDC_SUPPORT=1`
+    3. **Modulação DL 256-QAM & UL 64-QAM:** `SBP_CHECK_DL256QAM_PLMN_TABLE=0`, `SBP_DISABLE_UL64QAM_WHEN_CA_DISABLED=0`
+    4. **ROHC TCP 5G SA:** `SBP_5G_SA_ROHC_TCP_PROFILE_SUPPORT=1`, `SBP_5G_SA_UPLINK_ONLY_ROHC_TCP_PROFILE_SUPPORT=1`
+  - Salvaguarda permanente: mantém `SBP_NR_CAP_DISABLE_PUSCH_LBRM=0` em toda aplicação (valor `1` degradou UL MCS em 5G SA nos testes A/B) e executa renegociação RRC (`AT+CFUN=4` → 3 s → `AT+CFUN=1`). Também revertido automaticamente em **Reverter Todos Mods**.
+  - Novos endpoints `GET /api/radio/rf-perf` e `POST /api/radio/rf-perf`.
+- **Correção do Wi-Fi Live TxP no driver MT7915 (Web + Android):**
+  - Diagnóstico no `mt_wifi.ko` mostrou que `iwpriv <iface> set TxPower=<pct>` apenas alterava `TxPowerPercentage` em RAM sem invocar `MtCmdTxPowerDropCtrl` no firmware N9.
+  - Agora `set_tx_power_live()` / `WifiRepository.setTxPowerLive()` valida `IFF_UP`, executa `PercentageCtrl=1`, `PowerDropCtrl=<pct>` e `TxPower=<pct>`, e lê o `Power Drop: X [dbm]` real via `TxPowerInfo=0` + `dmesg` (ex.: `50% → 3 dBm`, `100% → 0 dBm`), exibindo a atenuação efetiva na UI (endpoint `POST /api/wifi/txpower-live` + slider/chips na aba Wi-Fi do Android e Web).
+- **Persistência de perfil volátil + modal de confirmação pós-reboot (Web + Android):**
+  - Configurações mantidas apenas em RAM (Wi-Fi 160 MHz + canal, Live TxP 5G/2.4G, Cooler manual/curva, CPU Governor, HWNAT, LEDs Ethernet/Master, Privacidade/daemons pausados e 4G MIMO 2×2) são salvas automaticamente sem reaplicação silenciosa indesejada.
+  - Ao detectar reinicialização do NX620v (queda de `uptime` ou deslocamento do epoch de boot > 90 s), exibe um modal listando cada item salvo com checkboxes pré-marcados (**Aplicar selecionadas** / **Ignorar**).
+  - Novos endpoints `GET /api/boot-profile/status`, `POST /api/boot-profile/apply`, `POST /api/boot-profile/dismiss` e detector `BootProfileDetector` no Android.
+- **Autocompletar completo na aba Engenharia do Android (`CommandCatalogs.kt`, `EngineeringScreen.kt`):**
+  - Catálogos portados da versão Web com busca em tempo real sem acentos nas abas **AT** (incluindo novas flags `AT+ESBP`), **SSH** (`iwpriv` + `PowerDropCtrl`/`TxPowerInfo`, `mobile_cli`, `ubus`, `hwnat`, `sysfs`/SoC), **Logs** (presets de regex) e **TR-181** (OIDs), com diálogo de confirmação para comandos críticos e blacklist ampliada contra comandos que travam a fila AT (`mpr_ctrl`, `ue_cap_query`, `drdi_combine_idx`, `AT+EGMC=0,"EndcMaxPwr"`).
+- **Seletor completo de servidores Ookla no Speedtest do Android (`SpeedtestRepository.kt`, `SpeedtestScreen.kt`):**
+  - Combina servidores próximos ao vivo (`--servers --format=json`) com o catálogo global CSV (`speedtest-servers.csv`, ~15,4 mil servidores em cache local com TTL de 7 dias), busca instantânea por ID exato (ex.: `30306`), operadora, cidade ou país, **Automático** fixo em 1º lugar e persistência do último servidor selecionado.
+- **Atualização rápida in-app OTA (Android) + indicador de release (Web) + otimizações de runtime Android:**
+  - **Android (`update/AppUpdater.kt`, `DexMetadata.kt`, `UpdateInstallReceiver.kt`, `UpdateUi.kt`):** consulta GitHub Releases (`londresarthur/nx620v-suite/releases/latest`), baixa APK com progresso, valida tamanho + SHA-256 + certificado de assinatura, empacota `base.dm` (ART baseline profile) a partir de `assets/dexopt/baseline.prof{,m}` e pré-carrega `PackageInstaller.Session` (`USER_ACTION_NOT_REQUIRED` no Android 12+), com banner no topo, diálogo de novidades e seção **Versão e Atualizações** (com toggle de download automático) em Configurações.
+  - **Otimizações Android (`build.gradle.kts`, `proguard-rules.pro`, `baseline-prof.txt`, `themes.xml`):** versão `1.2.0` (`10200`) + `BuildConfig.GIT_COMMIT`, `androidx.core:core-splashscreen:1.2.0`, `androidx.profileinstaller:1.4.1` + `baseline-prof.txt`, `abiFilters` (`arm64-v8a`, `armeabi-v7a`), `localeFilters` (`pt`, `en`) e remoção de `Log.v/d/i` em release via R8.
+  - **Web (`app.py`, `AppContext.tsx`, `AppShell.tsx`):** `SUITE_VERSION = "1.2.0"`, endpoint `GET /api/app/update-check` (cache de 6 h) e badge discreto na barra superior quando há nova release disponível.
+- **Testes automatizados (`web/tests/test_v120_backend.py`, `android/.../V120FeaturesTest.kt`):** cobertura unitária para salvaguarda `PUSCH LBRM=0`, blacklist AT, parser `Power Drop`, detecção pós-reboot, busca de catálogos, parser/ranking de servidores CSV, semver OTA e empacotamento `base.dm`.
+
+---
+
 ## 2026-12-26 — Speedtest avançado (LAN autodetectada, persistência de servidor, histórico expansível com gráficos) e Rank Index / Modulação estilo Efira/NSG
 
 ### Adicionado & Melhorado (`web/backend/modem_service.py`, `speedtest_service.py`, `db.py`, `app.py`, `web/frontend/`)

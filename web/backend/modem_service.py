@@ -2509,3 +2509,150 @@ class ModemService:
             raise ValueError("ip_type deve ser 1 (IPv4), 2 (IPv6) ou 3 (IPv4v6).")
         payload = f'{{"apn":"{safe_apn}","pincode":"","user":"","password":"","auth_type":0,"ip_type":{ipt}}}'
         return self.ssh.run_shell(f"/bin/ubus call modem_pdn start {shlex.quote(payload)} 2>&1")
+
+    # --- Capacidades Avançadas 5G/4G (AT+ESBP) ---
+
+    RF_PERF_BLOCK_META: Dict[str, Dict[str, str]] = {
+        "srs": {
+            "label": "SRS TX Port Switching (Beamforming 5G)",
+            "description": "Habilita SRS TX Port Switching (t1r4/t2r4) na NVRAM para ganhos de beamforming em TDD 5G.",
+        },
+        "ca_endc": {
+            "label": "Combos CA / EN-DC / MR-DC",
+            "description": "Libera combos fallback NR/LTE CA, otimização MR-DC e RX/TX simultâneo inter-banda em EN-DC.",
+        },
+        "qam": {
+            "label": "Modulação DL 256-QAM & UL 64-QAM",
+            "description": "Remove restrição de tabela PLMN para DL 256-QAM e mantém UL 64-QAM ativo sem CA.",
+        },
+        "rohc": {
+            "label": "ROHC TCP 5G SA",
+            "description": "Habilita compressão de cabeçalho TCP ROHC (bidirecional e uplink-only) em 5G SA.",
+        },
+    }
+
+    RF_PERF_BLOCKS: Dict[str, List[tuple[str, int, int]]] = {
+        # block_id -> lista de (flag_name, optimized_val, stock_val)
+        "srs": [
+            ("SBP_UE_CAP_SRS_TXPORTSWITCH", 1, 0),
+        ],
+        "ca_endc": [
+            ("SBP_NR_REPORT_FALLBACK_CA", 1, 0),
+            ("SBP_NR_CA_FALLBACK_BAND_WIDTH_CLASS", 1, 0),
+            ("SBP_NR_CA_WHITE_LIST_FALLBACK", 1, 0),
+            ("SBP_LTE_REPORT_FALLBACK_CA", 1, 0),
+            ("SBP_UTILIZE_MRDC_CAP_SIZE", 1, 0),
+            ("SBP_SET_SIMULTANEOUSRXTXINTERBANDENDC_AS_SUPPORT", 1, 0),
+            ("SBP_INTER_BAND_CONTIGUOUS_MRDC_SUPPORT", 1, 0),
+        ],
+        "qam": [
+            ("SBP_CHECK_DL256QAM_PLMN_TABLE", 0, 1),
+            ("SBP_DISABLE_UL64QAM_WHEN_CA_DISABLED", 0, 1),
+        ],
+        "rohc": [
+            ("SBP_5G_SA_ROHC_TCP_PROFILE_SUPPORT", 1, 0),
+            ("SBP_5G_SA_UPLINK_ONLY_ROHC_TCP_PROFILE_SUPPORT", 1, 0),
+        ],
+    }
+
+    RF_PERF_GUARD_FLAGS: Dict[str, int] = {
+        # Mantido sempre em 0: valor 1 degradou UL MCS para 0.5 em testes A/B no gNB 5G SA
+        "SBP_NR_CAP_DISABLE_PUSCH_LBRM": 0,
+    }
+
+    def get_rf_perf_profile(self) -> Dict[str, Any]:
+        """Lê ao vivo as 12 flags AT+ESBP=7 dos 4 blocos de desempenho 5G/4G + salvaguarda LBRM."""
+        flag_names: List[str] = []
+        for entries in self.RF_PERF_BLOCKS.values():
+            for fname, _, _ in entries:
+                flag_names.append(fname)
+        for fname in self.RF_PERF_GUARD_FLAGS:
+            flag_names.append(fname)
+
+        cmds = [f'AT+ESBP=7,"{fn}"' for fn in flag_names]
+        outs = self.ssh.at_batch(cmds, retry=True)
+        raw_vals: Dict[str, Optional[int]] = {}
+        for fn, out in zip(flag_names, outs):
+            m = re.search(r"\+ESBP:\s*(-?\d+)", out or "")
+            raw_vals[fn] = int(m.group(1)) if m else None
+
+        blocks: Dict[str, Dict[str, Any]] = {}
+        active_count = 0
+        for bid, entries in self.RF_PERF_BLOCKS.items():
+            all_opt = all(raw_vals.get(fn) == opt for fn, opt, _ in entries)
+            if all_opt:
+                active_count += 1
+            meta = self.RF_PERF_BLOCK_META.get(bid, {"label": bid, "description": ""})
+            blocks[bid] = {
+                "label": meta["label"],
+                "description": meta["description"],
+                "active": all_opt,
+                "flags": {
+                    fn: {"current": raw_vals.get(fn), "target": opt, "default": stk}
+                    for fn, opt, stk in entries
+                },
+            }
+
+        if active_count == len(blocks):
+            profile_state = "max"
+        elif active_count == 0:
+            profile_state = "default"
+        else:
+            profile_state = "partial"
+
+        return {
+            "ok": True,
+            "state": profile_state,
+            "active_blocks": active_count,
+            "total_blocks": len(blocks),
+            "pusch_lbrm_disabled": raw_vals.get("SBP_NR_CAP_DISABLE_PUSCH_LBRM"),
+            "blocks": blocks,
+        }
+
+    def apply_rf_perf_profile(
+        self,
+        blocks: Dict[str, bool],
+        renegotiate: bool = True,
+    ) -> Dict[str, Any]:
+        """Aplica os blocos solicitados via AT+ESBP=5 e opcionalmente renegocia UE Capability (CFUN=4->1)."""
+        cmds: List[str] = []
+        for bid, entries in self.RF_PERF_BLOCKS.items():
+            if bid not in blocks:
+                continue
+            want_on = bool(blocks[bid])
+            for fn, opt_val, stock_val in entries:
+                val = opt_val if want_on else stock_val
+                cmds.append(f'AT+ESBP=5,"{fn}",{val}')
+
+        if not cmds:
+            raise ValueError("Nenhum bloco RF válido informado (use srs, ca_endc, qam, rohc).")
+
+        # Salvaguarda explícita: mantém PUSCH LBRM em 0
+        for fn, safe_val in self.RF_PERF_GUARD_FLAGS.items():
+            cmds.append(f'AT+ESBP=5,"{fn}",{safe_val}')
+
+        sleep_after: Dict[int, float] = {}
+        if renegotiate:
+            cfun_off_idx = len(cmds)
+            cmds.append("AT+CFUN=4")
+            sleep_after[cfun_off_idx] = 3.0
+            cmds.append("AT+CFUN=1")
+
+        outs = self.ssh.at_batch(cmds, sleep_after=sleep_after)
+        errors = [
+            f"{c} -> {o}"
+            for c, o in zip(cmds, outs)
+            if o and ("ERROR" in o.upper() and "OK" not in o.upper())
+        ]
+        if renegotiate:
+            time.sleep(2.0)
+
+        profile = self.get_rf_perf_profile()
+        profile["ok"] = len(errors) == 0
+        profile["renegotiated"] = renegotiate
+        profile["errors"] = errors
+        return profile
+
+
+RF_PERF_BLOCKS = ModemService.RF_PERF_BLOCKS
+RF_PERF_GUARD_FLAGS = ModemService.RF_PERF_GUARD_FLAGS

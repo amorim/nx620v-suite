@@ -3,11 +3,13 @@ import type { AlertColor } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import { apiFetch, getUiPin, PinRequiredError, registerPinRequiredHandler, setUiPin } from '../api/client';
 import type {
+  AppUpdateInfo,
   BootAllStatus,
   BootReapplyStatus,
   BootstrapData,
   NavTab,
   PresetItem,
+  RebootPromptState,
   SessionItem,
   TelemetryData,
   UbusEvent,
@@ -88,6 +90,11 @@ interface AppContextValue {
   setBootReapply: React.Dispatch<React.SetStateAction<BootReapplyStatus | null>>;
   wifi160Guard: Wifi160Guard | null;
   setWifi160Guard: React.Dispatch<React.SetStateAction<Wifi160Guard | null>>;
+  rebootPrompt: RebootPromptState | null;
+  applyBootProfile: (keys: string[]) => Promise<void>;
+  dismissBootProfile: () => Promise<void>;
+  updateInfo: AppUpdateInfo | null;
+  checkAppUpdate: (force?: boolean) => Promise<void>;
   antennaCoords: [number, number] | null;
   setAntennaCoords: React.Dispatch<React.SetStateAction<[number, number] | null>>;
   satAudio: boolean;
@@ -202,6 +209,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
   const [bootReapply, setBootReapply] = useState<BootReapplyStatus | null>(null);
   const [wifi160Guard, setWifi160Guard] = useState<Wifi160Guard | null>(null);
+  const [rebootPrompt, setRebootPrompt] = useState<RebootPromptState | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [antennaCoords, setAntennaCoords] = useState<[number, number] | null>(null);
   const [satAudio, setSatAudio] = useState(true);
   const [anatelSearchOverride, setAnatelSearchOverride] = useState('');
@@ -309,6 +318,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (tel.wifi_160_guard) setWifi160Guard(tel.wifi_160_guard);
       if (tel.boot_reapply) setBootReapply(tel.boot_reapply);
       if (tel.boot_all) setBootAll(tel.boot_all);
+      if (tel.reboot_prompt) setRebootPrompt(tel.reboot_prompt);
 
       const sl = tel.starlink || {};
       if (sl.satellite_detected) {
@@ -483,6 +493,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (data.boot_all) setBootAll(data.boot_all);
         if (data.boot_reapply) setBootReapply(data.boot_reapply);
         if (data.wifi_160_guard) setWifi160Guard(data.wifi_160_guard);
+        if (data.reboot_prompt) setRebootPrompt(data.reboot_prompt);
         const lat = data.settings?.antenna_lat;
         const lon = data.settings?.antenna_lon;
         if (lat && lon && !Number.isNaN(Number(lat)) && !Number.isNaN(Number(lon))) {
@@ -509,10 +520,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   reloadBootstrapRef.current = reloadBootstrap;
 
+  const checkAppUpdate = useCallback(async (force = false) => {
+    try {
+      const info = await apiFetch<AppUpdateInfo>(`/api/app/update-check${force ? '?force=true' : ''}`);
+      if (mountedRef.current) setUpdateInfo(info);
+    } catch {
+      // ignore offline/rate-limit errors silently
+    }
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     registerPinRequiredHandler(() => setPinOpen(true));
     reloadBootstrap(true);
+    void checkAppUpdate(false);
 
     const handleNetworkRecover = () => {
       if (!mountedRef.current) return;
@@ -579,6 +600,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify((e as Error).message, 'error');
     }
   }, [connectWs, ingestTelemetry, notify, updateWsStatus]);
+
+  const applyBootProfile = useCallback(
+    async (keys: string[]) => {
+      try {
+        const res = await apiFetch<{
+          ok: boolean;
+          applied: string[];
+          errors: Record<string, string>;
+          reboot_prompt?: RebootPromptState;
+        }>('/api/boot-profile/apply', {
+          method: 'POST',
+          body: JSON.stringify({ keys }),
+        });
+        if (res.reboot_prompt) setRebootPrompt(res.reboot_prompt);
+        const errKeys = Object.keys(res.errors || {});
+        if (errKeys.length) {
+          notify(`Parcial (${res.applied.length} OK, erro em: ${errKeys.join(', ')})`, 'warning');
+        } else {
+          notify(tRef.current('dialogs.rebootApplied', { count: res.applied.length }), 'success');
+        }
+        await refreshNow();
+      } catch (e) {
+        notify((e as Error).message, 'error');
+      }
+    },
+    [notify, refreshNow]
+  );
+
+  const dismissBootProfile = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ ok: boolean; reboot_prompt?: RebootPromptState }>('/api/boot-profile/dismiss', {
+        method: 'POST',
+        body: JSON.stringify({ boot_epoch: rebootPrompt?.boot_epoch ?? null }),
+      });
+      setRebootPrompt(res.reboot_prompt ?? null);
+      notify(tRef.current('dialogs.rebootIgnored'), 'info');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  }, [notify, rebootPrompt?.boot_epoch]);
 
   const toggleAllBootReapply = useCallback(async () => {
     try {
@@ -695,6 +756,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setBootReapply,
         wifi160Guard,
         setWifi160Guard,
+        rebootPrompt,
+        applyBootProfile,
+        dismissBootProfile,
+        updateInfo,
+        checkAppUpdate,
         antennaCoords,
         setAntennaCoords,
         satAudio,

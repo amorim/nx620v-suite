@@ -20,6 +20,8 @@ import mimetypes
 import queue
 import re
 import time
+import urllib.error
+import urllib.request
 
 # Windows registry often maps .js to text/plain, breaking ES module loading in browsers
 mimetypes.add_type("application/javascript", ".js")
@@ -43,8 +45,8 @@ from .config import DEFAULT_ADMIN_PASS, DEFAULT_HOST, DEFAULT_UI_PIN
 from .db import AppDatabase
 from . import lpac_bridge
 from .esim_service import EsimError, EsimService
-from .fan_service import FanService
-from .modem_service import ModemService
+from .fan_service import GEAR_META, FanService
+from .modem_service import RF_PERF_BLOCKS, ModemService
 from .rf_calc import (
     SUPPORTED_LTE_BANDS,
     SUPPORTED_NR_BANDS,
@@ -62,6 +64,234 @@ from .tplink_api import TPLinkAPIError, TPLinkGDPRClient
 from .wifi_service import WifiEngineeringService
 
 logger = logging.getLogger("nx620v.app")
+
+SUITE_VERSION = "1.2.0"
+GITHUB_REPO = "londresarthur/nx620v-suite"
+_UPDATE_CACHE_TTL_SEC = 6 * 3600
+_update_cache: Dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _parse_semver(ver: str) -> tuple[int, int, int]:
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", str(ver or ""))
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def _check_github_update(force: bool = False) -> Dict[str, Any]:
+    now = time.time()
+    cached = _update_cache.get("data")
+    if not force and cached and (now - float(_update_cache.get("ts") or 0.0)) < _UPDATE_CACHE_TTL_SEC:
+        return dict(cached)
+
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"nx620v-suite/{SUITE_VERSION}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+        tag = str(payload.get("tag_name") or "").strip()
+        latest_clean = tag.lstrip("vV")
+        has_update = _parse_semver(latest_clean) > _parse_semver(SUITE_VERSION)
+        apk_asset = None
+        for a in payload.get("assets") or []:
+            name = str(a.get("name") or "")
+            if name.endswith(".apk"):
+                apk_asset = {
+                    "name": name,
+                    "size": a.get("size"),
+                    "download_url": a.get("browser_download_url"),
+                }
+                break
+        data = {
+            "current_version": SUITE_VERSION,
+            "latest_version": latest_clean or SUITE_VERSION,
+            "tag_name": tag or f"v{SUITE_VERSION}",
+            "has_update": has_update,
+            "release_url": str(payload.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases"),
+            "release_notes": str(payload.get("body") or "")[:4000],
+            "published_at": str(payload.get("published_at") or ""),
+            "apk_asset": apk_asset,
+            "checked_at": now,
+            "error": "",
+        }
+        _update_cache["ts"] = now
+        _update_cache["data"] = data
+        return dict(data)
+    except Exception as exc:
+        return {
+            "current_version": SUITE_VERSION,
+            "latest_version": SUITE_VERSION,
+            "tag_name": f"v{SUITE_VERSION}",
+            "has_update": False,
+            "release_url": f"https://github.com/{GITHUB_REPO}/releases",
+            "release_notes": "",
+            "published_at": "",
+            "apk_asset": None,
+            "checked_at": now,
+            "error": str(exc),
+        }
+
+
+def _build_saved_boot_items(s: Dict[str, str]) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    if s.get("wifi_160_enforce") == "1":
+        ch = s.get("wifi_160_channel") or "36"
+        items.append({"key": "wifi_160", "label": "Wi-Fi 5 GHz 160 MHz", "detail": f"Canal {ch}"})
+    txp5 = (s.get("boot_wifi_txp_rai0") or "").strip()
+    if txp5.isdigit() and int(txp5) != 100:
+        items.append({"key": "wifi_txp_rai0", "label": "Wi-Fi 5 GHz Live TxP", "detail": f"{txp5}%"})
+    txp2 = (s.get("boot_wifi_txp_ra0") or "").strip()
+    if txp2.isdigit() and int(txp2) != 100:
+        items.append({"key": "wifi_txp_ra0", "label": "Wi-Fi 2.4 GHz Live TxP", "detail": f"{txp2}%"})
+    fan_mode = (s.get("boot_fan_mode") or "").strip() or (s.get("fan_mode") or "factory").strip()
+    if fan_mode == "manual":
+        g = int(s.get("fan_manual_gear") or "3")
+        g_name = GEAR_META.get(g, GEAR_META[3])["name"]
+        items.append({"key": "fan", "label": "Cooler / Ventoinha", "detail": f"Manual ({g_name})"})
+    elif fan_mode == "curve":
+        lo = s.get("fan_temp_low", "55")
+        mid = s.get("fan_temp_mid", "65")
+        hi = s.get("fan_temp_turbo", "72")
+        items.append({"key": "fan", "label": "Cooler / Ventoinha", "detail": f"Curva ({lo}/{mid}/{hi} °C)"})
+    gov = (s.get("boot_cpu_governor") or "").strip()
+    if gov and gov != "schedutil":
+        items.append({"key": "cpu_governor", "label": "CPU Governor", "detail": gov})
+    if (s.get("boot_hwnat_enabled") or "").strip() == "0":
+        items.append({"key": "hwnat", "label": "HWNAT", "detail": "Desativado"})
+    if (s.get("boot_eth_led") or "").strip() == "0":
+        items.append({"key": "eth_led", "label": "LEDs Ethernet", "detail": "Desligados"})
+    if (s.get("boot_master_led") or "").strip() == "0":
+        items.append({"key": "master_led", "label": "LED Principal", "detail": "Desligado"})
+    if s.get("privacy_locked") == "1":
+        items.append({"key": "privacy", "label": "Privacidade / Telemetria", "detail": "Daemons externos pausados"})
+    if (s.get("boot_mimo_4g") or "").strip() == "2x2":
+        items.append({"key": "mimo_4g", "label": "4G LTE MIMO", "detail": "2x2"})
+    return items
+
+
+def _evaluate_reboot_prompt(up_int: Optional[int] = None) -> Dict[str, Any]:
+    s = db.get_settings()
+    now_sec = int(time.time())
+    last_epoch_raw = (s.get("last_boot_epoch") or "").strip()
+    dismissed_raw = (s.get("dismissed_boot_epoch") or "").strip()
+    last_up_raw = (s.get("last_router_uptime") or "").strip()
+
+    last_epoch = int(last_epoch_raw) if last_epoch_raw.lstrip("-").isdigit() else None
+    dismissed_epoch = int(dismissed_raw) if dismissed_raw.lstrip("-").isdigit() else None
+    last_up = int(last_up_raw) if last_up_raw.isdigit() else None
+
+    reboot_detected = False
+    if up_int is not None:
+        cur_epoch = now_sec - int(up_int)
+        updates: Dict[str, Any] = {"last_router_uptime": str(int(up_int))}
+        if last_epoch is None:
+            # Primeira observação: registra baseline sem disparar modal falso
+            last_epoch = cur_epoch
+            dismissed_epoch = cur_epoch
+            updates["last_boot_epoch"] = str(cur_epoch)
+            updates["dismissed_boot_epoch"] = str(cur_epoch)
+        else:
+            uptime_dropped = last_up is not None and (int(up_int) + 15) < last_up
+            epoch_shifted = abs(cur_epoch - last_epoch) > 90
+            if uptime_dropped or epoch_shifted:
+                reboot_detected = True
+                last_epoch = cur_epoch
+                updates["last_boot_epoch"] = str(cur_epoch)
+        db.set_settings(updates)
+
+    items = _build_saved_boot_items(s)
+    pending = (
+        len(items) > 0
+        and last_epoch is not None
+        and (dismissed_epoch is None or abs(last_epoch - dismissed_epoch) > 90)
+    )
+    return {
+        "pending": pending,
+        "reboot_detected": reboot_detected,
+        "boot_epoch": last_epoch,
+        "uptime_sec": up_int,
+        "items": items,
+    }
+
+
+def _apply_boot_profile_keys(keys: Optional[List[str]] = None) -> Dict[str, Any]:
+    s = db.get_settings()
+    all_items = _build_saved_boot_items(s)
+    available = {item["key"]: item for item in all_items}
+    selected = list(available.keys()) if keys is None else [k for k in keys if k in available]
+    applied: List[str] = []
+    errors: Dict[str, str] = {}
+
+    for key in selected:
+        try:
+            if key == "wifi_160":
+                ch = int(s.get("wifi_160_channel") or "36")
+                res = wifi_svc.apply_160mhz_live(channel=ch, enable_guard=True, source="boot_prompt")
+                if not res.get("ok"):
+                    raise RuntimeError(res.get("error") or "Falha ao aplicar 160 MHz")
+                applied.append(key)
+            elif key == "wifi_txp_rai0":
+                pct = int(s.get("boot_wifi_txp_rai0") or "100")
+                res = wifi_svc.set_tx_power_live("rai0", pct, save_boot_profile=True)
+                if not res.get("ok"):
+                    raise RuntimeError(res.get("error") or "Falha ao aplicar TxP 5 GHz")
+                applied.append(key)
+            elif key == "wifi_txp_ra0":
+                pct = int(s.get("boot_wifi_txp_ra0") or "100")
+                res = wifi_svc.set_tx_power_live("ra0", pct, save_boot_profile=True)
+                if not res.get("ok"):
+                    raise RuntimeError(res.get("error") or "Falha ao aplicar TxP 2.4 GHz")
+                applied.append(key)
+            elif key == "fan":
+                mode = (s.get("boot_fan_mode") or "").strip() or (s.get("fan_mode") or "factory").strip()
+                if mode in ("manual", "curve"):
+                    fan_svc.set_mode(
+                        mode=mode,
+                        manual_gear=int(s.get("fan_manual_gear") or "3"),
+                        temp_low=float(s.get("fan_temp_low") or "55"),
+                        temp_mid=float(s.get("fan_temp_mid") or "65"),
+                        temp_turbo=float(s.get("fan_temp_turbo") or "72"),
+                        hysteresis=float(s.get("fan_hysteresis") or "3"),
+                    )
+                    applied.append(key)
+            elif key == "cpu_governor":
+                gov = (s.get("boot_cpu_governor") or "").strip()
+                if gov:
+                    sys_svc.set_cpu_governor(gov)
+                    applied.append(key)
+            elif key == "hwnat":
+                sys_svc.set_hwnat_enabled(False)
+                applied.append(key)
+            elif key == "eth_led":
+                sys_svc.set_switch_option(hw_led=0)
+                applied.append(key)
+            elif key == "master_led":
+                sys_svc.set_switch_option(master_led=0)
+                applied.append(key)
+            elif key == "privacy":
+                sys_svc.disable_external_telemetry()
+                applied.append(key)
+            elif key == "mimo_4g":
+                modem_svc.set_mimo("4g", "2x2")
+                applied.append(key)
+        except Exception as exc:
+            errors[key] = str(exc)
+
+    last_epoch = (db.get_settings().get("last_boot_epoch") or "").strip()
+    if last_epoch:
+        db.set_settings({"dismissed_boot_epoch": last_epoch})
+    return {
+        "ok": len(errors) == 0,
+        "applied": applied,
+        "errors": errors,
+        "reboot_prompt": _evaluate_reboot_prompt(None),
+    }
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT_DIR / "static"
@@ -226,6 +456,7 @@ async def _collect_full_telemetry(
         tel["wifi_160_guard"] = wifi_svc.get_guard_status()
         tel["boot_reapply"] = sys_svc.get_boot_reapply_status()
     tel["boot_all"] = _get_boot_all_status()
+    tel["reboot_prompt"] = await asyncio.to_thread(_evaluate_reboot_prompt, up_int)
     sl_status = await asyncio.to_thread(starlink_svc.process_telemetry, tel)
     tel["starlink"] = sl_status
     tel["recording_session_id"] = state.recording_session_id
@@ -515,7 +746,7 @@ async def lifespan(_: FastAPI):
         ssh_bridge.close()
 
 
-app = FastAPI(title="nx620v-suite Web NOC", version="3.0.0", lifespan=lifespan)
+app = FastAPI(title="nx620v-suite Web NOC", version=SUITE_VERSION, lifespan=lifespan)
 
 
 @app.exception_handler(ValueError)
@@ -621,6 +852,25 @@ class UnlockReq(BaseModel):
 class MimoReq(BaseModel):
     tech: str  # "4g" or "5g"
     mode: str  # "4x4" or "2x2"
+
+
+class RfPerfReq(BaseModel):
+    preset: Optional[str] = None  # "max" | "default"
+    blocks: Optional[Dict[str, bool]] = None
+    renegotiate: bool = True
+
+
+class TxPowerLiveReq(BaseModel):
+    iface: str
+    percent: int
+
+
+class BootProfileApplyReq(BaseModel):
+    keys: Optional[List[str]] = None
+
+
+class BootProfileDismissReq(BaseModel):
+    boot_epoch: Optional[int] = None
 
 
 class StarlinkActivateReq(BaseModel):
@@ -857,11 +1107,43 @@ async def auth_check(x_ui_pin: Optional[str] = Header(default=None), pin: Option
     return {"pin_required": bool(expected), "authorized": _pin_matches(x_ui_pin or pin, expected)}
 
 
+@app.get("/api/app/update-check", dependencies=[Depends(check_pin)])
+async def app_update_check(force: bool = Query(default=False)):
+    return await asyncio.to_thread(_check_github_update, force)
+
+
+@app.get("/api/boot-profile/status", dependencies=[Depends(check_pin)])
+async def boot_profile_status():
+    return await asyncio.to_thread(_evaluate_reboot_prompt, None)
+
+
+@app.post("/api/boot-profile/apply", dependencies=[Depends(check_pin)])
+async def boot_profile_apply(req: BootProfileApplyReq):
+    res = await asyncio.to_thread(_apply_boot_profile_keys, req.keys)
+    modem_svc._last_wifi_ts = 0.0
+    state.wake()
+    return res
+
+
+@app.post("/api/boot-profile/dismiss", dependencies=[Depends(check_pin)])
+async def boot_profile_dismiss(req: BootProfileDismissReq):
+    s = await asyncio.to_thread(db.get_settings)
+    epoch = req.boot_epoch
+    if epoch is None:
+        raw = (s.get("last_boot_epoch") or "").strip()
+        epoch = int(raw) if raw.lstrip("-").isdigit() else int(time.time())
+    await asyncio.to_thread(db.set_settings, {"dismissed_boot_epoch": str(epoch)})
+    prompt = await asyncio.to_thread(_evaluate_reboot_prompt, None)
+    state.wake()
+    return {"ok": True, "reboot_prompt": prompt}
+
+
 @app.get("/api/bootstrap", dependencies=[Depends(check_pin)])
 async def get_bootstrap():
     s = await asyncio.to_thread(db.get_settings)
     safe_s = {k: ("••••" if k in ("admin_pass", "user_pass", "ui_pin") and v else v) for k, v in s.items()}
     return {
+        "version": SUITE_VERSION,
         "settings": safe_s,
         "supported_bands": {"umts": SUPPORTED_UMTS_BANDS, "lte": SUPPORTED_LTE_BANDS, "nr": SUPPORTED_NR_BANDS},
         "ufs": BR_UFS,
@@ -871,6 +1153,7 @@ async def get_bootstrap():
         "wifi_160_guard": wifi_svc.get_guard_status(),
         "boot_reapply": sys_svc.get_boot_reapply_status(),
         "boot_all": _get_boot_all_status(),
+        "reboot_prompt": await asyncio.to_thread(_evaluate_reboot_prompt, None),
         "starlink_passes": await asyncio.to_thread(db.list_starlink_passes, 50),
         "anatel": await asyncio.to_thread(db.get_anatel_status),
         "anatel_sync": anatel_svc.get_sync_state(),
@@ -1095,7 +1378,33 @@ async def set_epratl(enable: bool = Query(...), rat: Optional[int] = Query(defau
 
 @app.post("/api/radio/mimo", dependencies=[Depends(check_pin)])
 async def set_mimo(req: MimoReq):
-    return await asyncio.to_thread(modem_svc.set_mimo, req.tech, req.mode)
+    res = await asyncio.to_thread(modem_svc.set_mimo, req.tech, req.mode)
+    if req.tech.strip().lower() == "4g":
+        await asyncio.to_thread(
+            db.set_settings,
+            {"boot_mimo_4g": "2x2" if req.mode.strip().lower() == "2x2" else ""},
+        )
+    return res
+
+
+@app.get("/api/radio/rf-perf", dependencies=[Depends(check_pin)])
+async def get_rf_perf():
+    return await asyncio.to_thread(modem_svc.get_rf_perf_profile)
+
+
+@app.post("/api/radio/rf-perf", dependencies=[Depends(check_pin)])
+async def set_rf_perf(req: RfPerfReq):
+    if req.preset == "max":
+        blocks = {k: True for k in RF_PERF_BLOCKS}
+    elif req.preset == "default":
+        blocks = {k: False for k in RF_PERF_BLOCKS}
+    elif req.blocks is not None:
+        blocks = req.blocks
+    else:
+        raise HTTPException(400, "Informe 'preset' ('max' ou 'default') ou 'blocks'.")
+    res = await asyncio.to_thread(modem_svc.apply_rf_perf_profile, blocks, req.renegotiate)
+    state.wake()
+    return res
 
 
 @app.post("/api/radio/fast-dormancy", dependencies=[Depends(check_pin)])
@@ -1248,6 +1557,14 @@ async def wifi_update_radio(req: WifiRadioUpdateReq):
 @app.post("/api/wifi/iwpriv", dependencies=[Depends(check_pin)])
 async def wifi_iwpriv_set(req: WifiIwprivReq):
     return await asyncio.to_thread(wifi_svc.iwpriv_set, req.iface, req.param, req.value)
+
+
+@app.post("/api/wifi/txpower-live", dependencies=[Depends(check_pin)])
+async def wifi_txpower_live(req: TxPowerLiveReq):
+    res = await asyncio.to_thread(wifi_svc.set_tx_power_live, req.iface, req.percent)
+    modem_svc._last_wifi_ts = 0.0
+    state.wake()
+    return res
 
 
 @app.post("/api/wifi/survey", dependencies=[Depends(check_pin)])
@@ -1797,6 +2114,10 @@ def _revert_all_mods() -> Dict[str, Any]:
         rf_warnings: List[str] = []
         modem_svc.control_mobiledog("resume")
         modem_svc.unlock_all(target_rat="auto", restore_bands=True, cycle=False)
+        try:
+            modem_svc.apply_rf_perf_profile({k: False for k in RF_PERF_BLOCKS}, renegotiate=False)
+        except Exception as exc:
+            rf_warnings.append(f"rf_perf_default: {exc}")
         rf_cmds = [
             "AT+EGCELLLOCK=0",
             "AT+E5GOPT=7",
@@ -1890,7 +2211,16 @@ def _revert_all_mods() -> Dict[str, Any]:
         r_sw = sys_svc.set_switch_option(hw_led=1, port_mirror=0, master_led=1)
         hw_ok = bool(r_cpu.get("ok")) and bool(r_nat.get("ok")) and bool(r_sw.get("ok"))
         if hw_ok:
-            db.set_settings({"boot_cpu_governor": "", "boot_hwnat_enabled": "", "boot_eth_led": "", "boot_master_led": ""})
+            db.set_settings({
+                "boot_cpu_governor": "",
+                "boot_hwnat_enabled": "",
+                "boot_eth_led": "",
+                "boot_master_led": "",
+                "boot_wifi_txp_ra0": "",
+                "boot_wifi_txp_rai0": "",
+                "boot_mimo_4g": "",
+                "boot_fan_mode": "",
+            })
         steps["hardware"] = {
             "ok": hw_ok,
             "detail": "CPU schedutil, HWNAT ON, ETH LEDs ON, port_mirror OFF",
