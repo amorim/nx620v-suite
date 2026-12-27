@@ -2,11 +2,15 @@ package com.nx620v.suite
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +33,7 @@ import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -44,20 +49,32 @@ import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nx620v.suite.core.LocalNetworkPermission
 import com.nx620v.suite.ui.Destination
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.RouterSettingsDialog
@@ -115,6 +132,36 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasPromptedLocalNet by rememberSaveable { mutableStateOf(false) }
+
+    val localNetworkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        vm.onLocalNetworkPermissionChanged(granted || LocalNetworkPermission.isGranted(context))
+    }
+
+    LaunchedEffect(Unit) {
+        if (LocalNetworkPermission.isRequired()) {
+            val granted = LocalNetworkPermission.isGranted(context)
+            vm.onLocalNetworkPermissionChanged(granted)
+            if (!granted && !hasPromptedLocalNet) {
+                hasPromptedLocalNet = true
+                localNetworkLauncher.launch(LocalNetworkPermission.PERMISSION)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && LocalNetworkPermission.isRequired()) {
+                vm.onLocalNetworkPermissionChanged(LocalNetworkPermission.isGranted(context))
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
@@ -216,6 +263,24 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                     if (state.busy) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
+                    if (!state.localNetworkGranted && LocalNetworkPermission.isRequired()) {
+                        val canPromptAgain = !hasPromptedLocalNet ||
+                            LocalNetworkPermission.shouldShowRationale(context)
+                        LocalNetworkPermissionBanner(
+                            canPromptAgain = canPromptAgain,
+                            onGrantClick = {
+                                if (canPromptAgain) {
+                                    hasPromptedLocalNet = true
+                                    localNetworkLauncher.launch(LocalNetworkPermission.PERMISSION)
+                                } else {
+                                    context.startActivity(LocalNetworkPermission.createAppSettingsIntent(context))
+                                }
+                            },
+                            onOpenSettingsClick = {
+                                context.startActivity(LocalNetworkPermission.createAppSettingsIntent(context))
+                            },
+                        )
+                    }
                 }
             },
             bottomBar = {
@@ -246,6 +311,62 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                     Destination.ESIM -> EsimScreen(state, vm)
                     Destination.COMMS -> CommsScreen(state, vm)
                     Destination.ENGINEERING -> EngineeringScreen(state, vm)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalNetworkPermissionBanner(
+    canPromptAgain: Boolean,
+    onGrantClick: () -> Unit,
+    onOpenSettingsClick: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.WifiOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Local network access required",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Text(
+                    text = "Allow local network access so the app can reach your router over LAN.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+            if (canPromptAgain) {
+                TextButton(onClick = onGrantClick) {
+                    Text(
+                        text = "Allow",
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            } else {
+                TextButton(onClick = onOpenSettingsClick) {
+                    Text(
+                        text = "Settings",
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }

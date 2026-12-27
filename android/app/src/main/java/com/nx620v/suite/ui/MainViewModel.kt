@@ -3,6 +3,7 @@ package com.nx620v.suite.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.nx620v.suite.core.LocalNetworkPermission
 import com.nx620v.suite.core.RouterConfig
 import com.nx620v.suite.core.SettingsStore
 import com.nx620v.suite.core.SshBridge
@@ -52,6 +53,7 @@ data class AppUiState(
     val config: RouterConfig = RouterConfig(),
     val destination: Destination = Destination.OVERVIEW,
     val connected: Boolean = false,
+    val localNetworkGranted: Boolean = true,
     val pollingPaused: Boolean = false,
     val busy: Boolean = false,
     val connectionError: String? = null,
@@ -102,16 +104,60 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         val cfg = settingsStore.load()
         val gw = settingsStore.detectWifiGateway()
+        val hasLocalNetwork = LocalNetworkPermission.isGranted(app)
         applyConfigInternal(cfg)
         _state.update {
             it.copy(
                 config = cfg,
                 detectedGateway = gw,
+                localNetworkGranted = hasLocalNetwork,
                 showSettingsDialog = cfg.password.isBlank(),
             )
         }
-        if (cfg.password.isNotBlank()) {
+        if (cfg.password.isNotBlank() && hasLocalNetwork) {
             startPolling()
+        }
+    }
+
+    private fun hasLocalNetworkAccess(): Boolean {
+        val granted = LocalNetworkPermission.isGranted(getApplication())
+        if (!granted && _state.value.localNetworkGranted) {
+            pollJob?.cancel()
+            _state.update {
+                it.copy(
+                    localNetworkGranted = false,
+                    connected = false,
+                )
+            }
+        }
+        return granted
+    }
+
+    fun onLocalNetworkPermissionChanged(granted: Boolean) {
+        val wasGranted = _state.value.localNetworkGranted
+        val gw = settingsStore.detectWifiGateway()
+        _state.update {
+            it.copy(
+                localNetworkGranted = granted,
+                detectedGateway = gw ?: it.detectedGateway,
+                connected = if (granted) it.connected else false,
+                connectionError = if (granted) null else it.connectionError,
+            )
+        }
+        if (granted) {
+            val cur = _state.value
+            if ((!wasGranted || pollJob?.isActive != true) && cur.config.password.isNotBlank() && !cur.pollingPaused) {
+                startPolling()
+                when (cur.destination) {
+                    Destination.HARDWARE -> refreshHardware()
+                    Destination.WIFI -> refreshWifi()
+                    Destination.SPEEDTEST -> checkOoklaStatus()
+                    Destination.COMMS -> if (cur.simInfo == null) loadSimInfo()
+                    else -> Unit
+                }
+            }
+        } else {
+            pollJob?.cancel()
         }
     }
 
@@ -122,6 +168,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectDestination(dest: Destination) {
         _state.update { it.copy(destination = dest) }
+        if (!hasLocalNetworkAccess()) return
         when (dest) {
             Destination.ANTENNA -> refreshTelemetryNow(includeExtraRf = true)
             Destination.HARDWARE -> refreshHardware()
@@ -149,9 +196,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveConfigAndConnect(cfg: RouterConfig) {
         settingsStore.save(cfg)
         pollJob?.cancel()
+        val hasLocalNetwork = LocalNetworkPermission.isGranted(getApplication())
         _state.update {
             it.copy(
                 config = cfg,
+                localNetworkGranted = hasLocalNetwork,
                 showSettingsDialog = false,
                 connectionError = null,
                 pollingPaused = false,
@@ -162,8 +211,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) {
                 applyConfigInternal(cfg)
             }
-            _state.update { it.copy(busy = false) }
-            startPolling()
+            if (hasLocalNetwork) {
+                _state.update { it.copy(busy = false) }
+                startPolling()
+            } else {
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        connected = false,
+                        snackbarMessage = "Local network permission required to connect to the router",
+                    )
+                }
+            }
         }
     }
 
@@ -172,17 +231,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(pollingPaused = nextPaused) }
         if (nextPaused) {
             pollJob?.cancel()
-        } else {
+        } else if (hasLocalNetworkAccess()) {
             startPolling()
         }
     }
 
     private fun startPolling() {
         pollJob?.cancel()
+        if (!hasLocalNetworkAccess()) return
         pollJob = viewModelScope.launch {
             while (isActive) {
                 val cur = _state.value
                 if (!cur.pollingPaused && !exclusiveOpActive && cur.config.password.isNotBlank()) {
+                    if (!hasLocalNetworkAccess()) break
                     val wantExtra = cur.destination == Destination.ANTENNA
                     pollOnce(wantExtra)
                 }
@@ -193,11 +254,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshTelemetryNow(includeExtraRf: Boolean = false) {
-        if (exclusiveOpActive) return
+        if (exclusiveOpActive || !hasLocalNetworkAccess()) return
         viewModelScope.launch { pollOnce(includeExtraRf) }
     }
 
     private suspend fun pollOnce(includeExtraRf: Boolean) {
+        if (!hasLocalNetworkAccess()) return
         val result = withContext(Dispatchers.IO) {
             runCatching { modemRepo.collectTelemetry(includeExtraRf = includeExtraRf, includeCa = true) }
         }
@@ -263,6 +325,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refreshAfter: Boolean = true,
         block: () -> String,
     ) {
+        if (!hasLocalNetworkAccess()) {
+            _state.update { it.copy(snackbarMessage = "Local network permission required") }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
             val res = withContext(Dispatchers.IO) { runCatching(block) }
@@ -312,6 +378,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // --- Hardware actions ---
 
     fun refreshHardware() {
+        if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
             val cfg = _state.value.config
@@ -419,6 +486,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // --- Wi-Fi actions ---
 
     fun refreshWifi() {
+        if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
             val res = withContext(Dispatchers.IO) { runCatching { wifiRepo.getFullState() } }
@@ -478,6 +546,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // --- eSIM (eUICC) actions ---
 
     fun loadEsim() {
+        if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
             exclusiveOpActive = true
             _state.update { it.copy(busy = true) }
@@ -536,6 +605,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // --- Speedtest actions (WAN Ookla CLI + LAN nx_speedd) ---
 
     fun checkOoklaStatus() {
+        if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) { runCatching { speedtestRepo.getOoklaStatus() } }
             res.onSuccess { st -> _state.update { it.copy(ooklaStatus = st) } }
@@ -593,6 +663,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun runWanSpeedtest() {
+        if (!hasLocalNetworkAccess()) {
+            _state.update { it.copy(snackbarMessage = "Local network permission required") }
+            return
+        }
         viewModelScope.launch {
             exclusiveOpActive = true
             val wanIf = _state.value.telemetry.wanIface
@@ -617,6 +691,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun runLanSpeedtest(durationSec: Int = 5, streams: Int = 4) {
+        if (!hasLocalNetworkAccess()) {
+            _state.update { it.copy(snackbarMessage = "Local network permission required") }
+            return
+        }
         viewModelScope.launch {
             exclusiveOpActive = true
             val host = _state.value.config.host
