@@ -18,10 +18,21 @@ jobs:
   build-release:
     name: Build Signed Android Release
     runs-on: ubuntu-latest
+    env:
+      GIT_DEFAULT_HASH: sha256
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 compatible)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf ./* .[!.]* ..?* 2>/dev/null || true
+          AUTH_HEADER=$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" \
+            clone --depth 1 --branch "${GITHUB_REF_NAME}" \
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" .
 
       - name: Resolve version from tag
         id: version
@@ -150,12 +161,26 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.tag_name }}
-          name: "NX620v Suite ${{ steps.version.outputs.tag_name }}"
-          generate_release_notes: true
-          prerelease: ${{ contains(steps.version.outputs.tag_name, '-') }}
-          files: |
-            ${{ steps.artifacts.outputs.apk_path }}
-            ${{ steps.artifacts.outputs.sha_path }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG_NAME="${{ steps.version.outputs.tag_name }}"
+          PRE_FLAG=""
+          if [[ "${TAG_NAME}" == *-* ]]; then
+            PRE_FLAG="--prerelease"
+          fi
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" \
+              "${{ steps.artifacts.outputs.apk_path }}" \
+              "${{ steps.artifacts.outputs.sha_path }}" \
+              --clobber
+          else
+            gh release create "${TAG_NAME}" \
+              "${{ steps.artifacts.outputs.apk_path }}" \
+              "${{ steps.artifacts.outputs.sha_path }}" \
+              --title "NX620v Suite ${TAG_NAME}" \
+              --generate-notes \
+              ${PRE_FLAG}
+          fi
