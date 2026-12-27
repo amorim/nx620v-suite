@@ -1,0 +1,444 @@
+package com.nx620v.suite.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.DeviceThermostat
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SettingsEthernet
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.nx620v.suite.ui.AppUiState
+import com.nx620v.suite.ui.MainViewModel
+import com.nx620v.suite.ui.components.DangerConfirmDialog
+import com.nx620v.suite.ui.components.MetricTile
+import com.nx620v.suite.ui.components.SectionCard
+import com.nx620v.suite.ui.components.StatusPill
+import com.nx620v.suite.ui.theme.SignalFair
+import com.nx620v.suite.ui.theme.SignalGood
+import com.nx620v.suite.ui.theme.SignalPoor
+import java.util.Locale
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun HardwareScreen(
+    state: AppUiState,
+    vm: MainViewModel,
+) {
+    val hw = state.hardware
+    val cfg = state.config
+    val t = state.telemetry
+
+    var diagPortText by remember(cfg.diagPort) { mutableStateOf(cfg.diagPort.toString()) }
+    var t1Text by remember(cfg.fanT1) { mutableStateOf(cfg.fanT1.toInt().toString()) }
+    var t2Text by remember(cfg.fanT2) { mutableStateOf(cfg.fanT2.toInt().toString()) }
+    var t3Text by remember(cfg.fanT3) { mutableStateOf(cfg.fanT3.toInt().toString()) }
+    var hystText by remember(cfg.fanHysteresis) { mutableStateOf(cfg.fanHysteresis.toInt().toString()) }
+
+    var pendingDanger by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    pendingDanger?.let { (action, title) ->
+        DangerConfirmDialog(
+            title = title,
+            message = "This will temporarily interrupt cellular/network connectivity.",
+            confirmLabel = "Execute",
+            onDismiss = { pendingDanger = null },
+            onConfirm = {
+                pendingDanger = null
+                vm.powerAction(action)
+            },
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Efira Remote Diag Stream (TCP, RAM-only)
+        item {
+            val ds = hw.diagStream
+            SectionCard(
+                title = "Efira Remote Diag Stream",
+                icon = Icons.Filled.BugReport,
+                trailing = {
+                    StatusPill(
+                        text = if (ds.listening) "LISTENING" else if (ds.running) "STARTING" else "OFF",
+                        color = if (ds.listening) SignalGood else MaterialTheme.colorScheme.outline,
+                    )
+                },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = diagPortText,
+                        onValueChange = { diagPortText = it.filter(Char::isDigit) },
+                        label = { Text("TCP Port") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.width(120.dp),
+                    )
+                    Button(
+                        onClick = {
+                            val p = diagPortText.toIntOrNull()?.coerceIn(1024, 65535) ?: 10001
+                            vm.setDiagStream(!ds.running, p)
+                        },
+                        enabled = !state.busy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (ds.running) "Stop Stream" else "Start Stream")
+                    }
+                }
+                if (ds.endpoint.isNotBlank()) {
+                    Text(
+                        text = "Endpoint: ${ds.endpoint} (RAM-only emdlogger1)",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // Fan Control
+        item {
+            val fan = hw.fan
+            SectionCard(
+                title = "Fan Control",
+                icon = Icons.Filled.Air,
+                trailing = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (fan.failsafeActive) StatusPill("92°C FAILSAFE", SignalPoor)
+                        StatusPill(
+                            text = fan.rpm?.let { "$it RPM" } ?: fan.actualGear?.let { "Gear $it" } ?: fan.mode.uppercase(),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                },
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("factory" to "Factory", "manual" to "Manual", "curve" to "Curve").forEach { (m, lbl) ->
+                        FilterChip(
+                            selected = cfg.fanMode == m,
+                            onClick = { vm.setFanMode(m) },
+                            label = { Text(lbl) },
+                        )
+                    }
+                }
+                if (cfg.fanMode == "manual") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "OFF", 1 to "LOW", 2 to "MID", 3 to "TURBO").forEach { (g, lbl) ->
+                            FilterChip(
+                                selected = cfg.fanManualGear == g,
+                                onClick = { vm.setFanMode("manual", g) },
+                                label = { Text("G$g $lbl") },
+                            )
+                        }
+                    }
+                }
+                if (cfg.fanMode == "curve") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = t1Text, onValueChange = { t1Text = it.filter(Char::isDigit) },
+                            label = { Text("G1 °C") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = t2Text, onValueChange = { t2Text = it.filter(Char::isDigit) },
+                            label = { Text("G2 °C") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = t3Text, onValueChange = { t3Text = it.filter(Char::isDigit) },
+                            label = { Text("G3 °C") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = hystText, onValueChange = { hystText = it.filter(Char::isDigit) },
+                            label = { Text("Hyst") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            vm.updateFanCurve(
+                                t1Text.toDoubleOrNull() ?: 55.0,
+                                t2Text.toDoubleOrNull() ?: 65.0,
+                                t3Text.toDoubleOrNull() ?: 75.0,
+                                hystText.toDoubleOrNull() ?: 3.0,
+                            )
+                        },
+                        enabled = !state.busy,
+                    ) { Text("Save Curve") }
+                }
+            }
+        }
+
+        // Thermals & Throttling
+        item {
+            SectionCard(
+                title = "Thermal Sensors",
+                icon = Icons.Filled.DeviceThermostat,
+                trailing = {
+                    IconButton(onClick = { vm.refreshHardware() }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh hardware")
+                    }
+                },
+            ) {
+                if (t.thermals.isEmpty()) {
+                    Text("No sensors read yet.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    val entries = t.thermals.entries.toList().chunked(3)
+                    entries.forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { (k, v) ->
+                                MetricTile(
+                                    label = k.take(12),
+                                    value = String.format(Locale.US, "%.1f", v),
+                                    unit = "°C",
+                                    accent = when {
+                                        v >= 85.0 -> SignalPoor
+                                        v >= 70.0 -> SignalFair
+                                        else -> SignalGood
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (t.throttling.activeLabels.isNotEmpty()) {
+                    Text(
+                        text = "Throttling: ${t.throttling.activeLabels.joinToString(", ")}",
+                        color = SignalPoor,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+
+        // CPU Governor, HWNAT & RTL8367S Switch
+        item {
+            SectionCard(
+                title = "CPU, HWNAT & Switch",
+                icon = Icons.Filled.Memory,
+                trailing = {
+                    hw.cpuFreq.curMhz?.let { StatusPill("$it MHz", MaterialTheme.colorScheme.primary) }
+                },
+            ) {
+                if (hw.cpuFreq.availableGovernors.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        hw.cpuFreq.availableGovernors.forEach { gov ->
+                            FilterChip(
+                                selected = hw.cpuFreq.governor == gov,
+                                onClick = { vm.setCpuGovernor(gov) },
+                                label = { Text(gov) },
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Hardware NAT (HWNAT)", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = hw.hwnatEnabled == true,
+                        onCheckedChange = { vm.setHwnat(it) },
+                        enabled = !state.busy,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("RTL8367S Ethernet LEDs", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = hw.switchHwLed == 1,
+                        onCheckedChange = { vm.setSwitchOption(hwLed = it) },
+                        enabled = !state.busy,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("RTL8367S Port Mirror", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = hw.switchPortMirror == 1,
+                        onCheckedChange = { vm.setSwitchOption(portMirror = it) },
+                        enabled = !state.busy,
+                    )
+                }
+                if (hw.ethPorts.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        hw.ethPorts.forEach { ep ->
+                            StatusPill(
+                                text = "${ep.name}: ${if (ep.linkUp) ep.speed ?: "UP" else "DOWN"}",
+                                color = if (ep.linkUp) SignalGood else MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // LEDs
+        if (hw.leds.isNotEmpty()) {
+            item {
+                SectionCard(title = "Router LEDs", icon = Icons.Filled.Lightbulb) {
+                    hw.leds.forEach { led ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
+                                Text(led.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "trigger: ${led.trigger}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = led.brightness > 0,
+                                onCheckedChange = { on -> vm.setLed(led.name, if (on) led.maxBrightness else 0) },
+                                enabled = !state.busy,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Privacy / Telemetry Kill-Switch
+        item {
+            SectionCard(title = "Telemetry & Privacy", icon = Icons.Filled.Security) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { vm.setTelemetryPrivacy(true) },
+                        enabled = !state.busy,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Block Telemetry") }
+                    OutlinedButton(
+                        onClick = { vm.setTelemetryPrivacy(false) },
+                        enabled = !state.busy,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Restore") }
+                }
+                if (hw.privacy.daemons.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        hw.privacy.daemons.forEach { d ->
+                            val lbl = when {
+                                !d.running -> "${d.name}: OFF"
+                                d.paused -> "${d.name}: PAUSED"
+                                else -> "${d.name}: ON"
+                            }
+                            StatusPill(
+                                text = lbl,
+                                color = if (!d.running || d.paused) SignalGood else SignalFair,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mobiledog Watchdog
+        item {
+            SectionCard(
+                title = "Mobiledog Watchdog",
+                icon = Icons.Filled.Router,
+                trailing = { StatusPill(t.mobiledogState.uppercase(), MaterialTheme.colorScheme.primary) },
+            ) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("pause" to "Pause", "resume" to "Resume", "stop" to "Stop", "start" to "Start").forEach { (act, lbl) ->
+                        FilledTonalButton(onClick = { vm.controlMobiledog(act) }, enabled = !state.busy) { Text(lbl) }
+                    }
+                }
+            }
+        }
+
+        // Power Actions
+        item {
+            SectionCard(title = "Power & RF Control", icon = Icons.Filled.PowerSettingsNew) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { vm.powerAction("rf_cycle") }, enabled = !state.busy) { Text("RF Cycle") }
+                    OutlinedButton(onClick = { vm.powerAction("airplane_on") }, enabled = !state.busy) { Text("Airplane On") }
+                    OutlinedButton(onClick = { vm.powerAction("airplane_off") }, enabled = !state.busy) { Text("Airplane Off") }
+                    Button(
+                        onClick = { pendingDanger = "modem_reboot" to "Reboot Modem (CFUN=1,1)?" },
+                        enabled = !state.busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    ) { Text("Modem Reboot") }
+                    Button(
+                        onClick = { pendingDanger = "router_reboot" to "Reboot NX620v Router?" },
+                        enabled = !state.busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    ) { Text("Router Reboot") }
+                }
+            }
+        }
+
+        // Storage mounts
+        if (hw.storage.isNotEmpty()) {
+            item {
+                SectionCard(title = "Storage", icon = Icons.Filled.SettingsEthernet) {
+                    hw.storage.forEach { m ->
+                        Text(
+                            text = "${m.mount}: ${m.usedMb} / ${m.totalMb} MB (${m.usePct})",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

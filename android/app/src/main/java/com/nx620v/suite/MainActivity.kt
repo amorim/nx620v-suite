@@ -1,0 +1,253 @@
+package com.nx620v.suite
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SettingsInputAntenna
+import androidx.compose.material.icons.filled.SimCard
+import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nx620v.suite.ui.Destination
+import com.nx620v.suite.ui.MainViewModel
+import com.nx620v.suite.ui.components.RouterSettingsDialog
+import com.nx620v.suite.ui.components.StatusPill
+import com.nx620v.suite.ui.screens.AntennaScreen
+import com.nx620v.suite.ui.screens.CommsScreen
+import com.nx620v.suite.ui.screens.EngineeringScreen
+import com.nx620v.suite.ui.screens.EsimScreen
+import com.nx620v.suite.ui.screens.HardwareScreen
+import com.nx620v.suite.ui.screens.OverviewScreen
+import com.nx620v.suite.ui.screens.RadioScreen
+import com.nx620v.suite.ui.screens.SpeedtestScreen
+import com.nx620v.suite.ui.screens.WifiScreen
+import com.nx620v.suite.ui.theme.NX620vTheme
+import com.nx620v.suite.ui.theme.SignalGood
+import com.nx620v.suite.ui.theme.SignalPoor
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            NX620vTheme {
+                NX620vApp()
+            }
+        }
+    }
+}
+
+private fun Destination.icon(): ImageVector = when (this) {
+    Destination.OVERVIEW -> Icons.Filled.Dashboard
+    Destination.RADIO -> Icons.Filled.CellTower
+    Destination.ANTENNA -> Icons.Filled.SettingsInputAntenna
+    Destination.HARDWARE -> Icons.Filled.Memory
+    Destination.WIFI -> Icons.Filled.Wifi
+    Destination.SPEEDTEST -> Icons.Filled.Speed
+    Destination.ESIM -> Icons.Filled.SimCard
+    Destination.COMMS -> Icons.Filled.Sms
+    Destination.ENGINEERING -> Icons.Filled.Terminal
+}
+
+private val BOTTOM_DESTINATIONS = listOf(
+    Destination.OVERVIEW,
+    Destination.RADIO,
+    Destination.SPEEDTEST,
+    Destination.WIFI,
+    Destination.HARDWARE,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NX620vApp(vm: MainViewModel = viewModel()) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.snackbarMessage) {
+        val msg = state.snackbarMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            vm.clearSnackbar()
+        }
+    }
+
+    if (state.showSettingsDialog) {
+        RouterSettingsDialog(
+            initial = state.config,
+            detectedGateway = state.detectedGateway,
+            onDismiss = { vm.openSettings(false) },
+            onSave = { vm.saveConfigAndConnect(it) },
+        )
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Spacer(Modifier.height(16.dp))
+                Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
+                    Text(
+                        "NX620v Suite",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        state.config.host,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Destination.entries.forEach { dest ->
+                    NavigationDrawerItem(
+                        label = { Text(dest.label) },
+                        icon = { Icon(dest.icon(), contentDescription = null) },
+                        selected = state.destination == dest,
+                        onClick = {
+                            vm.selectDestination(dest)
+                            scope.launch { drawerState.close() }
+                        },
+                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                NavigationDrawerItem(
+                    label = { Text("Router Settings") },
+                    icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        vm.openSettings(true)
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+        },
+    ) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                Column {
+                    TopAppBar(
+                        navigationIcon = {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Filled.Menu, contentDescription = "Menu")
+                            }
+                        },
+                        title = {
+                            Text(
+                                text = state.destination.label,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        },
+                        actions = {
+                            StatusPill(
+                                text = if (state.connected) state.config.host else "OFFLINE",
+                                color = if (state.connected) SignalGood else SignalPoor,
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .clickable { vm.openSettings(true) },
+                            )
+                            IconButton(onClick = { vm.togglePolling() }) {
+                                Icon(
+                                    if (state.pollingPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                    contentDescription = "Pause or resume polling",
+                                )
+                            }
+                            IconButton(onClick = { vm.refreshTelemetryNow(state.destination == Destination.ANTENNA) }) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+                            }
+                        },
+                    )
+                    if (state.busy) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            bottomBar = {
+                NavigationBar {
+                    BOTTOM_DESTINATIONS.forEach { dest ->
+                        NavigationBarItem(
+                            selected = state.destination == dest,
+                            onClick = { vm.selectDestination(dest) },
+                            icon = { Icon(dest.icon(), contentDescription = dest.label) },
+                            label = { Text(dest.label, maxLines = 1) },
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                when (state.destination) {
+                    Destination.OVERVIEW -> OverviewScreen(state, onNavigate = { vm.selectDestination(it) })
+                    Destination.RADIO -> RadioScreen(state, vm)
+                    Destination.ANTENNA -> AntennaScreen(state, vm)
+                    Destination.HARDWARE -> HardwareScreen(state, vm)
+                    Destination.WIFI -> WifiScreen(state, vm)
+                    Destination.SPEEDTEST -> SpeedtestScreen(state, vm)
+                    Destination.ESIM -> EsimScreen(state, vm)
+                    Destination.COMMS -> CommsScreen(state, vm)
+                    Destination.ENGINEERING -> EngineeringScreen(state, vm)
+                }
+            }
+        }
+    }
+}

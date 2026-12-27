@@ -1,0 +1,402 @@
+package com.nx620v.suite.data
+
+import com.nx620v.suite.core.EpbsehBands
+
+data class CellInfo(
+    val isServing: Boolean,
+    val rat: Int,
+    val ratName: String,
+    val cellId: String = "",
+    val enbId: Long? = null,
+    val sectorId: Int? = null,
+    val tac: String = "",
+    val plmn: String = "",
+    val operator: String = "-",
+    val pci: Int? = null,
+    val arfcn: Int? = null,
+    val band: String = "-",
+    val freqMhz: Double? = null,
+    val rsrp: Double? = null,
+    val rsrq: Double? = null,
+    val sinr: Double? = null,
+)
+
+data class CaCarrierInfo(
+    val label: String,
+    val role: String,
+    val tech: String, // "LTE" or "NR"
+    val isPcc: Boolean,
+    val band: String,
+    val pci: Int? = null,
+    val arfcn: Int? = null,
+    val freqMhz: Double? = null,
+    val dlBwMhz: Double? = null,
+    val ulBwMhz: Double? = null,
+    val scsKhz: Int? = null,
+    val rsrp: Double? = null,
+    val rsrq: Double? = null,
+    val sinr: Double? = null,
+    val cqi: Int? = null,
+    val ri: Int? = null,
+    val ulRi: Int? = null,
+    val dlMod: Int? = null,
+    val dlModName: String? = null,
+    val ulMod: Int? = null,
+    val ulModName: String? = null,
+    val dlMcs: Int? = null,
+    val ulMcs: Int? = null,
+    val dlPrb: Int? = null,
+    val txPwr: Int? = null,
+)
+
+data class CaInfo(
+    val active: Boolean = false,
+    val isCa: Boolean = false,
+    val isEndc: Boolean = false,
+    val carrierCount: Int = 0,
+    val combo: String = "",
+    val summary: String = "",
+    val totalDlBwMhz: Double? = null,
+    val totalUlBwMhz: Double? = null,
+    val cqi: Int? = null,
+    val ri: Int? = null,
+    val ulRi: Int? = null,
+    val dlMod: Int? = null,
+    val dlModName: String? = null,
+    val ulMod: Int? = null,
+    val ulModName: String? = null,
+    val dlMcs: Int? = null,
+    val ulMcs: Int? = null,
+    val dlPrb: Int? = null,
+    val txPwr: Int? = null,
+    val scsKhz: Int? = null,
+    val carriers: List<CaCarrierInfo> = emptyList(),
+)
+
+data class RfModRankSample(
+    val timestampMs: Long,
+    val ri: Int?,
+    val dlMod: Int?,
+    val ulMod: Int?,
+    val dlMcs: Int?,
+    val ulMcs: Int?,
+)
+
+data class RankDistribution(
+    val samples: Int = 0,
+    val avgRank: Double? = null,
+    val maxRank: Int? = null,
+    val pctByRank: Map<Int, Double> = emptyMap(),
+)
+
+data class ModDistribution(
+    val samples: Int = 0,
+    val pctByName: Map<String, Double> = emptyMap(),
+)
+
+data class LockState(
+    val enabled: Boolean = false,
+    val rat: Int? = null,
+    val earfcn: Int? = null,
+    val pci: Int? = null,
+    val raw: String = "",
+)
+
+data class CoolingDeviceInfo(
+    val id: String,
+    val type: String,
+    val label: String,
+    val curState: Int,
+    val maxState: Int,
+    val active: Boolean,
+)
+
+data class ThrottlingInfo(
+    val state: String = "unknown", // normal, warning, throttling, unknown
+    val activeLabels: List<String> = emptyList(),
+    val warnings: List<String> = emptyList(),
+    val devices: List<CoolingDeviceInfo> = emptyList(),
+)
+
+data class SystemMetrics(
+    val cpuPct: Double? = null,
+    val cpuMhz: Int? = null,
+    val cpuGov: String = "",
+    val memPct: Double? = null,
+    val memUsedMb: Double? = null,
+    val memTotalMb: Double? = null,
+    val dlMbps: Double = 0.0,
+    val ulMbps: Double = 0.0,
+    val conntrackCount: Int? = null,
+    val conntrackMax: Int? = null,
+)
+
+data class AntennaChains(
+    val lteRsrp: List<Double> = emptyList(),
+    val lteSinr: List<Double> = emptyList(),
+    val nrRsrp: List<Double> = emptyList(),
+    val nrSinr: List<Double> = emptyList(),
+    val lteMimoRaw: String = "",
+    val nrMimoRaw: String = "",
+    val caBandInfo: String = "",
+    val rrcState: String = "",
+    val lteThroughput: String = "",
+    val nrThroughput: String = "",
+)
+
+data class SignalSample(
+    val timestampMs: Long,
+    val rsrp: Double?,
+    val sinr: Double?,
+    val dlMbps: Double,
+    val ulMbps: Double,
+)
+
+data class TelemetrySnapshot(
+    val timestampMs: Long = 0L,
+    val connectedSsh: Boolean = false,
+    val ratActive: Int? = null,
+    val ratActiveName: String = "-",
+    val ratPref: Int? = null,
+    val ratPrefName: String = "-",
+    val e5gOpt: Int? = null,
+    val e5gOptName: String = "-",
+    val reg4g: Int? = null,
+    val reg5g: Int? = null,
+    val lock: LockState = LockState(),
+    val bands: EpbsehBands? = null,
+    val ca: CaInfo = CaInfo(),
+    val serving: CellInfo? = null,
+    val cells: List<CellInfo> = emptyList(),
+    val wanIface: String = "",
+    val ipv4: String = "",
+    val ipv6: String = "",
+    val mobiledogState: String = "unknown",
+    val thermals: Map<String, Double> = emptyMap(),
+    val throttling: ThrottlingInfo = ThrottlingInfo(),
+    val system: SystemMetrics = SystemMetrics(),
+    val fanGear: Int? = null,
+    val fanRpm: Int? = null,
+    val antennaType: String? = null, // "0"=internal, "1"=external
+    val antennaChains: AntennaChains = AntennaChains(),
+    val deviceModel: String = "TP-Link NX620v",
+    val firmwareVersion: String = "",
+    val uptimeSec: Long? = null,
+    val webError: String? = null,
+)
+
+data class CpuFreqInfo(
+    val curMhz: Int? = null,
+    val governor: String = "",
+    val availableGovernors: List<String> = emptyList(),
+)
+
+data class EthPortInfo(
+    val name: String,
+    val linkUp: Boolean,
+    val speed: String?,
+    val duplex: String?,
+)
+
+data class StorageMount(
+    val mount: String,
+    val usedMb: Double,
+    val totalMb: Double,
+    val usePct: String,
+)
+
+data class DaemonStatus(
+    val name: String,
+    val running: Boolean,
+    val paused: Boolean,
+    val pid: String,
+)
+
+data class LedInfo(
+    val name: String,
+    val brightness: Int,
+    val maxBrightness: Int,
+    val trigger: String,
+    val triggers: List<String>,
+)
+
+data class FanStatus(
+    val mode: String = "factory", // factory, manual, curve
+    val targetGear: Int = 0,
+    val actualGear: Int? = null,
+    val rpm: Int? = null,
+    val peakTempC: Double? = null,
+    val thermalEnginePaused: Boolean = false,
+    val failsafeActive: Boolean = false,
+)
+
+data class PrivacyStatus(
+    val cwmpEnabled: Boolean? = null,
+    val fwCheckEnabled: Boolean? = null,
+    val fwAutoUpgradeEnabled: Boolean? = null,
+    val bulkDataEnabled: Boolean? = null,
+    val daemons: List<DaemonStatus> = emptyList(),
+)
+
+data class DiagStreamStatus(
+    val running: Boolean = false,
+    val listening: Boolean = false,
+    val ip: String = "",
+    val port: Int = 10001,
+    val pid: Int? = null,
+    val logControld: Boolean = false,
+) {
+    val endpoint: String get() = if (ip.isNotEmpty()) "$ip:$port" else ""
+}
+
+data class HardwareOverview(
+    val cpuFreq: CpuFreqInfo = CpuFreqInfo(),
+    val hwnatEnabled: Boolean? = null,
+    val switchHwLed: Int? = null,
+    val switchPortMirror: Int? = null,
+    val masterLed: Int? = null,
+    val antennaMainGpio: Int? = null,
+    val antennaDivGpio: Int? = null,
+    val antennaType: String? = null,
+    val roamingEnabled: Boolean? = null,
+    val imsSwitch: Boolean? = null,
+    val ethPorts: List<EthPortInfo> = emptyList(),
+    val storage: List<StorageMount> = emptyList(),
+    val daemons: List<DaemonStatus> = emptyList(),
+    val leds: List<LedInfo> = emptyList(),
+    val fan: FanStatus = FanStatus(),
+    val privacy: PrivacyStatus = PrivacyStatus(),
+    val diagStream: DiagStreamStatus = DiagStreamStatus(),
+)
+
+data class WifiRadioInfo(
+    val stack: String,
+    val iface: String,
+    val band: String,
+    val enabled: Boolean,
+    val channel: Int?,
+    val autoChannel: Boolean,
+    val bandwidth: String,
+    val transmitPower: String,
+    val standard: String,
+    val ssid: String,
+    val securityMode: String,
+    val hidden: Boolean,
+)
+
+data class WifiRadioStat(
+    val tempC: Int? = null,
+    val utilPct: Int? = null,
+    val utilRaw: Int? = null,
+    val txPer: Double? = null,
+    val rxPer: Double? = null,
+    val txSuccess: Long? = null,
+    val rxSuccess: Long? = null,
+)
+
+data class Driver5gInfo(
+    val channel: Int? = null,
+    val centerChannel: Int? = null,
+    val bwRaw: String = "",
+    val is160Mhz: Boolean = false,
+)
+
+data class WifiBase2Status(
+    val active: Boolean = false,
+    val applying: Boolean = false,
+    val state: String = "",
+    val detail: String = "",
+    val calibrationMode: String = "NONE", // E0, T4, NONE
+    val tmpfsMounted: Boolean = false,
+    val t4Primed: Boolean = false,
+    val primedBlocks: List<Int> = emptyList(),
+    val e2p52: String = "",
+    val e2p190: String = "",
+    val e2p197: String = "",
+)
+
+data class WifiClientInfo(
+    val mac: String,
+    val band: String,
+    val signalDbm: Int?,
+    val txRateMbps: String,
+    val rxRateMbps: String,
+    val standard: String,
+)
+
+data class WifiFullState(
+    val radios: List<WifiRadioInfo> = emptyList(),
+    val clients: List<WifiClientInfo> = emptyList(),
+    val stat2g: WifiRadioStat = WifiRadioStat(),
+    val stat5g: WifiRadioStat = WifiRadioStat(),
+    val driver5g: Driver5gInfo = Driver5gInfo(),
+    val base2: WifiBase2Status = WifiBase2Status(),
+    val error: String? = null,
+)
+
+data class SimInfo(
+    val cpin: String = "",
+    val iccid: String = "",
+    val imsi: String = "",
+    val imei: String = "",
+    val mobileCli: String = "",
+)
+
+// --- eSIM (eUICC) ---
+
+data class EsimProfile(
+    val iccid: String,
+    val iccidRaw: String,
+    val active: Boolean,
+    val state: String,
+    val profileClass: String,
+    val provider: String,
+    val name: String,
+    val nickname: String,
+)
+
+data class EsimMemory(
+    val freeNvmBytes: Long,
+    val freeRamBytes: Long,
+)
+
+data class EsimInfo(
+    val eid: String = "",
+    val aid: String = "",
+    val profiles: List<EsimProfile> = emptyList(),
+    val memory: EsimMemory? = null,
+)
+
+// --- Speedtest (WAN Ookla CLI + LAN nx_speedd) ---
+
+data class OoklaStatus(
+    val installed: Boolean = false,
+    val hasCaBundle: Boolean = false,
+    val version: String = "",
+)
+
+data class OoklaServer(
+    val id: Int,
+    val name: String,
+    val location: String,
+    val country: String,
+    val host: String = "",
+)
+
+data class SpeedtestLiveState(
+    val running: Boolean = false,
+    val mode: String = "", // "wan" or "lan"
+    val phase: String = "", // "init", "ping", "download", "upload", "done"
+    val progress: Float = 0f,
+    val liveMbps: Double? = null,
+    val pingMs: Double? = null,
+    val jitterMs: Double? = null,
+    val downloadMbps: Double? = null,
+    val uploadMbps: Double? = null,
+    val packetLossPct: Double? = null,
+    val serverLabel: String = "",
+    val resultUrl: String = "",
+    val detail: String = "",
+    val dlCurve: List<Double> = emptyList(),
+    val ulCurve: List<Double> = emptyList(),
+)

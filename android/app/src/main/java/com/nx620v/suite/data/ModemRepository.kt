@@ -1,0 +1,964 @@
+package com.nx620v.suite.data
+
+import com.nx620v.suite.core.EpbsehBands
+import com.nx620v.suite.core.RfCalc
+import com.nx620v.suite.core.SshBridge
+import com.nx620v.suite.core.TPLinkGdprClient
+import kotlin.math.roundToInt
+
+class ModemRepository(
+    private val ssh: SshBridge,
+    private val api: TPLinkGdprClient,
+) {
+    private var prevCpu: Pair<Long, Long>? = null
+    private var prevNet: Triple<Long, Long, Long>? = null
+    private var cachedAtRaw: String = ""
+    private var lastAtFetchMs: Long = 0L
+    private var cachedDeviceModel: String = "TP-Link NX620v"
+    private var cachedFirmwareVersion: String = ""
+    private var cachedAntennaType: String? = null
+
+    /**
+     * 100% SSH telemetry (zero periodic TR-181 logins so the router web UI is never locked out).
+     * Includes CA + Rank Index + DL/UL Modulation via `AT+EDMFAPP=6,4` & `AT+EDMFAPP=6,10`,
+     * and cleans leaked `/var/tmp/mp_clnt_*` Unix sockets after `mobile_cli` calls.
+     */
+    fun collectTelemetry(includeExtraRf: Boolean = false, includeCa: Boolean = true): TelemetrySnapshot {
+        val nowMs = System.currentTimeMillis()
+
+        // Phase 1: fast 100% passive Linux/sysfs read (uses BusyBox ash builtins to minimize forks)
+        val passiveParts = mutableListOf(
+            """echo "__B_WANIF__"; awk '${'$'}2=="00000000" {print ${'$'}1; exit}' /proc/net/route 2>/dev/null || true""",
+            """echo "__B_IP__"; for _c in /sys/class/net/ccmni*; do [ -d "${'$'}_c" ] || continue; _fl=""; read -r _fl < "${'$'}_c/flags" 2>/dev/null; [ ${'$'}(( ${'$'}{_fl:-0} & 1 )) -eq 0 ] && continue; _n="${'$'}{_c##*/}"; _out=${'$'}(/sbin/ifconfig "${'$'}_n" 2>/dev/null | grep -E "inet |inet6 "); [ -n "${'$'}_out" ] && echo "IF=${'$'}_n" && echo "${'$'}_out"; done""",
+            """echo "__B_MDOG__"; _p=${'$'}(pidof mobiledog 2>/dev/null | awk '{print ${'$'}1}'); if [ -n "${'$'}_p" ]; then _st=${'$'}(awk '{print ${'$'}3}' /proc/${'$'}_p/stat 2>/dev/null || echo "?"); echo "${'$'}_p:${'$'}_st"; fi""",
+            """echo "__B_THERM__"; for _z in /sys/class/thermal/thermal_zone*; do [ -d "${'$'}_z" ] || continue; _t=""; _v=""; read -r _t < "${'$'}_z/type" 2>/dev/null; read -r _v < "${'$'}_z/temp" 2>/dev/null; echo "${'$'}{_z##*/}:${'$'}_t:${'$'}_v"; done""",
+            """echo "__B_SYS__"; _cpu=""; read -r _cpu < /proc/stat 2>/dev/null; echo "${'$'}_cpu"; grep -E "^(MemTotal|MemFree|MemAvailable|Buffers|Cached):" /proc/meminfo; grep -E "ccmni[0-9]+:" /proc/net/dev 2>/dev/null || true; _ck=""; _cg=""; read -r _ck < /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null; read -r _cg < /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null; echo "CPU_KHZ:${'$'}_ck"; echo "CPU_GOV:${'$'}_cg"; echo "CT_CNT:${'$'}(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)"; echo "CT_MAX:${'$'}(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null)"; _u=""; read -r _u _ < /proc/uptime 2>/dev/null; echo "UPTIME:${'$'}{_u%%.*}" """,
+            """echo "__B_FAN__"; grep "^FAN" /proc/tp_led 2>/dev/null || true""",
+            """echo "__B_FANRPM__"; for _f in /proc/fan-speed/*/speed; do [ -r "${'$'}_f" ] || break; _v=${'$'}(cat "${'$'}_f" 2>/dev/null); [ -n "${'$'}_v" ] && echo "${'$'}_v"; done""",
+            """echo "__B_THROT__"; for _c in /sys/class/thermal/cooling_device*; do [ -d "${'$'}_c" ] || continue; _t=""; _cs=""; _ms=""; read -r _t < "${'$'}_c/type" 2>/dev/null; read -r _cs < "${'$'}_c/cur_state" 2>/dev/null; read -r _ms < "${'$'}_c/max_state" 2>/dev/null; echo "${'$'}{_c##*/}:${'$'}_t:${'$'}_cs:${'$'}_ms"; done""",
+            """echo "__B_ANT__"; cat /proc/tp_lte_ant_switch 2>/dev/null || true""",
+        )
+        if (cachedFirmwareVersion.isEmpty()) {
+            passiveParts.add("""echo "__B_DEVINFO__"; cat /etc/platform_ver 2>/dev/null || true; echo "---"; cat /etc/vendor_info 2>/dev/null || true""")
+        }
+        passiveParts.add("""echo "__B_END__" """)
+
+        val passiveRaw = ssh.runShell(passiveParts.joinToString("\n"), timeoutMs = 12_000L, retry = true)
+
+        // Phase 2: AT queries (soft-failed so busy/wedged mobile_cli never knocks dashboard offline)
+        if (includeExtraRf || nowMs - lastAtFetchMs > 4_000L || cachedAtRaw.isEmpty()) {
+            val atParts = mutableListOf(
+                """echo "__B_ERAT__"; /usr/sbin/mobile_cli send_at_cmd "AT+ERAT?" """,
+                """echo "__B_LCK__"; /usr/sbin/mobile_cli send_at_cmd "AT+EMMCHLCK?" """,
+                """echo "__B_CEREG__"; /usr/sbin/mobile_cli send_at_cmd "AT+CEREG?" """,
+                """echo "__B_C5G__"; /usr/sbin/mobile_cli send_at_cmd "AT+C5GREG?" """,
+                """echo "__B_ECELL__"; /usr/sbin/mobile_cli send_at_cmd "AT+ECELL" """,
+                """echo "__B_EPBSEH__"; /usr/sbin/mobile_cli send_at_cmd "AT+EPBSEH?" """,
+                """echo "__B_5GOPT__"; /usr/sbin/mobile_cli send_at_cmd "AT+E5GOPT?" """,
+            )
+            if (includeCa) {
+                atParts.addAll(
+                    listOf(
+                        """echo "__B_EDMFCA__"; /usr/sbin/mobile_cli send_at_cmd "AT+EDMFAPP=6,4" """,
+                        """echo "__B_EDMFMEAS__"; /usr/sbin/mobile_cli send_at_cmd "AT+EDMFAPP=6,10" """,
+                    )
+                )
+            }
+            if (includeExtraRf) {
+                atParts.addAll(
+                    listOf(
+                        """echo "__B_LRSRP__"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG="lte_rsrp"'""",
+                        """echo "__B_LSINR__"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG="lte_sinr"'""",
+                        """echo "__B_NRSRP__"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG="nr5g_ssb_rsrp"'""",
+                        """echo "__B_NSINR__"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG="nr5g_ssb_sinr"'""",
+                        """echo "__B_CA__"; /usr/sbin/mobile_cli get_modem_ca_band_info 2>/dev/null || true""",
+                        """echo "__B_MIMO4__"; /usr/sbin/mobile_cli send_at_cmd 'AT+EGMC=0,"rx_mimo_set"'""",
+                        """echo "__B_MIMO5__"; /usr/sbin/mobile_cli send_at_cmd 'AT+ESBP=8,"SBP_NR_SA_RX_DOWNGRADE"'""",
+                        """echo "__B_LTPUT__"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG="lte_throughput_info"'""",
+                        """echo "__B_NTPUT__"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG="nr5g_throughput_info"'""",
+                        """echo "__B_CSCON__"; /usr/sbin/mobile_cli send_at_cmd "AT+CSCON?" """,
+                    )
+                )
+            }
+            atParts.add(SshBridge.MP_CLNT_CLEANUP_SH)
+            atParts.add("""echo "__B_END__" """)
+            runCatching {
+                ssh.runShell(atParts.joinToString("\n"), timeoutMs = 12_000L, retry = false)
+            }.onSuccess {
+                cachedAtRaw = it
+                lastAtFetchMs = nowMs
+            }.onFailure {
+                lastAtFetchMs = nowMs + 8_000L
+            }
+        }
+
+        val raw = passiveRaw + "\n" + cachedAtRaw
+
+        fun sec(name: String, cleanAt: Boolean = true): String {
+            val m = Regex("""__B_${name}__\s*(.*?)(?=__B_[A-Z0-9_]+__|$)""", RegexOption.DOT_MATCHES_ALL).find(raw)
+            val v = m?.groupValues?.get(1).orEmpty()
+            return if (cleanAt) SshBridge.cleanAt(v) else v.trim()
+        }
+
+        val devInfoRaw = sec("DEVINFO", cleanAt = false)
+        if (devInfoRaw.isNotBlank() && cachedFirmwareVersion.isEmpty()) {
+            val verLine = devInfoRaw.lineSequence().firstOrNull { it.isNotBlank() && it != "---" }?.trim().orEmpty()
+            if (verLine.isNotEmpty()) cachedFirmwareVersion = verLine
+        }
+
+        val antRaw = sec("ANT", cleanAt = false)
+        Regex("""MAIN ANT GPIO\(\d+\)=(\d)""").find(antRaw)?.groupValues?.get(1)?.let { gpio ->
+            // On NX620v GPIO=1 means external SMA, GPIO=0 means internal (best-effort SSH read)
+            if (cachedAntennaType == null) cachedAntennaType = gpio
+        }
+
+        val eratRaw = sec("ERAT")
+        val ratMatch = Regex("""\+ERAT:\s*(\d+)(?:,\s*(\d+))?(?:,\s*(\d+))?""").find(eratRaw)
+        val ratActive = ratMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val ratPref = ratMatch?.groupValues?.getOrNull(3)?.toIntOrNull()
+
+        val e5gOpt = Regex("""\+E5GOPT:\s*(\d+)""").find(sec("5GOPT"))?.groupValues?.get(1)?.toIntOrNull()
+        val reg4g = Regex("""\+CEREG:\s*(?:\d+,)?(\d+)""").find(sec("CEREG"))?.groupValues?.get(1)?.toIntOrNull()
+        val reg5g = Regex("""\+C5GREG:\s*(?:\d+,)?(\d+)""").find(sec("C5G"))?.groupValues?.get(1)?.toIntOrNull()
+
+        val lckRaw = sec("LCK")
+        val lckMatch = Regex("""\+EMMCHLCK:\s*1,(\d+),(\d+),(\d+),(\d*)""").find(lckRaw)
+        val lockState = if (lckMatch != null) {
+            LockState(
+                enabled = true,
+                rat = lckMatch.groupValues[1].toIntOrNull(),
+                earfcn = lckMatch.groupValues[3].toIntOrNull(),
+                pci = lckMatch.groupValues[4].toIntOrNull(),
+                raw = lckMatch.value,
+            )
+        } else {
+            LockState(enabled = false, raw = lckRaw.lineSequence().firstOrNull().orEmpty())
+        }
+
+        val bands = RfCalc.decodeEpbsehResponse(sec("EPBSEH"))
+        val cells = parseEcell(sec("ECELL"))
+        val caInfo = parseEdmfappCa(sec("EDMFCA"), sec("EDMFMEAS"))
+        val serving = cells.firstOrNull { it.isServing } ?: cells.firstOrNull()
+
+        // Parse WAN IPs
+        val wanRouteIf = sec("WANIF", cleanAt = false).lineSequence().firstOrNull()?.trim().orEmpty()
+        val ifIps = linkedMapOf<String, Pair<String, String>>()
+        var curIf = ""
+        for (ln in sec("IP", cleanAt = false).lineSequence()) {
+            if (ln.startsWith("IF=")) {
+                curIf = ln.substringAfter("=").trim()
+                ifIps.putIfAbsent(curIf, "" to "")
+            } else if (curIf.isNotEmpty()) {
+                val cur = ifIps[curIf] ?: ("" to "")
+                var v4 = cur.first
+                var v6 = cur.second
+                val m4 = Regex("""inet addr:([0-9.]+)""").find(ln)
+                if (m4 != null && v4.isEmpty()) v4 = m4.groupValues[1]
+                val m6 = Regex("""inet6 addr:\s*([0-9a-fA-F:]+)/""").find(ln)
+                if (m6 != null) {
+                    val cand = m6.groupValues[1]
+                    if (v6.isEmpty() || (v6.lowercase().startsWith("fe80") && !cand.lowercase().startsWith("fe80"))) {
+                        v6 = cand
+                    }
+                }
+                ifIps[curIf] = v4 to v6
+            }
+        }
+        val wanIface = when {
+            wanRouteIf in ifIps -> wanRouteIf
+            wanRouteIf.startsWith("ccmni") -> wanRouteIf
+            else -> ifIps.entries.firstOrNull { it.value.first.isNotEmpty() }?.key ?: ifIps.keys.firstOrNull() ?: "ccmni2"
+        }
+        val ipv4 = ifIps[wanIface]?.first?.ifEmpty { null }
+            ?: ifIps.values.firstOrNull { it.first.isNotEmpty() }?.first.orEmpty()
+        val ipv6 = ifIps[wanIface]?.second?.ifEmpty { null }
+            ?: ifIps.values.firstOrNull { it.second.isNotEmpty() }?.second.orEmpty()
+
+        val mdogRaw = sec("MDOG", cleanAt = false)
+        val mobiledogState = when {
+            mdogRaw.isEmpty() -> "stopped"
+            mdogRaw.substringAfter(":", "").uppercase().startsWith("T") -> "paused"
+            else -> "running"
+        }
+
+        val thermals = linkedMapOf<String, Double>()
+        for (ln in sec("THERM", cleanAt = false).lineSequence()) {
+            val p = ln.split(":")
+            if (p.size >= 3) {
+                val zname = p[0].trim()
+                val ztype = p[1].trim().ifEmpty { zname }
+                val rawT = p[2].trim().toIntOrNull()
+                if (rawT != null) {
+                    val degC = (rawT / 100.0).roundToInt() / 10.0
+                    if (degC > -50.0) {
+                        val key = if (ztype !in thermals) ztype else "${ztype}_$zname"
+                        thermals[key] = degC
+                    }
+                }
+            }
+        }
+
+        var cpuPct: Double? = null
+        var cpuMhz: Int? = null
+        var cpuGov = ""
+        var ctCnt: Int? = null
+        var ctMax: Int? = null
+        var uptimeSec: Long? = null
+        var memTotal = 0L
+        var memAvail = 0L
+        var memFree = 0L
+        var memBuf = 0L
+        var memCache = 0L
+        var rxBytes = 0L
+        var txBytes = 0L
+
+        for (ln in sec("SYS", cleanAt = false).lineSequence()) {
+            when {
+                ln.startsWith("cpu ") -> {
+                    val nums = ln.split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }.take(8)
+                    if (nums.size >= 4) {
+                        val total = nums.sum()
+                        val idle = nums[3] + (nums.getOrNull(4) ?: 0L)
+                        prevCpu?.let { (pt, pi) ->
+                            val dt = total - pt
+                            val di = idle - pi
+                            if (dt > 0) {
+                                cpuPct = (((100.0 * (dt - di) / dt).coerceIn(0.0, 100.0)) * 10.0).roundToInt() / 10.0
+                            }
+                        }
+                        prevCpu = total to idle
+                    }
+                }
+                ln.startsWith("CPU_KHZ:") -> cpuMhz = ln.substringAfter(":").trim().toIntOrNull()?.div(1000)
+                ln.startsWith("CPU_GOV:") -> cpuGov = ln.substringAfter(":").trim()
+                ln.startsWith("CT_CNT:") -> ctCnt = ln.substringAfter(":").trim().toIntOrNull()
+                ln.startsWith("CT_MAX:") -> ctMax = ln.substringAfter(":").trim().toIntOrNull()
+                ln.startsWith("UPTIME:") -> uptimeSec = ln.substringAfter(":").trim().toLongOrNull()
+                ln.startsWith("MemTotal:") -> memTotal = ln.split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: 0L
+                ln.startsWith("MemAvailable:") -> memAvail = ln.split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: 0L
+                ln.startsWith("MemFree:") -> memFree = ln.split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: 0L
+                ln.startsWith("Buffers:") -> memBuf = ln.split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: 0L
+                ln.startsWith("Cached:") -> memCache = ln.split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: 0L
+                Regex("""ccmni\d+:""").containsMatchIn(ln) -> {
+                    val toks = ln.substringAfter(":").trim().split(Regex("\\s+"))
+                    if (toks.size >= 9) {
+                        rxBytes += toks[0].toLongOrNull() ?: 0L
+                        txBytes += toks[8].toLongOrNull() ?: 0L
+                    }
+                }
+            }
+        }
+        val avail = if (memAvail > 0) memAvail else (memFree + memBuf + memCache)
+        val memUsed = (memTotal - avail).coerceAtLeast(0L)
+        val memPct = if (memTotal > 0) ((100.0 * memUsed / memTotal) * 10.0).roundToInt() / 10.0 else null
+
+        var dlMbps = 0.0
+        var ulMbps = 0.0
+        if (rxBytes > 0 || txBytes > 0) {
+            prevNet?.let { (pts, prx, ptx) ->
+                val dtSec = (nowMs - pts) / 1000.0
+                if (dtSec > 0.2 && rxBytes >= prx && txBytes >= ptx) {
+                    dlMbps = ((((rxBytes - prx) * 8.0) / (dtSec * 1_000_000.0)) * 100.0).roundToInt() / 100.0
+                    ulMbps = ((((txBytes - ptx) * 8.0) / (dtSec * 1_000_000.0)) * 100.0).roundToInt() / 100.0
+                }
+            }
+            prevNet = Triple(nowMs, rxBytes, txBytes)
+        }
+
+        val fanGear = parseFanGearFromTpLed(sec("FAN", cleanAt = false))
+        val fanRpm = Regex("""(\d+)""").find(sec("FANRPM", cleanAt = false))?.groupValues?.get(1)?.toIntOrNull()
+
+        val cooling = mutableListOf<CoolingDeviceInfo>()
+        for (ln in sec("THROT", cleanAt = false).lineSequence()) {
+            val p = ln.split(":")
+            if (p.size >= 4 && p[0].startsWith("cooling_device")) {
+                val cur = p[2].trim().toIntOrNull() ?: 0
+                val max = p[3].trim().toIntOrNull() ?: 0
+                val type = p[1].trim()
+                cooling.add(
+                    CoolingDeviceInfo(
+                        id = p[0].trim(),
+                        type = type,
+                        label = COOLING_LABELS[type] ?: type,
+                        curState = cur,
+                        maxState = max,
+                        active = cur > 0,
+                    )
+                )
+            }
+        }
+        val activeLabels = cooling.filter { it.active }.map { "${it.label} (${it.curState}/${it.maxState})" }
+        val warnings = buildList {
+            thermals["soc_dram_ntc"]?.takeIf { it >= 75.0 }?.let { add("soc_dram $it°C") }
+            thermals["ltepa_ntc"]?.takeIf { it >= 77.0 }?.let { add("ltepa $it°C") }
+            thermals["nrpa_ntc"]?.takeIf { it >= 77.0 }?.let { add("nrpa $it°C") }
+            thermals["soc_max"]?.takeIf { it >= 85.0 }?.let { add("soc_max $it°C") }
+        }
+        val throtState = when {
+            activeLabels.isNotEmpty() -> "throttling"
+            warnings.isNotEmpty() -> "warning"
+            cooling.isNotEmpty() -> "normal"
+            else -> "unknown"
+        }
+
+        val chains = if (includeExtraRf) {
+            AntennaChains(
+                lteRsrp = parseQnwcfgDoubles(sec("LRSRP")),
+                lteSinr = parseQnwcfgDoubles(sec("LSINR")),
+                nrRsrp = parseQnwcfgDoubles(sec("NRSRP")),
+                nrSinr = parseQnwcfgDoubles(sec("NSINR")),
+                lteMimoRaw = sec("MIMO4"),
+                nrMimoRaw = sec("MIMO5"),
+                caBandInfo = sec("CA", cleanAt = false),
+                rrcState = sec("CSCON"),
+                lteThroughput = sec("LTPUT"),
+                nrThroughput = sec("NTPUT"),
+            )
+        } else {
+            AntennaChains()
+        }
+
+        return TelemetrySnapshot(
+            timestampMs = nowMs,
+            connectedSsh = ssh.connected,
+            ratActive = ratActive,
+            ratActiveName = ratActive?.let { ACTIVE_RAT_NAMES[it] ?: "RAT($it)" } ?: "-",
+            ratPref = ratPref,
+            ratPrefName = ratPref?.let { ERAT_PREF_NAMES[it] ?: it.toString() } ?: "-",
+            e5gOpt = e5gOpt,
+            e5gOptName = e5gOpt?.let { E5GOPT_NAMES[it] ?: it.toString() } ?: "-",
+            reg4g = reg4g,
+            reg5g = reg5g,
+            lock = lockState,
+            bands = bands,
+            ca = caInfo,
+            serving = serving,
+            cells = cells,
+            wanIface = wanIface,
+            ipv4 = ipv4,
+            ipv6 = ipv6,
+            mobiledogState = mobiledogState,
+            thermals = thermals,
+            throttling = ThrottlingInfo(throtState, activeLabels, warnings, cooling),
+            system = SystemMetrics(
+                cpuPct = cpuPct,
+                cpuMhz = cpuMhz,
+                cpuGov = cpuGov,
+                memPct = memPct,
+                memUsedMb = if (memTotal > 0) ((memUsed / 1024.0) * 10.0).roundToInt() / 10.0 else null,
+                memTotalMb = if (memTotal > 0) ((memTotal / 1024.0) * 10.0).roundToInt() / 10.0 else null,
+                dlMbps = dlMbps,
+                ulMbps = ulMbps,
+                conntrackCount = ctCnt,
+                conntrackMax = ctMax,
+            ),
+            fanGear = fanGear,
+            fanRpm = fanRpm,
+            antennaType = cachedAntennaType,
+            antennaChains = chains,
+            deviceModel = cachedDeviceModel,
+            firmwareVersion = cachedFirmwareVersion,
+            uptimeSec = uptimeSec,
+        )
+    }
+
+    // --- Radio Controls ---
+
+    fun setRat(modeKey: String, persistWeb: Boolean = true, cycle: Boolean = true): String {
+        val code = RAT_CODES[modeKey.lowercase()] ?: error("Invalid RAT mode: $modeKey")
+        val cmds = mutableListOf("AT+ERAT=$code")
+        val sleeps = mutableMapOf<Int, Double>()
+        if (cycle) {
+            cmds.addAll(listOf("AT+CFUN=4", "AT+CFUN=1"))
+            sleeps[1] = 1.5
+        }
+        val outs = ssh.atBatch(cmds, sleeps)
+        if (persistWeb) {
+            val webMode = when (modeKey.lowercase()) {
+                "3g" -> "3G Only"
+                "4g" -> "4G Only"
+                "5g" -> "5G Only"
+                else -> "5G Preferred"
+            }
+            runCatching { api.setNetworkMode(webMode) }
+        }
+        return outs.joinToString("\n")
+    }
+
+    fun set5gOpt(optKey: String): String {
+        val code = E5GOPT_CODES[optKey.lowercase()] ?: error("Invalid 5G option: $optKey")
+        return ssh.at("AT+E5GOPT=$code")
+    }
+
+    fun lockBands(lte: List<Int>?, nr: List<Int>?, cycle: Boolean = true): EpbsehBands? {
+        val cur = RfCalc.decodeEpbsehResponse(ssh.at("AT+EPBSEH?", retry = true))
+            ?: error("Could not read current bands via AT+EPBSEH?")
+        val gHex = cur.gsmHex.ifBlank { RfCalc.DEFAULT_EPBSEH_GSM }
+        val uHex = cur.umtsHex.ifBlank { RfCalc.DEFAULT_EPBSEH_UMTS }
+        val lHex = if (lte != null) RfCalc.encodeEpbsehWords(lte, 2) else cur.lteHex
+        val nHex = if (nr != null) RfCalc.encodeEpbsehWords(nr, 3) else cur.nrHex
+        val setCmd = """AT+EPBSEH="$gHex","$uHex","$lHex","$nHex""""
+        val cmds = mutableListOf(setCmd)
+        val sleeps = mutableMapOf<Int, Double>()
+        if (cycle) {
+            cmds.addAll(listOf("AT+CFUN=4", "AT+CFUN=1"))
+            sleeps[1] = 1.5
+        }
+        cmds.add("AT+EPBSEH?")
+        val outs = ssh.atBatch(cmds, sleeps)
+        return RfCalc.decodeEpbsehResponse(outs.lastOrNull().orEmpty())
+    }
+
+    fun lockEarfcn(earfcn: Int, pci: Int? = null, rat: Int = 7, cycle: Boolean = true): String {
+        val cmd = if (pci == null) {
+            "AT+EMMCHLCK=1,$rat,0,$earfcn,,3"
+        } else {
+            "AT+EMMCHLCK=1,$rat,0,$earfcn,$pci,3"
+        }
+        val cmds = mutableListOf("AT+ERAT=3", cmd)
+        val sleeps = mutableMapOf(0 to 0.4)
+        if (cycle) {
+            cmds.addAll(listOf("AT+CFUN=4", "AT+CFUN=1"))
+            sleeps[2] = 1.5
+        }
+        cmds.add("AT+EMMCHLCK?")
+        return ssh.atBatch(cmds, sleeps).joinToString("\n")
+    }
+
+    fun set4gCellLock(enable: Boolean, earfcn: Int? = null, pci: Int? = null): String {
+        val res = api.set4gCellLock(enable, earfcn, pci)
+        return "4G Cell Lock ${if (enable) "enabled" else "disabled"} (err=${res.errorCode ?: 0})"
+    }
+
+    fun set5gCellLock(enable: Boolean, nrarfcn: Int? = null, pci: Int? = null, scs: Int = 30, band: Int? = null): String {
+        val res = api.set5gCellLock(enable, nrarfcn, pci, scs, band)
+        return "5G Cell Lock ${if (enable) "enabled" else "disabled"} (err=${res.errorCode ?: 0})"
+    }
+
+    fun setMimo(tech: String, mode: String): String {
+        return if (tech == "4g") {
+            val cmd = if (mode == "4x4") {
+                """AT+EGMC=1,"rx_mimo_set",1,1,1,1,1,1"""
+            } else {
+                """AT+EGMC=1,"rx_mimo_set",1,0,0,1,1,1"""
+            }
+            ssh.atBatch(listOf(cmd, """AT+EGMC=0,"rx_mimo_set"""")).joinToString("\n")
+        } else {
+            val v = if (mode == "4x4") 0 else 3
+            val cmd = """AT+ESBP=6,"SBP_NR_SA_RX_DOWNGRADE",$v"""
+            ssh.atBatch(listOf(cmd, """AT+ESBP=8,"SBP_NR_SA_RX_DOWNGRADE"""")).joinToString("\n")
+        }
+    }
+
+    fun setAntennaExternal(external: Boolean): String {
+        val v = if (external) "1" else "0"
+        val res = api.dm(
+            "DEV2_LTE_WAN_CFG",
+            "so",
+            mapOf("stack" to "1,0,0,0,0,0", "antennaType" to v),
+        )
+        cachedAntennaType = v
+        return "Antenna switched to ${if (external) "External" else "Internal"} (err=${res.errorCode ?: 0})"
+    }
+
+    fun setApnIa(apn: String, pdpType: Int = 1): String {
+        val safe = apn.replace(Regex("[^a-zA-Z0-9._-]"), "").trim()
+        require(safe.isNotEmpty()) { "APN is empty" }
+        val pdpStr = when (pdpType) {
+            2 -> "IPV6"
+            3 -> "IPV4V6"
+            else -> "IP"
+        }
+        val atFb = """AT+CGDCONT=1,"$pdpStr","$safe""""
+        return ssh.runShell(
+            "mipc_wan_cli --apn_ia_set ${SshBridge.shellQuote(safe)} $pdpType $pdpType 2>&1 || " +
+                "/usr/sbin/mobile_cli send_at_cmd ${SshBridge.shellQuote(atFb)} 2>&1"
+        )
+    }
+
+    fun unlockAll(): String {
+        val cmds = listOf(
+            "AT+EMMCHLCK=0",
+            "AT+EPRATL=0",
+            "AT+COPS=0",
+            """AT+EPBSEH="${RfCalc.DEFAULT_EPBSEH_GSM}","${RfCalc.DEFAULT_EPBSEH_UMTS}","${RfCalc.DEFAULT_EPBSEH_LTE}","${RfCalc.DEFAULT_EPBSEH_NR}"""",
+            "AT+ERAT=22",
+            "AT+CFUN=4",
+            "AT+CFUN=1",
+        )
+        val out = ssh.atBatch(cmds, mapOf(5 to 1.5))
+        runCatching {
+            api.withSession {
+                api.set4gCellLock(false)
+                api.set5gCellLock(false)
+            }
+        }
+        return out.joinToString("\n")
+    }
+
+    // --- Comms: SMS, USSD, SIM ---
+
+    fun readSms(box: Int): String =
+        ssh.runShell("/usr/sbin/mobile_cli sms read_sms $box 2>&1", timeoutMs = 12_000L, retry = true)
+
+    fun sendSms(number: String, text: String): String {
+        val safeNum = number.replace(Regex("[^0-9+*#]"), "")
+        val cleanText = text.replace("\r", " ").replace("\n", " ").trim()
+        require(safeNum.isNotEmpty() && cleanText.isNotEmpty()) { "Phone number and message are required" }
+        return ssh.runShell(
+            "/usr/sbin/mobile_cli sms send_sms ${SshBridge.shellQuote(safeNum)} ${SshBridge.shellQuote(cleanText)} 2>&1",
+            timeoutMs = 15_000L,
+        )
+    }
+
+    fun sendUssd(code: String): String {
+        val safe = code.replace(Regex("[^0-9*#]"), "")
+        require(safe.isNotEmpty()) { "Invalid USSD code" }
+        return ssh.at("""AT+CUSD=1,"$safe",15""", timeoutMs = 20_000L)
+    }
+
+    fun getSimInfo(): SimInfo {
+        val outs = ssh.atBatch(listOf("AT+CPIN?", "AT+ICCID", "AT+CIMI", "AT+CGSN"), retry = true)
+        val mc = ssh.runShell(
+            "/usr/sbin/mobile_cli sim get_sim_stat 2>&1; /usr/sbin/mobile_cli sim get_imsi 2>&1; /usr/sbin/mobile_cli sim get_pin_times 2>&1",
+            retry = true,
+        )
+        return SimInfo(
+            cpin = outs.getOrElse(0) { "" },
+            iccid = outs.getOrElse(1) { "" },
+            imsi = outs.getOrElse(2) { "" },
+            imei = outs.getOrElse(3) { "" },
+            mobileCli = mc.trim(),
+        )
+    }
+
+    companion object {
+        private val SENTINELS = setOf(255, 32767, -32768, 65535, -32767)
+
+        val LTE_BW_KHZ = mapOf(0 to 1400, 1 to 3000, 2 to 5000, 3 to 10000, 4 to 15000, 5 to 20000)
+        val NR_BW_KHZ = mapOf(
+            0 to 5000, 1 to 10000, 2 to 15000, 3 to 20000, 4 to 25000, 5 to 30000,
+            6 to 40000, 7 to 50000, 8 to 60000, 9 to 80000, 10 to 90000, 11 to 100000,
+            12 to 200000, 13 to 400000, 14 to 70000,
+        )
+        val EDMFAPP_MOD_NAMES = mapOf(0 to "BPSK", 1 to "QPSK", 2 to "16QAM", 3 to "64QAM", 4 to "256QAM")
+
+        val RAT_CODES = mapOf(
+            "2g" to 0, "3g" to 1, "4g" to 3, "4g3g" to 5, "5g" to 15, "5g4g" to 19, "auto" to 22,
+        )
+
+        val ACTIVE_RAT_NAMES = mapOf(
+            0 to "2G (GSM)", 1 to "2G (GSM)", 2 to "3G (WCDMA)", 3 to "2G (EDGE)",
+            4 to "3G (HSDPA)", 5 to "3G (HSUPA)", 6 to "3G (HSPA+)", 7 to "4G (LTE)",
+            8 to "5G (NR)", 9 to "4G (LTE-M)", 10 to "5G (NR-5GC)", 11 to "5G (NR)",
+            12 to "5G (NG-RAN)", 13 to "5G NSA (EN-DC)", 14 to "4G (LTE-A)", 255 to "No Service",
+        )
+
+        val ERAT_PREF_NAMES = mapOf(
+            0 to "2G Only", 1 to "3G Only", 3 to "4G Only", 5 to "4G+3G",
+            15 to "5G Only", 19 to "5G+4G", 21 to "Auto (5G/4G/3G)", 22 to "Auto (5G/4G/3G)",
+        )
+
+        val E5GOPT_CODES = mapOf("off" to 1, "sa" to 3, "nsa" to 5, "both" to 7)
+        val E5GOPT_NAMES = mapOf(1 to "Off", 3 to "SA Only", 5 to "NSA Only", 7 to "SA + NSA")
+
+        private val COOLING_LABELS = mapOf(
+            "thermal-cpufreq-0" to "CPU Freq",
+            "thermal-devfreq-0" to "DRAM / Bus",
+            "tx-pwr-pa1" to "PA 4G TX",
+            "tx-pwr-pa2" to "PA 5G TX",
+            "mutt-pa1" to "Modem MUTT 5G",
+            "mutt-pa2" to "Modem MUTT 4G",
+            "scg-off-pa2" to "5G SCG Off",
+        )
+
+        private fun isValidRaw(v: Int?): Boolean = v != null && v !in SENTINELS
+
+        fun parseQnwcfgDoubles(raw: String): List<Double> {
+            val line = raw.lineSequence().firstOrNull { "+QNWCFG:" in it } ?: return emptyList()
+            return line.substringAfter(",")
+                .split(",")
+                .mapNotNull { tok ->
+                    val d = tok.trim().trim('"').toDoubleOrNull()
+                    if (d != null && d !in setOf(255.0, 32767.0, -32768.0, -32767.0)) d else null
+                }
+        }
+
+        /**
+         * Decodes real `/proc/tp_led` FAN0/FAN1/FAN2 columns (matching upstream `fan_service.py`):
+         *   Gear 0 = OFF   (FAN0=1)
+         *   Gear 1 = LOW   (FAN0=0, FAN1=1, FAN2=0)
+         *   Gear 2 = MID   (FAN0=0, FAN1=0, FAN2=1)
+         *   Gear 3 = TURBO (FAN0=0, FAN1=0, FAN2=0)
+         */
+        fun parseFanGearFromTpLed(raw: String): Int? {
+            if (raw.isBlank()) return null
+            val vals = mutableMapOf<String, Int>()
+            for (ln in raw.lines()) {
+                val m = Regex("""^(FAN[012])\s+\d+\s+\d+\s+\d+\s+\d+\s+(\d+)""").find(ln.trim())
+                if (m != null) {
+                    vals[m.groupValues[1]] = m.groupValues[2].toInt()
+                }
+            }
+            if (vals.isEmpty()) return null
+            if ((vals["FAN0"] ?: 1) == 1) return 0
+            val f1 = vals["FAN1"] ?: 0
+            val f2 = vals["FAN2"] ?: 0
+            return when {
+                f1 == 1 && f2 == 0 -> 1
+                f1 == 0 && f2 == 1 -> 2
+                else -> 3
+            }
+        }
+
+        private data class EdmfMeas(
+            val rsrp: Double? = null,
+            val rsrq: Double? = null,
+            val sinr: Double? = null,
+            val rssi: Double? = null,
+            val ri: Int? = null,
+            val cqi: Int? = null,
+            val txPwr: Int? = null,
+        )
+
+        private fun parseEdmfappMeas(raw: String): Map<String, EdmfMeas> {
+            val out = mutableMapOf<String, EdmfMeas>()
+            if (raw.isBlank()) return out
+            val lineRe = Regex("""^\+EDMFAPP:\s*6,10,\s*"([^"]+)"\s*,(.*)$""")
+            for (ln in raw.replace("\r", "").lineSequence()) {
+                val m = lineRe.matchEntire(ln.trim()) ?: continue
+                val label = m.groupValues[1].trim()
+                val vals = m.groupValues[2].split(",").map { it.trim().toIntOrNull() }
+                val isNr = label.uppercase().startsWith("NR")
+                if (isNr) {
+                    val rssi = vals.getOrNull(2)?.takeIf { it in -150..-20 }?.toDouble()
+                    val rsrp = vals.getOrNull(3)?.takeIf { it in 1..126 }?.let { (-156 + it).toDouble() }?.takeIf { it in -156.0..-25.0 }
+                    val rsrq = vals.getOrNull(4)?.takeIf { it in 1..126 }?.let { ((-43.0 + it * 0.5) * 10.0).roundToInt() / 10.0 }?.takeIf { it in -43.0..20.0 }
+                    val ri = vals.getOrNull(5)?.takeIf { it in 1..8 }
+                    val cqi = vals.getOrNull(8)?.takeIf { it in 0..15 }
+                    val sinr = vals.getOrNull(10)?.takeIf { it in 0..127 && (it > 0 || rsrp != null) }?.let { ((-23.0 + it * 0.5) * 10.0).roundToInt() / 10.0 }?.takeIf { it in -23.0..45.0 }
+                    val txPwr = vals.getOrNull(11)?.takeIf { it in -100..40 }
+                    out[label] = EdmfMeas(rsrp, rsrq, sinr, rssi, ri, cqi, txPwr)
+                } else {
+                    val rssiV = vals.getOrNull(5)
+                    val rsrpIdx = vals.getOrNull(2)
+                    val rsrqIdx = vals.getOrNull(3)
+                    val ri = vals.getOrNull(1)?.takeIf { it in 1..4 }
+                    val deactivated = rssiV == -140 && (rsrpIdx == null || rsrpIdx == 0 || rsrpIdx == 1) && (rsrqIdx == null || rsrqIdx <= 0)
+                    if (!deactivated) {
+                        val rssi = rssiV?.takeIf { it in -139..-20 }?.toDouble()
+                        val rsrp = rsrpIdx?.takeIf { it in 2..119 }?.let { (-140 + it).toDouble() }?.takeIf { it in -139.9..-25.0 }
+                        val rsrq = if (rsrp != null) rsrqIdx?.takeIf { it in 0..40 }?.let { ((-20.0 + it * 0.5) * 10.0).roundToInt() / 10.0 } else null
+                        out[label] = EdmfMeas(rsrp = rsrp, rsrq = rsrq, rssi = rssi, ri = ri)
+                    } else {
+                        out[label] = EdmfMeas(ri = ri)
+                    }
+                }
+            }
+            return out
+        }
+
+        fun parseEdmfappCa(rawCa: String, rawMeas: String = ""): CaInfo {
+            if (rawCa.isBlank()) return CaInfo()
+            val measMap = parseEdmfappMeas(rawMeas)
+            val carriers = mutableListOf<CaCarrierInfo>()
+            val lineRe = Regex("""^\+EDMFAPP:\s*6,4,\s*"([^"]+)"\s*,(.*)$""")
+
+            for (ln in rawCa.replace("\r", "").lineSequence()) {
+                val m = lineRe.matchEntire(ln.trim()) ?: continue
+                val label = m.groupValues[1].trim()
+                val up = label.uppercase()
+                if (!up.startsWith("LTE ") && !up.startsWith("NR ")) continue
+                val vals = m.groupValues[2].split(",").map { it.trim().toIntOrNull() }
+                val isNr = up.startsWith("NR")
+                val isPcc = "PCC" in up
+                val bwTable = if (isNr) NR_BW_KHZ else LTE_BW_KHZ
+
+                var bandNum: Int?
+                var pci: Int?
+                var arfcn: Int?
+                var dlBwCode: Int?
+                var ulBwCode: Int?
+                var dlRank: Int? = null
+                var ulRank: Int? = null
+                var ulMod: Int? = null
+                var dlMod: Int? = null
+                var ulMcs: Int? = null
+                var dlMcs: Int? = null
+                var txPwrCa: Int? = null
+                var cqiCa: Int? = null
+                var dlPrb: Int? = null
+                var scsKhz: Int? = null
+
+                if (isPcc) {
+                    if (vals.size < 5) continue
+                    bandNum = vals[0]; pci = vals[1]; arfcn = vals[2]; dlBwCode = vals[3]; ulBwCode = vals[4]
+                    if (vals.size >= 13) {
+                        dlRank = vals[5]?.takeIf { it in 1..4 }
+                        ulRank = vals[6]?.takeIf { it in 1..4 }
+                        ulMod = vals[7]?.takeIf { it in 0..4 }
+                        dlMod = vals[8]?.takeIf { it in 0..4 }
+                        ulMcs = vals[11]?.takeIf { it in 0..31 }
+                        dlMcs = vals[12]?.takeIf { it in 0..31 }
+                    }
+                    if (isNr) {
+                        txPwrCa = vals.getOrNull(13)?.takeIf { it in -50..35 }
+                        cqiCa = vals.getOrNull(16)?.takeIf { it in 0..15 }
+                        dlPrb = vals.getOrNull(18)?.takeIf { it in 0..275 }
+                        val rawScs = vals.getOrNull(10)
+                        scsKhz = when (rawScs) {
+                            15, 30, 60, 120, 240 -> rawScs
+                            0 -> 15
+                            1, 2 -> 30
+                            3 -> 60
+                            4 -> 120
+                            else -> null
+                        }
+                    }
+                } else {
+                    if (vals.size < 7) continue
+                    val dlState = vals[0]; val ulState = vals[1]
+                    if ((dlState == null || dlState == 0) && (ulState == null || ulState == 0)) continue
+                    bandNum = vals[2]; pci = vals[3]; arfcn = vals[4]; dlBwCode = vals[5]; ulBwCode = vals[6]
+                }
+
+                if (bandNum == null || bandNum !in 1..254) continue
+                pci = pci?.takeIf { it in 0..(if (isNr) 1007 else 503) }
+                arfcn = arfcn?.takeIf { it >= 0 }
+
+                val dlBwMhz = dlBwCode?.let { bwTable[it] }?.let { it / 1000.0 }
+                val ulBwMhz = ulBwCode?.let { bwTable[it] }?.let { it / 1000.0 }
+                val freqMhz = if (arfcn != null) {
+                    if (isNr) RfCalc.nrarfcnToFreqMhz(arfcn) else RfCalc.earfcnToInfo(arfcn)?.second
+                } else null
+
+                val meas = measMap[label]
+                val sccIdx = Regex("""SCC\s*(\d+)""").find(up)?.groupValues?.get(1)
+                carriers.add(
+                    CaCarrierInfo(
+                        label = label,
+                        role = if (isPcc) "PCC" else if (sccIdx != null) "SCC $sccIdx" else "SCC",
+                        tech = if (isNr) "NR" else "LTE",
+                        isPcc = isPcc,
+                        band = if (isNr) "n$bandNum" else "B$bandNum",
+                        pci = pci,
+                        arfcn = arfcn,
+                        freqMhz = freqMhz,
+                        dlBwMhz = dlBwMhz,
+                        ulBwMhz = ulBwMhz,
+                        scsKhz = scsKhz,
+                        rsrp = meas?.rsrp,
+                        rsrq = meas?.rsrq,
+                        sinr = meas?.sinr,
+                        cqi = cqiCa ?: meas?.cqi,
+                        ri = dlRank ?: meas?.ri,
+                        ulRi = ulRank,
+                        dlMod = dlMod,
+                        dlModName = dlMod?.let { EDMFAPP_MOD_NAMES[it] },
+                        ulMod = ulMod,
+                        ulModName = ulMod?.let { EDMFAPP_MOD_NAMES[it] },
+                        dlMcs = dlMcs,
+                        ulMcs = ulMcs,
+                        dlPrb = dlPrb,
+                        txPwr = txPwrCa ?: meas?.txPwr,
+                    )
+                )
+            }
+
+            if (carriers.isEmpty()) return CaInfo()
+            val lteC = carriers.filter { it.tech == "LTE" }
+            val nrC = carriers.filter { it.tech == "NR" }
+            val lteCombo = lteC.joinToString("+") { it.band }
+            val nrCombo = nrC.joinToString("+") { it.band }
+            val isEndc = lteC.isNotEmpty() && nrC.isNotEmpty()
+            val combo = if (isEndc) "$lteCombo + $nrCombo" else lteCombo.ifEmpty { nrCombo }
+            val dlSum = carriers.mapNotNull { it.dlBwMhz }.sum().takeIf { it > 0 }
+            val ulSum = carriers.mapNotNull { it.ulBwMhz }.sum().takeIf { it > 0 }
+            val pcc = carriers.firstOrNull { it.isPcc } ?: carriers.first()
+
+            fun fmtBw(v: Double): String = if (v % 1.0 == 0.0) v.toInt().toString() else String.format(java.util.Locale.US, "%.1f", v)
+            val summaryParts = carriers.map { c ->
+                val bwTxt = c.dlBwMhz?.let { "(${fmtBw(it)}M)" }.orEmpty()
+                "${c.band}$bwTxt"
+            }
+            val summary = summaryParts.joinToString(" + ") +
+                (dlSum?.let { " = ${fmtBw(it)} MHz" }.orEmpty()) +
+                (if (carriers.size > 1) " (${carriers.size}CC)" else "")
+
+            return CaInfo(
+                active = true,
+                isCa = carriers.size > 1,
+                isEndc = isEndc,
+                carrierCount = carriers.size,
+                combo = combo,
+                summary = summary,
+                totalDlBwMhz = dlSum,
+                totalUlBwMhz = ulSum,
+                cqi = pcc.cqi,
+                ri = pcc.ri,
+                ulRi = pcc.ulRi,
+                dlMod = pcc.dlMod,
+                dlModName = pcc.dlModName,
+                ulMod = pcc.ulMod,
+                ulModName = pcc.ulModName,
+                dlMcs = pcc.dlMcs,
+                ulMcs = pcc.ulMcs,
+                dlPrb = pcc.dlPrb,
+                txPwr = pcc.txPwr,
+                scsKhz = pcc.scsKhz,
+                carriers = carriers,
+            )
+        }
+
+        fun computeRankDistribution(samples: List<RfModRankSample>): RankDistribution {
+            val valid = samples.mapNotNull { it.ri?.takeIf { r -> r in 1..4 } }
+            if (valid.isEmpty()) return RankDistribution()
+            val n = valid.size
+            val pcts = (1..4).associateWith { r -> (valid.count { it == r } * 100.0) / n }
+            return RankDistribution(
+                samples = n,
+                avgRank = valid.average(),
+                maxRank = valid.maxOrNull(),
+                pctByRank = pcts,
+            )
+        }
+
+        fun computeModDistribution(codes: List<Int?>): ModDistribution {
+            val valid = codes.mapNotNull { it?.takeIf { c -> c in 0..4 } }
+            if (valid.isEmpty()) return ModDistribution()
+            val n = valid.size
+            val pcts = linkedMapOf<String, Double>()
+            for ((code, name) in EDMFAPP_MOD_NAMES) {
+                val cnt = valid.count { it == code }
+                if (cnt > 0) pcts[name] = (cnt * 100.0) / n
+            }
+            return ModDistribution(samples = n, pctByName = pcts)
+        }
+
+        fun parseEcell(raw: String): List<CellInfo> {
+            val m = Regex("""\+ECELL:\s*(.+)""").find(raw) ?: return emptyList()
+            val tokens = m.groupValues[1].split(",").map { it.trim() }
+            val count = tokens.firstOrNull()?.toIntOrNull() ?: return emptyList()
+            if (count <= 0) return emptyList()
+            val fields = tokens.drop(1)
+            val maxChunks = fields.size / 15
+            if (maxChunks <= 0) return emptyList()
+            val nCells = minOf(count, maxChunks)
+            val out = ArrayList<CellInfo>(nCells)
+            var firstRat: Int? = null
+
+            for (i in 0 until nCells) {
+                val ch = fields.subList(i * 15, (i + 1) * 15)
+                val rat = ch[0].toIntOrNull() ?: -1
+                if (i == 0) firstRat = rat
+                val cid = ch[1].trim('"')
+                val tac = ch[2].trim('"')
+                val mcc = ch[3].trim('"')
+                val mnc = ch[4].trim('"')
+                val pci = ch[5].toIntOrNull()?.takeIf { it in 0..1007 }
+                val arfcn = ch[14].toIntOrNull()?.takeIf { it >= 0 }
+
+                val cidValid = cid !in setOf("", "00FFFFFFF", "FFFFFFF", "FFFFFFFFF", "0")
+                val tacValid = tac !in setOf("", "FFFF", "FFFFFF", "FFFFFFF", "0")
+                val isServing = (i == 0) || (firstRat != null && rat != firstRat && cidValid && tacValid)
+
+                var rsrp: Double? = null
+                var rsrq: Double? = null
+                var sinr: Double? = null
+                var band = "-"
+                var freqMhz: Double? = null
+
+                val isEndcNr = rat == 13 && arfcn != null && arfcn >= 100000 && RfCalc.earfcnToInfo(arfcn) == null
+                val isLte = rat in setOf(7, 9, 14) || (rat == 13 && !isEndcNr)
+                val isNr = rat in setOf(8, 10, 11, 12) || isEndcNr
+
+                if (isLte) {
+                    val v8 = ch[8].toIntOrNull()
+                    val v6 = ch[6].toIntOrNull()
+                    val v9 = ch[9].toIntOrNull()
+                    val v11 = ch[11].toIntOrNull()
+                    val allZero = (v8 == null || v8 == 0) && (v9 == null || v9 == 0) && (v11 == null || v11 == 0)
+                    if (!allZero) {
+                        if (isValidRaw(v8) && v8 != 0) {
+                            val cand = ((v8!! / 4.0) * 10.0).roundToInt() / 10.0
+                            if (cand in -145.0..-0.1) rsrp = cand
+                        } else if (isValidRaw(v6) && v6 != 0) {
+                            val cand = (-140 + v6!!).toDouble()
+                            if (cand in -145.0..-0.1) rsrp = cand
+                        }
+                        if (isValidRaw(v9) && !(v9 == 0 && rsrp == null)) {
+                            val cand = ((v9!! / 4.0) * 10.0).roundToInt() / 10.0
+                            if (cand in -40.0..0.0) rsrq = cand
+                        }
+                        if (isValidRaw(v11) && (v11 != 0 || rsrp != null)) {
+                            val cand = v11!!.toDouble()
+                            if (cand in -30.0..60.0) sinr = cand
+                        }
+                    }
+                    if (arfcn != null) {
+                        RfCalc.earfcnToInfo(arfcn)?.let { (bInfo, f) ->
+                            band = "B${bInfo.band}"
+                            freqMhz = f
+                        }
+                    }
+                } else if (isNr) {
+                    val v6 = ch[6].toIntOrNull()
+                    val v7 = ch[7].toIntOrNull()
+                    val v11 = ch[11].toIntOrNull()
+                    if (isValidRaw(v6) && v6!! > 0) {
+                        val cand = (-156 + v6).toDouble()
+                        if (cand in -156.0..-25.0) rsrp = cand
+                    }
+                    if (isValidRaw(v7) && v7!! > 0) {
+                        val cand = ((-43.0 + v7 * 0.5) * 10.0).roundToInt() / 10.0
+                        if (cand in -43.0..20.0) rsrq = cand
+                    }
+                    if (isValidRaw(v11) && (v11!! > 0 || rsrp != null)) {
+                        val cand = ((-23.0 + v11 * 0.5) * 10.0).roundToInt() / 10.0
+                        if (cand in -23.0..45.0) sinr = cand
+                    }
+                    if (arfcn != null) {
+                        val (f, bList) = RfCalc.nrarfcnToBands(arfcn)
+                        freqMhz = f
+                        band = if (bList.isNotEmpty()) bList.joinToString("/") else "NR"
+                    }
+                } else if (rat in 0..6) {
+                    val v8 = ch[8].toIntOrNull()
+                    val v6 = ch[6].toIntOrNull()
+                    if (isValidRaw(v8) && v8!! < 0) {
+                        val cand = ((v8 / 4.0) * 10.0).roundToInt() / 10.0
+                        if (cand in -130.0..-25.0) rsrp = cand
+                    } else if (isValidRaw(v6) && v6!! > 0) {
+                        val base = if (rat in setOf(2, 4, 5, 6)) -116 else -111
+                        val cand = (base + v6).toDouble()
+                        if (cand in -125.0..-25.0) rsrp = cand
+                    }
+                    band = if (rat in setOf(2, 4, 5, 6)) "3G" else "2G"
+                }
+
+                val (enbId, sectorId) = RfCalc.parseCellIdToEnb(cid, rat)
+                out.add(
+                    CellInfo(
+                        isServing = isServing,
+                        rat = rat,
+                        ratName = ACTIVE_RAT_NAMES[rat] ?: "RAT($rat)",
+                        cellId = if (cidValid) cid else "",
+                        enbId = enbId,
+                        sectorId = sectorId,
+                        tac = if (tacValid) tac else "",
+                        plmn = RfCalc.formatPlmn(mcc, mnc),
+                        operator = RfCalc.plmnToOperator(mcc, mnc),
+                        pci = pci,
+                        arfcn = arfcn,
+                        band = band,
+                        freqMhz = freqMhz,
+                        rsrp = rsrp,
+                        rsrq = rsrq,
+                        sinr = sinr,
+                    )
+                )
+            }
+            return out
+        }
+    }
+}
