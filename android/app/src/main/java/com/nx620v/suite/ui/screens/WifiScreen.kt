@@ -1,0 +1,294 @@
+package com.nx620v.suite.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.nx620v.suite.data.WifiRadioInfo
+import com.nx620v.suite.data.WifiRepository
+import com.nx620v.suite.ui.AppUiState
+import com.nx620v.suite.ui.MainViewModel
+import com.nx620v.suite.ui.components.MetricTile
+import com.nx620v.suite.ui.components.SectionCard
+import com.nx620v.suite.ui.components.StatusPill
+import com.nx620v.suite.ui.theme.SignalFair
+import com.nx620v.suite.ui.theme.SignalGood
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WifiScreen(
+    state: AppUiState,
+    vm: MainViewModel,
+) {
+    val wifi = state.wifi
+    val drv5 = wifi.driver5g
+    val b2 = wifi.base2
+    var selected160Ch by remember(state.config.wifi160Channel) { mutableIntStateOf(state.config.wifi160Channel) }
+    var txp2g by remember { mutableIntStateOf(100) }
+    var txp5g by remember { mutableIntStateOf(100) }
+    var editingRadio by remember { mutableStateOf<WifiRadioInfo?>(null) }
+
+    editingRadio?.let { radio ->
+        var ssid by remember(radio.iface) { mutableStateOf(radio.ssid) }
+        var password by remember(radio.iface) { mutableStateOf("") }
+        var hidden by remember(radio.iface) { mutableStateOf(radio.hidden) }
+        AlertDialog(
+            onDismissRequest = { editingRadio = null },
+            title = { Text("Edit ${radio.band} SSID") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(value = ssid, onValueChange = { ssid = it }, label = { Text("SSID") }, singleLine = true)
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("New Password (optional)") },
+                        singleLine = true,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Hidden SSID")
+                        Switch(checked = hidden, onCheckedChange = { hidden = it })
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { editingRadio = null }) { Text("Cancel") } },
+            confirmButton = {
+                Button(onClick = {
+                    vm.updateWifiSsid(radio.iface, ssid, password.ifBlank { null }, hidden)
+                    editingRadio = null
+                }) { Text("Save") }
+            },
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 5 GHz 160 MHz E1/T4 Autonomous RAM Patch
+        item {
+            val badgeText = when {
+                b2.applying -> b2.state.ifBlank { "APPLYING..." }
+                b2.active && drv5.is160Mhz -> "160 MHz ${b2.calibrationMode} ACTIVE"
+                drv5.is160Mhz -> "160 MHz"
+                else -> drv5.bwRaw.ifBlank { "80 MHz STOCK" }
+            }
+            val badgeColor = when {
+                b2.applying -> SignalFair
+                b2.active && drv5.is160Mhz -> SignalGood
+                drv5.is160Mhz -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.outline
+            }
+            SectionCard(
+                title = "5 GHz 160 MHz (E1/T4 RAM)",
+                icon = Icons.Filled.Speed,
+                trailing = { StatusPill(badgeText, badgeColor) },
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile("Ch", drv5.channel?.toString() ?: "-", modifier = Modifier.weight(1f))
+                    MetricTile("Center", drv5.centerChannel?.toString() ?: "-", modifier = Modifier.weight(1f))
+                    MetricTile("Util", wifi.stat5g.utilPct?.let { "$it%" } ?: "-", modifier = Modifier.weight(1f))
+                }
+                if (b2.e2p197.isNotBlank() || b2.detail.isNotBlank()) {
+                    Text(
+                        text = buildString {
+                            if (b2.e2p197.isNotBlank()) append("e2p 0x197=${b2.e2p197} · 0x190=${b2.e2p190} ")
+                            if (b2.primedBlocks.isNotEmpty()) append("· primed=${b2.primedBlocks.joinToString(",") { "cen$it" }} ")
+                            if (b2.detail.isNotBlank()) append("\n${b2.detail}")
+                        }.trim(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    WifiRepository.VALID_160_CHANNELS.forEach { ch ->
+                        FilterChip(
+                            selected = selected160Ch == ch,
+                            onClick = { selected160Ch = ch },
+                            label = { Text("$ch") },
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { vm.applyWifi160Mhz(selected160Ch, forceReprime = false) },
+                        enabled = !state.busy && !b2.applying,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Apply 160 MHz (Ch $selected160Ch)") }
+                    OutlinedButton(
+                        onClick = { vm.revertWifi160Mhz() },
+                        enabled = !state.busy,
+                    ) { Text("Revert 80M") }
+                }
+            }
+        }
+
+        // Radios & SSIDs + Live TxPower
+        item {
+            SectionCard(
+                title = "Radios & SSIDs",
+                icon = Icons.Filled.Wifi,
+                trailing = {
+                    IconButton(onClick = { vm.refreshWifi() }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh Wi-Fi")
+                    }
+                },
+            ) {
+                if (wifi.radios.isEmpty()) {
+                    Text("Tap refresh to load Wi-Fi radios.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    wifi.radios.forEachIndexed { idx, radio ->
+                        if (idx > 0) HorizontalDivider()
+                        val st = if (radio.iface == "rai0") wifi.stat5g else wifi.stat2g
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${radio.band} • ${radio.ssid.ifBlank { radio.iface }}", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    if (radio.enabled) {
+                                        "Ch ${radio.channel ?: "Auto"} · ${radio.bandwidth} · TxP ${radio.transmitPower}% · Util ${st.utilPct ?: "-"}% · ${st.tempC ?: "-"}°C"
+                                    } else {
+                                        "Radio Disabled (IFF_DOWN)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(onClick = { editingRadio = radio }) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Edit SSID")
+                            }
+                            Switch(
+                                checked = radio.enabled,
+                                onCheckedChange = { vm.toggleWifiRadio(radio.stack, it) },
+                                enabled = !state.busy,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // TxP Live Control (separated cleanly from Save, matching upstream cb7d28e)
+        item {
+            SectionCard(title = "TxP Live (Instant)", icon = Icons.Filled.Bolt) {
+                Text("5 GHz (rai0)", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(25, 50, 75, 100).forEach { pct ->
+                        FilterChip(selected = txp5g == pct, onClick = { txp5g = pct }, label = { Text("$pct%") })
+                    }
+                    FilledTonalButton(
+                        onClick = { vm.setWifiTxPowerLive("rai0", txp5g) },
+                        enabled = !state.busy,
+                    ) { Text("Apply TxP") }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                Text("2.4 GHz (ra0)", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(25, 50, 75, 100).forEach { pct ->
+                        FilterChip(selected = txp2g == pct, onClick = { txp2g = pct }, label = { Text("$pct%") })
+                    }
+                    FilledTonalButton(
+                        onClick = { vm.setWifiTxPowerLive("ra0", txp2g) },
+                        enabled = !state.busy,
+                    ) { Text("Apply TxP") }
+                }
+            }
+        }
+
+        // Connected Wi-Fi Clients
+        item {
+            SectionCard(title = "Connected Clients (${wifi.clients.size})", icon = Icons.Filled.Devices) {
+                if (wifi.clients.isEmpty()) {
+                    Text("No associated Wi-Fi clients reported.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    wifi.clients.forEachIndexed { idx, c ->
+                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column {
+                                Text(c.mac, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                Text("${c.band} ${c.standard}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("${c.signalDbm ?: "-"} dBm", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                Text("TX ${c.txRateMbps} / RX ${c.rxRateMbps}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Site Survey
+        item {
+            SectionCard(title = "Site Survey", icon = Icons.Filled.Radar) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { vm.runSiteSurvey("ra0") }, enabled = !state.busy) { Text("Scan 2.4 GHz") }
+                    OutlinedButton(onClick = { vm.runSiteSurvey("rai0") }, enabled = !state.busy) { Text("Scan 5 GHz") }
+                }
+                if (state.siteSurveyOutput.isNotBlank()) {
+                    Text(
+                        text = state.siteSurveyOutput.take(3000),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+        }
+    }
+}

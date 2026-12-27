@@ -1,0 +1,487 @@
+package com.nx620v.suite.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.DeviceThermostat
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.SettingsInputAntenna
+import androidx.compose.material.icons.filled.SimCard
+import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.nx620v.suite.ui.AppUiState
+import com.nx620v.suite.ui.Destination
+import com.nx620v.suite.ui.components.MetricTile
+import com.nx620v.suite.ui.components.SectionCard
+import com.nx620v.suite.ui.components.SignalSparkline
+import com.nx620v.suite.ui.components.StatusPill
+import com.nx620v.suite.ui.theme.AccentCyan
+import com.nx620v.suite.ui.theme.SignalFair
+import com.nx620v.suite.ui.theme.SignalGood
+import com.nx620v.suite.ui.theme.SignalPoor
+import com.nx620v.suite.ui.theme.rsrpColor
+import com.nx620v.suite.ui.theme.sinrColor
+import java.util.Locale
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun OverviewScreen(
+    state: AppUiState,
+    onNavigate: (Destination) -> Unit,
+) {
+    val t = state.telemetry
+    val serving = t.serving
+    val ca = t.ca
+    val peakTemp = t.thermals.values.maxOrNull()
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (state.connectionError != null) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = state.connectionError,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+
+        // Primary Cellular Signal Card
+        item {
+            SectionCard(
+                title = serving?.operator?.takeIf { it != "-" } ?: t.deviceModel,
+                icon = Icons.Filled.CellTower,
+                trailing = {
+                    StatusPill(
+                        text = t.ratActiveName,
+                        color = if (t.ratActive in listOf(8, 10, 11, 12, 13)) SignalGood else MaterialTheme.colorScheme.primary,
+                    )
+                },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MetricTile(
+                        label = "RSRP",
+                        value = serving?.rsrp?.let { String.format(Locale.US, "%.0f", it) } ?: "-",
+                        unit = "dBm",
+                        accent = rsrpColor(serving?.rsrp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "RSRQ",
+                        value = serving?.rsrq?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                        unit = "dB",
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "SINR",
+                        value = serving?.sinr?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                        unit = "dB",
+                        accent = sinrColor(serving?.sinr),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MetricTile("Band", serving?.band ?: "-", modifier = Modifier.weight(1f))
+                    MetricTile("PCI", serving?.pci?.toString() ?: "-", modifier = Modifier.weight(1f))
+                    MetricTile("ARFCN", serving?.arfcn?.toString() ?: "-", modifier = Modifier.weight(1f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "eNB/gNB: ${serving?.enbId ?: "-"}  •  TAC: ${serving?.tac?.ifBlank { "-" } ?: "-"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (t.lock.enabled) {
+                        StatusPill("LOCKED", SignalFair)
+                    }
+                }
+            }
+        }
+
+        // Carrier Aggregation (AT+EDMFAPP)
+        if (ca.active) {
+            item {
+                SectionCard(
+                    title = if (ca.isEndc) "EN-DC Carrier Aggregation" else "Carrier Aggregation",
+                    icon = Icons.Filled.Layers,
+                    trailing = {
+                        StatusPill(
+                            text = if (ca.isCa) "${ca.carrierCount}CC" else "1CC",
+                            color = if (ca.isCa) SignalGood else MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                ) {
+                    if (ca.summary.isNotBlank()) {
+                        Text(
+                            text = ca.summary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile("DL Mod", ca.dlModName ?: "-", modifier = Modifier.weight(1f))
+                        MetricTile("UL Mod", ca.ulModName ?: "-", modifier = Modifier.weight(1f))
+                        MetricTile("Rank / CQI", "R${ca.ri ?: "-"} / ${ca.cqi ?: "-"}", modifier = Modifier.weight(1f))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile("DL/UL MCS", "${ca.dlMcs ?: "-"}/${ca.ulMcs ?: "-"}", modifier = Modifier.weight(1f))
+                        MetricTile("TX Pwr", ca.txPwr?.toString() ?: "-", unit = "dBm", modifier = Modifier.weight(1f))
+                        MetricTile("SCS / PRB", "${ca.scsKhz ?: "-"}k / ${ca.dlPrb ?: "-"}", modifier = Modifier.weight(1f))
+                    }
+                    ca.carriers.forEachIndexed { idx, c ->
+                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${c.role} ${c.band} ${c.dlBwMhz?.let { "${it.toInt()}M" } ?: ""} · PCI ${c.pci ?: "-"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            Text(
+                                text = "${c.rsrp?.let { "%.0f".format(Locale.US, it) } ?: "-"} dBm",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = rsrpColor(c.rsrp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Rolling 60s Rank Index & Modulation Distribution (Efira/NSG style)
+        if (state.rankDistribution.samples > 0 || state.dlModDistribution.samples > 0) {
+            item {
+                val rd = state.rankDistribution
+                SectionCard(
+                    title = "Rank Index & Modulation (60s)",
+                    icon = Icons.Filled.GraphicEq,
+                    trailing = {
+                        if (rd.avgRank != null) {
+                            StatusPill("Avg RI ${String.format(Locale.US, "%.2f", rd.avgRank)}", SignalGood)
+                        }
+                    },
+                ) {
+                    val rankColors = mapOf(
+                        1 to SignalFair,
+                        2 to AccentCyan,
+                        3 to MaterialTheme.colorScheme.primary,
+                        4 to SignalGood,
+                    )
+                    (1..4).forEach { r ->
+                        val pct = rd.pctByRank[r] ?: 0.0
+                        val col = rankColors[r] ?: MaterialTheme.colorScheme.primary
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "R$r (${r}×${r})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.width(64.dp),
+                            )
+                            LinearProgressIndicator(
+                                progress = { (pct / 100.0).toFloat().coerceIn(0f, 1f) },
+                                color = col,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.0f%%", pct),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.width(36.dp),
+                            )
+                        }
+                    }
+                    if (state.dlModDistribution.pctByName.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("DL:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            state.dlModDistribution.pctByName.forEach { (name, pct) ->
+                                StatusPill("$name ${pct.toInt()}%", MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                    if (state.ulModDistribution.pctByName.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("UL:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            state.ulModDistribution.pctByName.forEach { (name, pct) ->
+                                StatusPill("$name ${pct.toInt()}%", MaterialTheme.colorScheme.tertiary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live Signal Trend
+        item {
+            SectionCard(
+                title = "RF Signal Trend",
+                icon = Icons.AutoMirrored.Filled.ShowChart,
+                trailing = {
+                    Text(
+                        "RSRP / SINR",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+            ) {
+                SignalSparkline(samples = state.signalHistory)
+            }
+        }
+
+        // Throughput & WAN IP
+        item {
+            SectionCard(
+                title = "WAN & Traffic",
+                icon = Icons.Filled.Speed,
+                trailing = {
+                    if (t.wanIface.isNotEmpty()) {
+                        StatusPill(t.wanIface, MaterialTheme.colorScheme.primary)
+                    }
+                },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MetricTile(
+                        label = "Download",
+                        value = String.format(Locale.US, "%.2f", t.system.dlMbps),
+                        unit = "Mbps",
+                        accent = SignalGood,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "Upload",
+                        value = String.format(Locale.US, "%.2f", t.system.ulMbps),
+                        unit = "Mbps",
+                        accent = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    text = "IPv4: ${t.ipv4.ifBlank { "-" }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                )
+                if (t.ipv6.isNotBlank()) {
+                    Text(
+                        text = "IPv6: ${t.ipv6}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // System, Thermals & Fan
+        item {
+            SectionCard(
+                title = "System & Thermals",
+                icon = Icons.Filled.DeviceThermostat,
+                trailing = {
+                    val color = when (t.throttling.state) {
+                        "throttling" -> SignalPoor
+                        "warning" -> SignalFair
+                        "normal" -> SignalGood
+                        else -> MaterialTheme.colorScheme.outline
+                    }
+                    StatusPill(t.throttling.state.uppercase(), color)
+                },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MetricTile(
+                        label = "Peak Temp",
+                        value = peakTemp?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                        unit = "°C",
+                        accent = when {
+                            peakTemp == null -> MaterialTheme.colorScheme.onSurface
+                            peakTemp >= 85.0 -> SignalPoor
+                            peakTemp >= 70.0 -> SignalFair
+                            else -> SignalGood
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "Fan",
+                        value = t.fanRpm?.toString() ?: t.fanGear?.let { "G$it" } ?: "-",
+                        unit = if (t.fanRpm != null) "RPM" else "",
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "CPU / RAM",
+                        value = "${t.system.cpuPct?.toInt() ?: "-"}%/${t.system.memPct?.toInt() ?: "-"}%",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        // Active & Neighbor Cells
+        if (t.cells.isNotEmpty()) {
+            item {
+                SectionCard(
+                    title = "Detected Cells (${t.cells.size})",
+                    icon = Icons.Filled.NetworkCheck,
+                ) {
+                    t.cells.take(8).forEachIndexed { idx, cell ->
+                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "${cell.band}  PCI ${cell.pci ?: "-"}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (cell.isServing) FontWeight.Bold else FontWeight.Normal,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    if (cell.isServing) {
+                                        StatusPill("SERVING", MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                                Text(
+                                    text = "ARFCN ${cell.arfcn ?: "-"}  •  ${cell.ratName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "${cell.rsrp?.let { "%.0f".format(Locale.US, it) } ?: "-"} dBm",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = rsrpColor(cell.rsrp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = "SINR ${cell.sinr?.let { "%.1f".format(Locale.US, it) } ?: "-"} dB",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quick Shortcuts + Device Info
+        item {
+            SectionCard(title = "Quick Tools", icon = Icons.Filled.Info) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AssistChip(
+                        onClick = { onNavigate(Destination.SPEEDTEST) },
+                        label = { Text("Speedtest") },
+                        leadingIcon = { Icon(Icons.Filled.Speed, null) },
+                    )
+                    AssistChip(
+                        onClick = { onNavigate(Destination.ESIM) },
+                        label = { Text("eSIM") },
+                        leadingIcon = { Icon(Icons.Filled.SimCard, null) },
+                    )
+                    AssistChip(
+                        onClick = { onNavigate(Destination.ANTENNA) },
+                        label = { Text("Antenna & MIMO") },
+                        leadingIcon = { Icon(Icons.Filled.SettingsInputAntenna, null) },
+                    )
+                    AssistChip(
+                        onClick = { onNavigate(Destination.COMMS) },
+                        label = { Text("SMS / USSD") },
+                        leadingIcon = { Icon(Icons.Filled.Sms, null) },
+                    )
+                    AssistChip(
+                        onClick = { onNavigate(Destination.HARDWARE) },
+                        label = { Text("Fan & Diag") },
+                        leadingIcon = { Icon(Icons.Filled.Memory, null) },
+                    )
+                }
+                if (t.firmwareVersion.isNotBlank() || t.uptimeSec != null) {
+                    val upStr = t.uptimeSec?.let { s -> "${s / 3600}h ${(s % 3600) / 60}m" } ?: "-"
+                    Text(
+                        text = "FW: ${t.firmwareVersion.ifBlank { "-" }}  •  Uptime: $upStr",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}

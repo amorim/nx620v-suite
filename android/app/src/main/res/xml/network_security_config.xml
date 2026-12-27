@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- TP-Link NX620v admin HTTP API runs over cleartext LAN HTTP (e.g. 192.168.1.1 / 192.168.91.1) -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
