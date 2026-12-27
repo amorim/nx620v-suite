@@ -534,7 +534,19 @@ static int pid_is_nx_netload(pid_t pid) {
     /* Match only argv[0] basename before the first NUL */
     const char *base = strrchr(target, '/');
     base = base ? base + 1 : target;
-    return strncmp(base, "nx_netload", 10) == 0 && (base[10] == '\0' || base[10] == '_');
+    if (strncmp(base, "nx_netload", 10) == 0 && (base[10] == '\0' || base[10] == '_')) {
+        return 1;
+    }
+    /* Exact /proc/<pid>/comm fallback (also handles QEMU binfmt wrappers) */
+    snprintf(path, sizeof(path), "/proc/%d/comm", (int)pid);
+    fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    n = read(fd, target, sizeof(target) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    target[n] = '\0';
+    target[strcspn(target, "\r\n")] = '\0';
+    return strcmp(target, "nx_netload") == 0;
 }
 
 static void release_lockdir(void) {
@@ -607,7 +619,7 @@ static int resolve_target(void) {
     }
     if (rc != 0 || !res) {
         char eb[192];
-        snprintf(eb, sizeof(eb), "DNS failed for %s: %s", g_parsed_url.host, gai_strerror(rc));
+        snprintf(eb, sizeof(eb), "DNS failed for %.120s: %.48s", g_parsed_url.host, gai_strerror(rc));
         set_error_msg(eb);
         return -1;
     }
@@ -890,7 +902,7 @@ static void *worker_fn(void *arg) {
         (void)sscanf(hdr, "HTTP/%*d.%*d %d", &status_code);
         if (status_code < 200 || status_code >= 300) {
             char eb[192];
-            snprintf(eb, sizeof(eb), "HTTP %d from %s", status_code, g_parsed_url.host);
+            snprintf(eb, sizeof(eb), "HTTP %d from %.160s", status_code, g_parsed_url.host);
             set_error_msg(eb);
             conn_close(&conn);
             atomic_fetch_add(&g_errors, 1);
