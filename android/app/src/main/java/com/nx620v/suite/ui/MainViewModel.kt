@@ -777,8 +777,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         autoChannel: Boolean? = null,
         bandwidth: String? = null,
         securityMode: String? = null,
-    ) = runAction("Update Wi-Fi", refreshAfter = false, afterAction = { refreshWifiSuspend() }) {
-        wifiRepo.updateSsid(iface, ssid, password, hidden, channel, autoChannel, bandwidth, securityMode)
+    ) {
+        val snap = _state.value
+        val is5g = iface == "rai0"
+        val cur160 = is5g && (snap.wifi.driver5g.is160Mhz || snap.wifi.base2.active)
+        val fallbackCh = snap.wifi.driver5g.channel?.takeIf { it in WifiRepository.VALID_160_CHANNELS }
+            ?: snap.config.wifi160Channel.takeIf { it in WifiRepository.VALID_160_CHANNELS }
+            ?: 36
+        val autoPoll160 = is5g && (cur160 || bandwidth == "160MHz")
+        runAction(
+            "Update Wi-Fi",
+            refreshAfter = false,
+            afterAction = {
+                refreshWifiSuspend()
+                if (autoPoll160) startWifi160AutoPoll()
+            },
+        ) {
+            wifiRepo.updateSsid(
+                iface = iface,
+                ssid = ssid,
+                password = password,
+                hidden = hidden,
+                channel = channel,
+                autoChannel = autoChannel,
+                bandwidth = bandwidth,
+                securityMode = securityMode,
+                currently160Mhz = cur160,
+                fallback160Channel = fallbackCh,
+            )
+        }
     }
 
     fun runSiteSurvey(iface: String) {

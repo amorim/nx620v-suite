@@ -137,7 +137,11 @@ class WifiRepository(
      * - Runs legal post-CAC DFS T4 priming (PhyChannel 80M->160M) per 160 MHz block (cen50/cen114)
      * - Detached background execution survives Wi-Fi reconnection safely.
      */
-    fun apply160MhzAutonomous(channel: Int, forceReprime: Boolean = false): WifiBase2Status {
+    fun apply160MhzAutonomous(
+        channel: Int,
+        forceReprime: Boolean = false,
+        waitCos: Boolean = false,
+    ): WifiBase2Status {
         require(channel in VALID_160_CHANNELS) {
             "Channel $channel does not support 160 MHz (use 36-64 or 100-128)"
         }
@@ -150,6 +154,12 @@ class WifiRepository(
         }
         val extCha = if (channel in setOf(36, 44, 52, 60, 100, 108, 116, 124)) 1 else 3
         val fp = if (forceReprime) "1" else "0"
+        val wc = if (waitCos) "1" else "0"
+        val preMd5 = if (waitCos) {
+            readDat5gMd5()
+        } else {
+            ""
+        }
 
         val script = """
             #!/bin/sh
@@ -161,6 +171,8 @@ class WifiRepository(
             CEN80=$cen80
             EXT_CHA=$extCha
             FORCE_REPRIME=$fp
+            WAIT_COS=$wc
+            PRE_MD5="$preMd5"
             MISC_DIR="$MISC_RO_DIR"
             MISC_BAK="$MISC_RO_BACKUP"
             E2P_FILE="$EEPROM_5G_FILE"
@@ -170,6 +182,7 @@ class WifiRepository(
             PRIMED_FLAG="$T4_PRIMED_FLAG"
             PRIMED_BLK_FLAG="${T4_PRIMED_FLAG}_cen$cen160"
             STATUS_FILE="$STATUS_160_FILE"
+            CANCEL_FILE="$CANCEL_160_FILE"
             LOCK_DIR="$LOCK_160_DIR"
 
             if [ -d "${'$'}LOCK_DIR" ]; then
@@ -221,6 +234,37 @@ class WifiRepository(
                 /sbin/ifconfig rai0 up 2>/dev/null || true
                 for ifc in ${'$'}1; do [ "${'$'}ifc" = "rai0" ] && continue; /sbin/ifconfig "${'$'}ifc" up 2>/dev/null || true; done
             }
+
+            rm -f "${'$'}CANCEL_FILE"
+            set_status "STARTING" "ch=${'$'}TARGET_CH"
+
+            if [ "${'$'}WAIT_COS" = "1" ]; then
+                set_status "WAITING_TR181" "Waiting for cos to write 5 GHz config"
+                i=0
+                changed=0
+                while [ "${'$'}i" -lt 10 ]; do
+                    if [ -f "${'$'}CANCEL_FILE" ]; then
+                        set_status "CANCELLED" "TR-181 update aborted"
+                        exit 0
+                    fi
+                    cur_md5=${'$'}(md5sum "${'$'}DAT_FILE" 2>/dev/null | awk '{print ${'$'}1}')
+                    if [ -n "${'$'}PRE_MD5" ] && [ -n "${'$'}cur_md5" ] && [ "${'$'}cur_md5" != "${'$'}PRE_MD5" ]; then
+                        changed=1
+                        break
+                    fi
+                    sleep 1
+                    i=${'$'}((i + 1))
+                done
+                if [ "${'$'}changed" = "1" ]; then
+                    sleep 6
+                else
+                    sleep 2
+                fi
+                if [ -f "${'$'}CANCEL_FILE" ]; then
+                    set_status "CANCELLED" "TR-181 update aborted"
+                    exit 0
+                fi
+            fi
 
             set_status "MOUNTING_TMPFS" "Mounting 2M tmpfs in RAM"
             if mount | grep -q "tmpfs on ${'$'}MISC_DIR" && [ ! -f "${'$'}E2P_ORIG" ]; then
@@ -314,22 +358,44 @@ class WifiRepository(
         return WifiBase2Status(
             active = false,
             applying = true,
-            state = "PRIMING_T4",
-            detail = "Autonomous 160 MHz E1/T4 dispatched for ch $channel (~65-90s DFS CAC)",
+            state = if (waitCos) "WAITING_TR181" else "PRIMING_T4",
+            detail = if (waitCos) {
+                "Waiting for TR-181 commit before re-applying 160 MHz on ch $channel"
+            } else {
+                "Autonomous 160 MHz E1/T4 dispatched for ch $channel (~65-90s DFS CAC)"
+            },
             calibrationMode = "T4",
             tmpfsMounted = true,
         )
     }
 
+    private fun readDat5gMd5(): String {
+        val raw = runCatching {
+            ssh.runShell("md5sum $DAT_5G_PATH 2>/dev/null | awk '{print \$1}'", timeoutMs = 8_000L, retry = true)
+        }.getOrDefault("")
+        return raw.trim().replace(Regex("[^0-9a-fA-F]"), "")
+    }
+
+    private fun cancelPending160Script() {
+        runCatching { ssh.runShell("touch $CANCEL_160_FILE", timeoutMs = 6_000L) }
+    }
+
     /**
      * Reverts the RAM tmpfs EEPROM overlay and restores stock 5 GHz 4x4 80 MHz cleanly.
      */
-    fun revert160MhzStock(): String {
+    fun revert160MhzStock(waitCos: Boolean = false): String {
+        val wc = if (waitCos) "1" else "0"
+        val preMd5 = if (waitCos) readDat5gMd5() else ""
         val script = """
             #!/bin/sh
             trap '' HUP
             PATH=/usr/sbin:/sbin:/usr/bin:/bin
             export PATH
+            WAIT_COS=$wc
+            PRE_MD5="$preMd5"
+            DAT_FILE="$DAT_5G_PATH"
+            STATUS_FILE="$STATUS_160_FILE"
+            CANCEL_FILE="$CANCEL_160_FILE"
             LOCK_DIR="$LOCK_160_DIR"
             if [ -d "${'$'}LOCK_DIR" ]; then
                 OLD_PID=${'$'}(cat "${'$'}LOCK_DIR/pid" 2>/dev/null || echo "")
@@ -341,13 +407,38 @@ class WifiRepository(
             mkdir -p "${'$'}LOCK_DIR" || exit 1
             echo ${'$'}${'$'} > "${'$'}LOCK_DIR/pid"
             trap 'rm -rf "${'$'}LOCK_DIR"' EXIT INT TERM
+            rm -f "${'$'}CANCEL_FILE"
+            if [ "${'$'}WAIT_COS" = "1" ]; then
+                i=0
+                changed=0
+                while [ "${'$'}i" -lt 8 ]; do
+                    if [ -f "${'$'}CANCEL_FILE" ]; then
+                        exit 0
+                    fi
+                    cur_md5=${'$'}(md5sum "${'$'}DAT_FILE" 2>/dev/null | awk '{print ${'$'}1}')
+                    if [ -n "${'$'}PRE_MD5" ] && [ -n "${'$'}cur_md5" ] && [ "${'$'}cur_md5" != "${'$'}PRE_MD5" ]; then
+                        changed=1
+                        break
+                    fi
+                    sleep 1
+                    i=${'$'}((i + 1))
+                done
+                if [ "${'$'}changed" = "1" ]; then
+                    sleep 5
+                else
+                    sleep 2
+                fi
+                if [ -f "${'$'}CANCEL_FILE" ]; then
+                    exit 0
+                fi
+            fi
             if mount | grep -q "tmpfs on $MISC_RO_DIR"; then
                 umount $MISC_RO_DIR 2>/dev/null || true
             fi
             if ! mount | grep -q "tmpfs on $MISC_RO_DIR"; then
                 rm -rf $MISC_RO_BACKUP
             fi
-            rm -f $T4_PRIMED_FLAG ${T4_PRIMED_FLAG}_cen50 ${T4_PRIMED_FLAG}_cen114 $E0_PRIMED_CEN50_FLAG $E0_PRIMED_CEN114_FLAG $DAT_5G_BASE $STATUS_160_FILE
+            rm -f $T4_PRIMED_FLAG ${T4_PRIMED_FLAG}_cen50 ${T4_PRIMED_FLAG}_cen114 $E0_PRIMED_CEN50_FLAG $E0_PRIMED_CEN114_FLAG $DAT_5G_BASE $STATUS_160_FILE $CANCEL_160_FILE
             sed -i 's/^DisableCalFree=.*/DisableCalFree=0/' $DAT_5G_PATH 2>/dev/null || true
             sed -i 's/^HT_TxStream=.*/HT_TxStream=4/' $DAT_5G_PATH 2>/dev/null || true
             sed -i 's/^HT_RxStream=.*/HT_RxStream=4/' $DAT_5G_PATH 2>/dev/null || true
@@ -410,11 +501,17 @@ class WifiRepository(
         autoChannel: Boolean? = null,
         bandwidth: String? = null,
         securityMode: String? = null,
+        currently160Mhz: Boolean = false,
+        fallback160Channel: Int = 36,
     ): String {
         val cleanSsid = ssid.trim()
         val ssidBytes = cleanSsid.toByteArray(Charsets.UTF_8).size
         require(ssidBytes in 1..32) { "SSID must be 1-32 bytes (UTF-8)" }
-        val stack = if (iface == "rai0") "2,0,0,0,0,0" else "1,0,0,0,0,0"
+        val is5g = iface == "rai0"
+        val want160 = is5g && (bandwidth == "160MHz" || (bandwidth.isNullOrBlank() && currently160Mhz))
+        val wantLeave160 = is5g && currently160Mhz && !bandwidth.isNullOrBlank() && bandwidth != "160MHz"
+
+        val stack = if (is5g) "2,0,0,0,0,0" else "1,0,0,0,0,0"
         val payload = linkedMapOf(
             "stack" to stack,
             "primarySSID" to cleanSsid,
@@ -424,20 +521,80 @@ class WifiRepository(
             require(password.length in 8..63) { "Wi-Fi password must be 8-63 characters" }
             payload["primaryPSK"] = password
         }
-        if (autoChannel != null) {
-            payload["autoChannel"] = if (autoChannel) "1" else "0"
-        }
-        if (channel != null && autoChannel != true) {
-            payload["channel"] = channel.toString()
-        }
-        if (!bandwidth.isNullOrBlank()) {
-            payload["bandwidth"] = if (bandwidth == "160MHz") "80MHz" else bandwidth
+        val target160Channel = if (want160) {
+            val ch = if (autoChannel == true || channel == null) {
+                if (fallback160Channel in VALID_160_CHANNELS) fallback160Channel else 36
+            } else {
+                channel
+            }
+            require(ch in VALID_160_CHANNELS) {
+                "Channel $ch does not support 160 MHz (use 36-64 or 100-128)"
+            }
+            payload["autoChannel"] = "0"
+            payload["channel"] = ch.toString()
+            payload["bandwidth"] = "80MHz"
+            ch
+        } else {
+            if (autoChannel != null) {
+                payload["autoChannel"] = if (autoChannel) "1" else "0"
+            }
+            if (channel != null && autoChannel != true) {
+                payload["channel"] = channel.toString()
+            }
+            if (!bandwidth.isNullOrBlank()) {
+                payload["bandwidth"] = bandwidth
+            }
+            null
         }
         if (!securityMode.isNullOrBlank()) {
             payload["primaryModeEnabled"] = securityMode
         }
-        val res = api.dm("DEV2_ADT_WIFI_COMMON", "so", payload)
-        if (!res.success) error("Wi-Fi config rejected (err=${res.errorCode ?: -1})")
+
+        // Schedule the autonomous RAM script BEFORE TR-181 so it survives rai0 restart over Wi-Fi.
+        var scheduledScript = false
+        if (want160 && target160Channel != null) {
+            apply160MhzAutonomous(channel = target160Channel, forceReprime = false, waitCos = true)
+            scheduledScript = true
+        } else if (wantLeave160) {
+            revert160MhzStock(waitCos = true)
+            scheduledScript = true
+        }
+
+        var dmAttempted = false
+        val res = try {
+            api.withSession {
+                dmAttempted = true
+                api.dm("DEV2_ADT_WIFI_COMMON", "so", payload)
+            }
+        } catch (exc: java.io.IOException) {
+            if (scheduledScript && dmAttempted) {
+                return if (want160) {
+                    "Wi-Fi saved; re-applying 160 MHz on ch $target160Channel (radio restarting)"
+                } else {
+                    "Wi-Fi saved; reverting 5 GHz to $bandwidth (radio restarting)"
+                }
+            }
+            if (scheduledScript) cancelPending160Script()
+            throw exc
+        } catch (exc: Throwable) {
+            if (scheduledScript) cancelPending160Script()
+            throw exc
+        }
+        if (!res.success) {
+            if (scheduledScript) cancelPending160Script()
+            error("Wi-Fi config rejected (err=${res.errorCode ?: -1})")
+        }
+        if (want160) {
+            runCatching {
+                api.withSession {
+                    api.dm("DEV2_WIFI_RADIO", "so", mapOf("stack" to stack, "IEEE80211hEnabled" to "1"))
+                }
+            }
+            return "Wi-Fi updated; re-applying 160 MHz on ch $target160Channel"
+        }
+        if (wantLeave160) {
+            return "Wi-Fi updated; reverting 5 GHz to $bandwidth"
+        }
         return "Wi-Fi config updated (err=${res.errorCode ?: 0})"
     }
 
@@ -466,6 +623,7 @@ class WifiRepository(
         private const val APPLY_SCRIPT_PATH = "/tmp/nx620v_apply_160.sh"
         private const val REVERT_SCRIPT_PATH = "/tmp/nx620v_revert_160.sh"
         private const val STATUS_160_FILE = "/tmp/nx620v_160.status"
+        private const val CANCEL_160_FILE = "/tmp/nx620v_160.cancel"
         private const val LOCK_160_DIR = "/tmp/nx620v_160.lockdir"
 
         private fun buildRadioFromDat(iface: String, datRaw: String, isUp: Boolean, drv5: Driver5gInfo?): WifiRadioInfo {

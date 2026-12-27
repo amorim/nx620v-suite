@@ -73,11 +73,15 @@ fun WifiScreen(
         var hidden by remember(radio.iface) { mutableStateOf(radio.hidden) }
         var autoCh by remember(radio.iface) { mutableStateOf(radio.autoChannel) }
         var chText by remember(radio.iface) { mutableStateOf(radio.channel?.toString().orEmpty()) }
+        val is5g = radio.iface == "rai0"
+        val is5g160Active = is5g && (drv5.is160Mhz || b2.active || radio.bandwidth == "160MHz")
         var bw by remember(radio.iface) {
-            val initBw = radio.bandwidth.ifBlank { if (radio.iface == "rai0") "80MHz" else "40MHz" }
-            mutableStateOf(if (initBw == "160MHz") "80MHz" else initBw)
+            val initBw = radio.bandwidth.ifBlank { if (is5g) "80MHz" else "40MHz" }
+            mutableStateOf(if (is5g160Active) "160MHz" else initBw)
         }
-        val bwChoices = if (radio.iface == "rai0") listOf("20MHz", "40MHz", "80MHz") else listOf("20MHz", "40MHz")
+        val bwChoices = if (is5g) listOf("20MHz", "40MHz", "80MHz", "160MHz") else listOf("20MHz", "40MHz")
+        val parsedCh = if (!autoCh) chText.toIntOrNull() else null
+        val invalid160Ch = is5g && bw == "160MHz" && !autoCh && parsedCh !in WifiRepository.VALID_160_CHANNELS
         AlertDialog(
             onDismissRequest = { editingRadio = null },
             title = { Text("Edit ${radio.band} Radio") },
@@ -115,6 +119,17 @@ fun WifiScreen(
                             FilterChip(selected = bw == opt, onClick = { bw = opt }, label = { Text(opt) })
                         }
                     }
+                    if (is5g && bw == "160MHz") {
+                        Text(
+                            if (invalid160Ch) {
+                                "160 MHz requires channel 36-64 or 100-128."
+                            } else {
+                                "TR-181 stores 80MHz and the router re-applies the 160 MHz RAM patch automatically after restart."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (invalid160Ch) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -127,18 +142,21 @@ fun WifiScreen(
             },
             dismissButton = { TextButton(onClick = { editingRadio = null }) { Text("Cancel") } },
             confirmButton = {
-                Button(onClick = {
-                    vm.updateWifiSsid(
-                        iface = radio.iface,
-                        ssid = ssid,
-                        password = password.ifBlank { null },
-                        hidden = hidden,
-                        channel = if (!autoCh) chText.toIntOrNull() else null,
-                        autoChannel = autoCh,
-                        bandwidth = bw,
-                    )
-                    editingRadio = null
-                }) { Text("Save") }
+                Button(
+                    enabled = !invalid160Ch,
+                    onClick = {
+                        vm.updateWifiSsid(
+                            iface = radio.iface,
+                            ssid = ssid,
+                            password = password.ifBlank { null },
+                            hidden = hidden,
+                            channel = if (!autoCh) parsedCh else null,
+                            autoChannel = autoCh,
+                            bandwidth = bw,
+                        )
+                        editingRadio = null
+                    },
+                ) { Text("Save") }
             },
         )
     }
