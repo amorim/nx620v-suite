@@ -66,8 +66,18 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMGR=$(find "${SDK_DIR}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "${SDKMGR}" ]; then
+            yes | "${SDKMGR}" --sdk_root="${SDK_DIR}" --licenses >/dev/null 2>&1 || true
+            echo "Accepted Android SDK licenses using ${SDKMGR}"
+          else
+            echo "sdkmanager not found under ${SDK_DIR}; relying on pre-accepted runner licenses"
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
