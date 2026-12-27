@@ -429,6 +429,7 @@ export interface AppUpdateInfo {
   release_url: string;
   release_notes: string;
   published_at: string;
+  apk_asset?: { name: string; size?: number | null; download_url?: string | null } | null;
   checked_at: number;
   error?: string;
 }
@@ -696,4 +697,57 @@ export interface SpeedtestStatusData {
   detected_lan?: DetectedLanInfo | null;
   running: boolean;
   active: SpeedtestActiveState | null;
+}
+
+export interface NetloadServerItem {
+  code: string;
+  city: string;
+  country: string;
+  iso: string;
+  ip: string;
+  region: string;
+  label: string;
+  url: string;
+}
+
+export interface NetloadRegionGroup {
+  slug: string;
+  name: string;
+  servers: NetloadServerItem[];
+}
+
+export interface NetloadState {
+  running: boolean;
+  paused: boolean;
+  status: 'idle' | 'running' | 'paused' | 'finished' | 'stopped' | 'error' | string;
+  run_id: string;
+  pid: number;
+  server_code: string;
+  server_label: string;
+  server_ip: string;
+  url: string;
+  iface: string;
+  threads: number;
+  active_threads: number;
+  rate_limit_mbps: number;
+  duration_sec: number;
+  elapsed_sec: number;
+  remaining_sec: number;
+  target_bytes: number;
+  total_bytes: number;
+  current_mbps: number;
+  avg_mbps: number;
+  peak_mbps: number;
+  ping_ms: number | null;
+  jitter_ms: number | null;
+  ping_sent: number;
+  ping_ok: number;
+  packet_loss_pct: number;
+  errors: number;
+  reconnects: number;
+  started_at: number;
+  updated_at: number;
+  error_msg: string;
+  history: number[];
+  already_running?: boolean;
 }

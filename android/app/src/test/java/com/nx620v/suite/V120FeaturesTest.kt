@@ -2,6 +2,7 @@ package com.nx620v.suite
 
 import com.nx620v.suite.core.BootProfileDetector
 import com.nx620v.suite.data.CommandCatalogs
+import com.nx620v.suite.data.NetloadRepository
 import com.nx620v.suite.data.OoklaServer
 import com.nx620v.suite.data.SavedBootProfile
 import com.nx620v.suite.data.SpeedtestRepository
@@ -22,11 +23,19 @@ class V120FeaturesTest {
 
     @Test
     fun commandCatalogsFilterAndDangerDetection() {
+        assertTrue(CommandCatalogs.AT_CATALOG.size >= 300)
+        assertTrue(CommandCatalogs.SSH_CATALOG.size >= 200)
+        assertTrue(CommandCatalogs.TR181_CATALOG.size >= 40)
+        assertTrue(CommandCatalogs.ESBP_CATALOG.size >= 20)
+
         val srs = CommandCatalogs.filter(CommandCatalogs.AT_CATALOG, "SRS_TXPORTSWITCH")
         assertTrue(srs.any { "SBP_UE_CAP_SRS_TXPORTSWITCH" in it.cmd })
 
         val txp = CommandCatalogs.filter(CommandCatalogs.SSH_CATALOG, "PowerDropCtrl")
         assertTrue(txp.isNotEmpty())
+
+        val mobileCli = CommandCatalogs.filter(CommandCatalogs.SSH_CATALOG, "get_all_stat", categoryPrefix = "mobile_cli")
+        assertTrue(mobileCli.isNotEmpty())
 
         val tr = CommandCatalogs.filter(CommandCatalogs.TR181_CATALOG, "WIFI_RADIO")
         assertTrue(tr.any { it.cmd == "DEV2_WIFI_RADIO" })
@@ -182,5 +191,109 @@ class V120FeaturesTest {
         assertTrue("primary.profm" in entries)
         assertEquals(ZipEntry.STORED, entries["primary.prof"]!!.first)
         assertEquals(ZipEntry.STORED, entries["primary.profm"]!!.first)
+    }
+
+    @Test
+    fun netloadCatalogStatusParsingAndControlSpec() {
+        assertEquals(63, NetloadRepository.SERVERS.size)
+        val sao = NetloadRepository.findServer("sao")
+        assertEquals("sao", sao.code)
+        assertEquals("138.199.4.1", sao.ip)
+        assertEquals("sao", NetloadRepository.findServer("unknown").code)
+
+        val aliveRaw = """
+            ALIVE=1
+            {"run_id":"nl_42","pid":777,"status":"running","server_code":"sao","threads":8,"active_threads":8,"current_mbps":450.5,"peak_mbps":480.0,"history":[350.0,450.5]}
+        """.trimIndent()
+        val live = NetloadRepository.parseRouterStatus(aliveRaw)
+        assertTrue(live.running)
+        assertFalse(live.paused)
+        assertEquals("running", live.status)
+        assertEquals("nl_42", live.runId)
+        assertEquals(listOf(350.0, 450.5), live.history)
+
+        // Process dead (ALIVE=0) -> normalizes stale running state to stopped
+        val dead = NetloadRepository.parseRouterStatus(aliveRaw.replace("ALIVE=1", "ALIVE=0"))
+        assertFalse(dead.running)
+        assertEquals("stopped", dead.status)
+        assertEquals(0, dead.activeThreads)
+        assertEquals(0.0, dead.currentMbps, 0.001)
+
+        val spec = NetloadRepository.buildControlSpec(pause = true, rateMbps = 100.0, threads = 16, extendSec = 600L)
+        assertEquals("pause=1;rate_mbps=100.00;threads=16;extend_sec=600", spec)
+
+        // Null error_msg must not become literal "null"
+        val nullErr = NetloadRepository.parseRouterStatus("""ALIVE=0
+{"status":"error","error_msg":null,"history":[10.0,null]}""")
+        assertEquals("", nullErr.errorMsg)
+        assertEquals(listOf(10.0), nullErr.history)
+
+        // validateCustomUrl blocks CRLF, private/loopback IPs, userinfo, and non-HTTP schemes
+        assertEquals("https://example.com/file.bin", NetloadRepository.validateCustomUrl("https://example.com/file.bin").first)
+        for (bad in listOf(
+            "https://example.com/\r\nX-Test: 1",
+            "http://127.0.0.1/file",
+            "http://192.168.1.1/file",
+            "http://localhost/file",
+            "https://user:pass@example.com/file",
+            "ftp://example.com/file",
+        )) {
+            var threw = false
+            try {
+                NetloadRepository.validateCustomUrl(bad)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected reject for $bad", threw)
+        }
+    }
+
+    @Test
+    fun securityBlacklistsCatalogInvariantsAndCsvBom() {
+        // SshBridge AT+EGMC hang blacklist catches quotes, single quotes, unquoted, and chained commands
+        for (bad in listOf(
+            """AT+EGMC=0,"mpr_ctrl"""",
+            "AT+EGMC=0,'mpr_ctrl'",
+            "AT+EGMC=0, mpr_ctrl",
+            """AT+ECELL;+EGMC=0,"mpr_ctrl"""",
+            """AT+EGMC=0,"EndcMaxPwr"""",
+        )) {
+            assertTrue("Expected blocked AT: $bad", com.nx620v.suite.core.SshBridge.isBlockedAtCommand(bad))
+        }
+        assertFalse(com.nx620v.suite.core.SshBridge.isBlockedAtCommand("""AT+EGMC=0,"nr_lpwr""""))
+
+        // 2.4 GHz iwpriv commands must target ra0, not rai0
+        val bad24 = com.nx620v.suite.data.CommandCatalogs.SSH_CATALOG.filter { entry ->
+            entry.cmd.startsWith("iwpriv rai0 set ") &&
+                listOf("HtBssCoex=", "ShortSlot=", "CountryRegion=").any { it in entry.cmd }
+        }
+        assertTrue("2.4 GHz iwpriv commands must use ra0: ${bad24.map { it.cmd }}", bad24.isEmpty())
+
+        // No duplicate commands in catalogs
+        assertEquals(
+            com.nx620v.suite.data.CommandCatalogs.AT_CATALOG.size,
+            com.nx620v.suite.data.CommandCatalogs.AT_CATALOG.map { it.cmd }.toSet().size,
+        )
+        assertEquals(
+            com.nx620v.suite.data.CommandCatalogs.SSH_CATALOG.size,
+            com.nx620v.suite.data.CommandCatalogs.SSH_CATALOG.map { it.cmd }.toSet().size,
+        )
+
+        // Parameterized dangerous AT commands caught by fallback
+        assertTrue(com.nx620v.suite.data.CommandCatalogs.isDangerous("""AT+ECLCK="SC",0,"1234"""", emptyList()))
+        assertTrue(com.nx620v.suite.data.CommandCatalogs.isDangerous("AT+CGLA=1,4,\"00A4\"", emptyList()))
+
+        // CSV with UTF-8 BOM parses properly
+        val bomCsv = "\uFEFFid,sponsor,name,country,cc,host\n30306,\"Vivo Fibra\",\"São Paulo\",Brazil,BR,sp.vivo.com:8080\n"
+        val parsed = com.nx620v.suite.data.SpeedtestRepository.parseServersCsv(bomCsv)
+        assertEquals(1, parsed.size)
+        assertEquals(30306, parsed[0].id)
+
+        // AppUpdater.parseVersionCode anchored and bounded
+        assertEquals(10201, AppUpdater.parseVersionCode("v1.2.1"))
+        assertEquals(10300, AppUpdater.parseVersionCode("v1.3"))
+        assertEquals(0, AppUpdater.parseVersionCode("v1.2.100"))
+        assertEquals(0, AppUpdater.parseVersionCode("foo-2026.12.27-v1.3.0"))
+        assertNull(AppUpdater.parseGitHubReleaseJson("""{"tag_name":"v1.3.0","body":null,"assets":[{"name":"a.apk","browser_download_url":"http://insecure/a.apk","size":123}]}"""))
     }
 }

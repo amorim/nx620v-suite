@@ -193,7 +193,7 @@ fun UpdateBanner(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.weight(1f),
                     )
-                    status.release?.releaseUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    status.release?.releaseUrl?.takeIf { it.startsWith("https://", ignoreCase = true) }?.let { url ->
                         TextButton(
                             onClick = {
                                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -238,7 +238,7 @@ fun ReleaseNotesDialog(
             }
         },
         dismissButton = {
-            if (release.releaseUrl.isNotBlank()) {
+            if (release.releaseUrl.startsWith("https://", ignoreCase = true)) {
                 TextButton(
                     onClick = {
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.releaseUrl))) }

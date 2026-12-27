@@ -471,11 +471,16 @@ class WifiRepository(
      */
     fun setTxPowerLive(iface: String, percent: Int): WifiTxPowerLiveResult {
         require(iface in setOf("ra0", "rai0")) { "Invalid Wi-Fi interface: $iface" }
-        val pct = percent.coerceIn(10, 100)
+        val pct = percent.coerceIn(1, 100)
         val mark = "NXTXP_${UUID.randomUUID().toString().take(6)}"
         val cmd = """
-            _f=""; read -r _f < /sys/class/net/$iface/flags 2>/dev/null
-            if [ ${'$'}(( ${'$'}{_f:-0} & 1 )) -eq 0 ]; then echo "__IF_DOWN__"; exit 0; fi
+            _o=""; _c=""; _f=""
+            read -r _o < /sys/class/net/$iface/operstate 2>/dev/null
+            read -r _c < /sys/class/net/$iface/carrier 2>/dev/null
+            read -r _f < /sys/class/net/$iface/flags 2>/dev/null
+            if [ ${'$'}(( ${'$'}{_f:-0} & 1 )) -eq 0 ] || [ "${'$'}_o" = "down" ] || { [ "${'$'}_o" != "up" ] && [ "${'$'}_c" != "1" ]; }; then
+                echo "__IF_DOWN__"; exit 0
+            fi
             /usr/sbin/iwpriv $iface set PercentageCtrl=1 2>&1
             /usr/sbin/iwpriv $iface set PowerDropCtrl=$pct 2>&1
             /usr/sbin/iwpriv $iface set TxPower=$pct 2>&1
@@ -487,20 +492,20 @@ class WifiRepository(
         """.trimIndent()
         val out = ssh.runShell(cmd, timeoutMs = 12_000L)
         if ("__IF_DOWN__" in out) {
-            error("Radio $iface is disabled (IFF_DOWN)")
+            error("Radio $iface is disabled (DOWN)")
         }
         val preInfo = out.substringBefore("__TXP_INFO__")
         if (Regex("Invalid|not found|No such device|Error|failed", RegexOption.IGNORE_CASE).containsMatchIn(preInfo)) {
             error("TxPower live rejected: ${preInfo.trim()}")
         }
         val infoChunk = out.substringAfter("__TXP_INFO__", "").let {
-            if (mark in it) it.substringAfterLast(mark) else it
+            if (mark in it) it.substringAfterLast(mark) else ""
         }
         val (pctEn, dropDbm) = parseTxPowerInfo(infoChunk)
-        val msg = if (dropDbm != null) {
-            "$iface Live TxP → $pct% (Power Drop ${dropDbm} dB)"
-        } else {
-            "$iface Live TxP → $pct%"
+        val msg = buildString {
+            append("$iface Live TxP → $pct%")
+            if (dropDbm != null) append(" (Power Drop ${dropDbm} dB)")
+            if (pctEn == false) append(" · Percentage: Disable")
         }
         return WifiTxPowerLiveResult(
             iface = iface,

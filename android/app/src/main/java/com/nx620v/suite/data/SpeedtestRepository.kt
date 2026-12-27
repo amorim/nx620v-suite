@@ -66,13 +66,15 @@ class SpeedtestRepository(
         }
     }
 
-    fun syncServersCatalog(force: Boolean = false): List<OoklaServer> {
+    private val catalogSyncLock = Any()
+
+    fun syncServersCatalog(force: Boolean = false): List<OoklaServer> = synchronized(catalogSyncLock) {
         val file = serversCsvFile
         val needDownload = force || !file.isFile || (System.currentTimeMillis() - file.lastModified()) > CATALOG_TTL_MS
         if (needDownload) {
             val req = Request.Builder()
                 .url(SERVERS_CSV_URL)
-                .header("User-Agent", "nx620v-suite/1.2.0")
+                .header("User-Agent", "nx620v-suite/${com.nx620v.suite.BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
             val bodyText = httpClient.newCall(req).execute().use { resp ->
@@ -81,16 +83,19 @@ class SpeedtestRepository(
             }
             val parsed = parseServersCsv(bodyText)
             if (parsed.isEmpty()) error("Downloaded server catalog was empty")
-            val tmp = File(file.parentFile, "${file.name}.tmp")
+            val tmp = File(file.parentFile, "${file.name}.tmp.${System.currentTimeMillis()}")
             tmp.writeText(bodyText, Charsets.UTF_8)
-            tmp.renameTo(file)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
             synchronized(catalogLock) {
                 cachedCatalog = parsed
                 catalogLoaded = true
             }
-            return parsed
+            return@synchronized parsed
         }
-        return loadCachedServersCatalog()
+        return@synchronized loadCachedServersCatalog()
     }
 
     fun cancel() {
@@ -731,10 +736,39 @@ class SpeedtestRepository(
             return cols
         }
 
+        private fun splitCsvRecords(csv: String): List<String> {
+            val records = mutableListOf<String>()
+            val sb = StringBuilder()
+            var inQuotes = false
+            var i = 0
+            while (i < csv.length) {
+                val c = csv[i]
+                if (c == '"') {
+                    sb.append(c)
+                    if (inQuotes && i + 1 < csv.length && csv[i + 1] == '"') {
+                        sb.append('"')
+                        i++
+                    } else {
+                        inQuotes = !inQuotes
+                    }
+                } else if ((c == '\n' || c == '\r') && !inQuotes) {
+                    if (c == '\r' && i + 1 < csv.length && csv[i + 1] == '\n') i++
+                    if (sb.isNotEmpty()) records.add(sb.toString())
+                    sb.setLength(0)
+                } else {
+                    sb.append(c)
+                }
+                i++
+            }
+            if (sb.isNotEmpty()) records.add(sb.toString())
+            return records
+        }
+
         fun parseServersCsv(csvText: String): List<OoklaServer> {
-            val lines = csvText.lineSequence().iterator()
-            if (!lines.hasNext()) return emptyList()
-            val header = parseCsvLine(lines.next()).map { it.trim().lowercase() }
+            val cleanCsv = csvText.removePrefix("\uFEFF")
+            val rows = splitCsvRecords(cleanCsv)
+            if (rows.isEmpty()) return emptyList()
+            val header = parseCsvLine(rows[0]).map { it.trim().lowercase() }
             val idxId = header.indexOf("id")
             val idxSponsor = header.indexOf("sponsor")
             val idxName = header.indexOf("name")
@@ -742,6 +776,7 @@ class SpeedtestRepository(
             val idxCc = header.indexOf("cc")
             val idxHost = header.indexOf("host")
             if (idxId < 0) return emptyList()
+            val lines = rows.drop(1).iterator()
 
             val out = ArrayList<OoklaServer>(16_000)
             while (lines.hasNext()) {

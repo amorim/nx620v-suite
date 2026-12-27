@@ -76,6 +76,7 @@ import {
   ModulationRankChart,
   RankDistributionBars,
 } from '../components/RfModulationWidgets';
+import { NetloadCard } from '../components/NetloadCard';
 import type {
   ModDistribution,
   OoklaServerItem,
@@ -1915,6 +1916,9 @@ export const SpeedtestPage: React.FC = () => {
           </Card>
         </Grid>
       </Grid>
+
+      {/* ==================== BLOCO NETLOAD: CARGA SINTÉTICA EM RAM NO NX620v ==================== */}
+      <NetloadCard wanIface={status?.wan_iface || telemetry?.wan_iface || ''} />
 
       {/* ==================== BLOCO 3: HISTÓRICO EXPANSÍVEL COM GRÁFICOS ==================== */}
       <Card variant="outlined">

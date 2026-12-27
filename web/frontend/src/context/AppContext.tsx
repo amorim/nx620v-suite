@@ -574,15 +574,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       wsRef.current?.close();
     };
-  }, [connectWs, ingestTelemetry, reloadBootstrap, sendClientState, updateWsStatus]);
+  }, [connectWs, ingestTelemetry, reloadBootstrap, sendClientState, updateWsStatus, checkAppUpdate]);
 
   const submitPin = useCallback(
     (pin: string) => {
       setUiPin(pin);
       setPinOpen(false);
       reloadBootstrap();
+      void checkAppUpdate(false);
     },
-    [reloadBootstrap]
+    [reloadBootstrap, checkAppUpdate]
   );
 
   const refreshNow = useCallback(async () => {
@@ -616,7 +617,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (res.reboot_prompt) setRebootPrompt(res.reboot_prompt);
         const errKeys = Object.keys(res.errors || {});
         if (errKeys.length) {
-          notify(`Parcial (${res.applied.length} OK, erro em: ${errKeys.join(', ')})`, 'warning');
+          notify(`Partial (${res.applied.length} OK, error: ${errKeys.join(', ')})`, 'warning');
         } else {
           notify(tRef.current('dialogs.rebootApplied', { count: res.applied.length }), 'success');
         }

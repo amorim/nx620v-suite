@@ -56,11 +56,19 @@ export const GlobalModals: React.FC = () => {
   const [rebootSelected, setRebootSelected] = useState<string[]>([]);
   const [rebootBusy, setRebootBusy] = useState(false);
 
+  const rebootItemKeysSig = (rebootPrompt?.items || []).map((it) => it.key).join('|');
   useEffect(() => {
     if (rebootPrompt?.pending && rebootPrompt.items?.length) {
-      setRebootSelected(rebootPrompt.items.map((it) => it.key));
+      const validKeys = rebootPrompt.items.map((it) => it.key);
+      setRebootSelected((prev) => {
+        if (prev.length === 0) return validKeys;
+        const kept = prev.filter((k) => validKeys.includes(k));
+        return kept.length > 0 ? kept : validKeys;
+      });
+    } else {
+      setRebootSelected([]);
     }
-  }, [rebootPrompt?.pending, rebootPrompt?.boot_epoch]);
+  }, [rebootPrompt?.pending, rebootPrompt?.boot_epoch, rebootItemKeysSig]);
 
   const toggleRebootKey = (key: string) => {
     setRebootSelected((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
@@ -289,7 +297,10 @@ export const GlobalModals: React.FC = () => {
       {/* Post-Reboot Confirmation Dialog */}
       <Dialog
         open={Boolean(rebootPrompt?.pending && rebootPrompt.items?.length)}
-        onClose={() => !rebootBusy && void handleDismissReboot()}
+        onClose={(_e, reason) => {
+          if (reason === 'backdropClick' || reason === 'escapeKeyDown') return;
+          if (!rebootBusy) void handleDismissReboot();
+        }}
         maxWidth="xs"
         fullWidth
       >

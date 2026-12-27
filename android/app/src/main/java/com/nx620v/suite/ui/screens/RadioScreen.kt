@@ -244,6 +244,13 @@ fun RadioScreen(
                     }
                 }
                 if (rfPerf != null) {
+                    if (rfPerf.puschLbrmDisabled == 1) {
+                        Text(
+                            "Aviso: SBP_NR_CAP_DISABLE_PUSCH_LBRM está em 1 (pode degradar UL 5G SA). Aplique ou restaure o perfil para corrigir para 0.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     rfPerf.blocks.forEachIndexed { idx, blk ->
                         if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                         val checked = rfDraft[blk.key] ?: blk.active
@@ -266,14 +273,6 @@ fun RadioScreen(
                                 enabled = !state.busy,
                             )
                         }
-                    }
-                    if (rfPerf.puschLbrmDisabled == 0) {
-                        Text(
-                            text = "Proteção ativa: SBP_NR_CAP_DISABLE_PUSCH_LBRM = 0",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = SignalGood,
-                        )
                     }
                     if (rfDirty) {
                         FilledTonalButton(

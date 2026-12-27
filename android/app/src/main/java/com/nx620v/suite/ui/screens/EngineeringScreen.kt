@@ -31,6 +31,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
@@ -58,6 +59,30 @@ import com.nx620v.suite.ui.components.SectionCard
 import com.nx620v.suite.ui.components.StatusPill
 import com.nx620v.suite.ui.theme.SignalPoor
 
+private val AT_CATEGORY_FILTERS = listOf(
+    "" to "Todos",
+    "RF" to "RF",
+    "5G" to "5G",
+    "SBP" to "SBP",
+    "Lock" to "Lock",
+    "Rede" to "Rede",
+    "PDN" to "PDN",
+    "SIM" to "SIM",
+    "IMS" to "IMS",
+    "PERIGO" to "Críticos",
+)
+
+private val SSH_CATEGORY_FILTERS = listOf(
+    "" to "Todos",
+    "Wi-Fi" to "Wi-Fi",
+    "iwpriv" to "iwpriv",
+    "mobile_cli" to "mobile_cli",
+    "SoC" to "SoC",
+    "ubus" to "ubus",
+    "HWNAT" to "HWNAT",
+    "mipc" to "mipc",
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EngineeringScreen(
@@ -66,13 +91,17 @@ fun EngineeringScreen(
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var atCmd by remember { mutableStateOf("AT+ECELL") }
+    var atCatFilter by remember { mutableStateOf("") }
     var shellCmd by remember { mutableStateOf("uname -a; uptime") }
+    var sshCatFilter by remember { mutableStateOf("") }
     var logSource by remember { mutableStateOf("dmesg") }
     var logFilter by remember { mutableStateOf("") }
     var dmOid by remember { mutableStateOf("DEV2_DEV_INFO") }
     var dmOp by remember { mutableStateOf("go") }
     var dmStack by remember { mutableStateOf("0,0,0,0,0,0") }
     var dmKv by remember { mutableStateOf("") }
+    var esbpFlag by remember { mutableStateOf("SBP_UE_CAP_SRS_TXPORTSWITCH") }
+    var esbpVal by remember { mutableStateOf("1") }
 
     var pendingDangerAction by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
 
@@ -137,11 +166,21 @@ fun EngineeringScreen(
                                     )
                                 }
                             }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                AT_CATEGORY_FILTERS.forEach { (prefix, label) ->
+                                    FilterChip(
+                                        selected = atCatFilter == prefix,
+                                        onClick = { atCatFilter = prefix },
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    )
+                                }
+                            }
                             CatalogAutocompleteInput(
                                 value = atCmd,
                                 onValueChange = { atCmd = it },
-                                label = "Comando AT (digite para buscar no catálogo)",
+                                label = "Comando AT (digite ou abra o catálogo completo)",
                                 catalog = CommandCatalogs.AT_CATALOG,
+                                categoryPrefix = atCatFilter.ifBlank { null },
                                 actionLabel = "Enviar",
                                 actionEnabled = !state.busy && atCmd.isNotBlank(),
                                 onAction = { dispatchAt(atCmd) },
@@ -156,11 +195,21 @@ fun EngineeringScreen(
                             title = "Root SSH Shell (${CommandCatalogs.SSH_CATALOG.size} comandos)",
                             icon = Icons.Filled.Terminal,
                         ) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                SSH_CATEGORY_FILTERS.forEach { (prefix, label) ->
+                                    FilterChip(
+                                        selected = sshCatFilter == prefix,
+                                        onClick = { sshCatFilter = prefix },
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    )
+                                }
+                            }
                             CatalogAutocompleteInput(
                                 value = shellCmd,
                                 onValueChange = { shellCmd = it },
-                                label = "Comando Shell (iwpriv, mobile_cli, ubus, hwnat, sysfs…)",
+                                label = "Shell (iwpriv, mobile_cli, mipc, ubus, hwnat, SoC…)",
                                 catalog = CommandCatalogs.SSH_CATALOG,
+                                categoryPrefix = sshCatFilter.ifBlank { null },
                                 actionLabel = "Executar",
                                 actionEnabled = !state.busy && shellCmd.isNotBlank(),
                                 onAction = { dispatchShell(shellCmd) },
@@ -225,6 +274,7 @@ fun EngineeringScreen(
                                 onValueChange = { dmOid = it },
                                 label = "OID TR-181 (digite para filtrar)",
                                 catalog = CommandCatalogs.TR181_CATALOG,
+                                categoryPrefix = null,
                                 actionLabel = null,
                                 actionEnabled = false,
                                 onAction = {},
@@ -253,6 +303,61 @@ fun EngineeringScreen(
                             TerminalOutputBox(state.tr181Output.ifBlank { "Resposta JSON TR-181 aparece aqui." })
                         }
                     }
+                    item {
+                        SectionCard(
+                            title = "AT+ESBP (${CommandCatalogs.ESBP_CATALOG.size} flags)",
+                            icon = Icons.Filled.Code,
+                        ) {
+                            CatalogAutocompleteInput(
+                                value = esbpFlag,
+                                onValueChange = { esbpFlag = it },
+                                label = "Flag SBP",
+                                catalog = CommandCatalogs.ESBP_CATALOG,
+                                categoryPrefix = null,
+                                actionLabel = null,
+                                actionEnabled = false,
+                                onAction = {},
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = esbpVal,
+                                    onValueChange = { esbpVal = it.filter { ch -> ch.isDigit() || ch == '-' } },
+                                    label = { Text("Valor") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        val clean = esbpFlag.trim()
+                                        if (clean.isNotEmpty()) {
+                                            tab = 0
+                                            atCmd = """AT+ESBP=7,"$clean""""
+                                            vm.sendAtCommand(atCmd)
+                                        }
+                                    },
+                                    enabled = !state.busy && esbpFlag.isNotBlank(),
+                                ) { Text("Ler (=7)") }
+                                Button(
+                                    onClick = {
+                                        val clean = esbpFlag.trim()
+                                        val v = esbpVal.trim()
+                                        if (clean.isNotEmpty() && v.isNotEmpty()) {
+                                            val cmd = """AT+ESBP=5,"$clean",$v"""
+                                            pendingDangerAction = cmd to {
+                                                tab = 0
+                                                atCmd = cmd
+                                                vm.sendAtCommand(cmd)
+                                            }
+                                        }
+                                    },
+                                    enabled = !state.busy && esbpFlag.isNotBlank() && esbpVal.isNotBlank(),
+                                ) { Text("Gravar (=5)") }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -265,13 +370,14 @@ private fun CatalogAutocompleteInput(
     onValueChange: (String) -> Unit,
     label: String,
     catalog: List<CommandCatalogEntry>,
+    categoryPrefix: String?,
     actionLabel: String?,
     actionEnabled: Boolean,
     onAction: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val suggestions = remember(value, catalog) {
-        CommandCatalogs.filter(catalog, value, limit = 18)
+    val suggestions = remember(value, catalog, categoryPrefix) {
+        CommandCatalogs.filter(catalog, value, limit = 40, categoryPrefix = categoryPrefix)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -322,7 +428,7 @@ private fun CatalogAutocompleteInput(
                 shadowElevation = 2.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 260.dp),
+                    .heightIn(max = 300.dp),
             ) {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     suggestions.forEachIndexed { idx, entry ->

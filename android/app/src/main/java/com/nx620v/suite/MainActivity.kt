@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Pause
@@ -41,6 +42,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -82,6 +84,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nx620v.suite.core.LocalNetworkPermission
 import com.nx620v.suite.data.UpdateRelease
+import com.nx620v.suite.data.UpdateStatus
 import com.nx620v.suite.ui.Destination
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.ReleaseNotesDialog
@@ -89,6 +92,7 @@ import com.nx620v.suite.ui.components.RouterSettingsDialog
 import com.nx620v.suite.ui.components.StatusPill
 import com.nx620v.suite.ui.components.UpdateBanner
 import com.nx620v.suite.ui.screens.AntennaScreen
+import com.nx620v.suite.ui.screens.AppInfoScreen
 import com.nx620v.suite.ui.screens.CommsScreen
 import com.nx620v.suite.ui.screens.EngineeringScreen
 import com.nx620v.suite.ui.screens.EsimScreen
@@ -127,7 +131,14 @@ private fun Destination.icon(): ImageVector = when (this) {
     Destination.ESIM -> Icons.Filled.SimCard
     Destination.COMMS -> Icons.Filled.Sms
     Destination.ENGINEERING -> Icons.Filled.Terminal
+    Destination.APP -> Icons.Filled.Info
 }
+
+private val DRAWER_SECTIONS: List<Pair<String, List<Destination>>> = listOf(
+    "Monitoramento" to listOf(Destination.OVERVIEW, Destination.SPEEDTEST),
+    "Celular & Rádio" to listOf(Destination.RADIO, Destination.ANTENNA, Destination.STARLINK, Destination.ESIM, Destination.COMMS),
+    "Rede & Sistema" to listOf(Destination.WIFI, Destination.HARDWARE, Destination.ENGINEERING),
+)
 
 private val BOTTOM_DESTINATIONS = listOf(
     Destination.OVERVIEW,
@@ -199,12 +210,6 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
         RouterSettingsDialog(
             initial = state.config,
             detectedGateway = state.detectedGateway,
-            updateStatus = state.updateStatus,
-            autoDownloadUpdates = state.autoDownloadUpdates,
-            onToggleAutoDownload = { vm.setAutoDownloadUpdates(it) },
-            onCheckUpdates = { vm.checkForAppUpdates(manual = true) },
-            onDownloadUpdate = { vm.downloadAndStageUpdate(it) },
-            onInstallUpdate = { rel, sid -> handleInstallStaged(rel, sid) },
             onDismiss = { vm.openSettings(false) },
             onSave = { vm.saveConfigAndConnect(it) },
         )
@@ -219,11 +224,12 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
 
     if (state.rebootPrompt.pending && state.rebootPrompt.items.isNotEmpty()) {
         val items = state.rebootPrompt.items
-        var selectedKeys by remember(state.rebootPrompt.bootEpochSec) {
+        val itemKeysSig = items.joinToString("|") { it.key }
+        var selectedKeys by remember(state.rebootPrompt.bootEpochSec, itemKeysSig) {
             mutableStateOf(items.map { it.key }.toSet())
         }
         AlertDialog(
-            onDismissRequest = { vm.dismissRebootPrompt() },
+            onDismissRequest = { /* Require explicit button to dismiss permanently */ },
             title = { Text("Roteador reiniciado") },
             text = {
                 Column(
@@ -279,7 +285,7 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
                 Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
                     Text(
                         "NX620v Suite",
@@ -287,27 +293,66 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        state.config.host,
+                        "${state.config.host} · v${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                Destination.entries.forEach { dest ->
-                    NavigationDrawerItem(
-                        label = { Text(dest.label) },
-                        icon = { Icon(dest.icon(), contentDescription = null) },
-                        selected = state.destination == dest,
-                        onClick = {
-                            vm.selectDestination(dest)
-                            scope.launch { drawerState.close() }
-                        },
-                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+
+                val hasUpdateBadge = state.updateStatus is UpdateStatus.Available || state.updateStatus is UpdateStatus.ReadyToInstall
+
+                DRAWER_SECTIONS.forEach { (sectionTitle, destinations) ->
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     )
+                    Text(
+                        text = sectionTitle.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                    )
+                    destinations.forEach { dest ->
+                        NavigationDrawerItem(
+                            label = { Text(dest.label) },
+                            icon = { Icon(dest.icon(), contentDescription = null) },
+                            selected = state.destination == dest,
+                            onClick = {
+                                vm.selectDestination(dest)
+                                scope.launch { drawerState.close() }
+                            },
+                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                        )
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+                Text(
+                    text = "APLICATIVO",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                )
                 NavigationDrawerItem(
-                    label = { Text("Router Settings") },
+                    label = { Text("Aplicativo & Atualizações") },
+                    icon = { Icon(Destination.APP.icon(), contentDescription = null) },
+                    badge = if (hasUpdateBadge) {
+                        { StatusPill("NOVA", SignalGood) }
+                    } else null,
+                    selected = state.destination == Destination.APP,
+                    onClick = {
+                        vm.selectDestination(Destination.APP)
+                        scope.launch { drawerState.close() }
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                )
+                NavigationDrawerItem(
+                    label = { Text("Conexão do Roteador") },
                     icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
                     selected = false,
                     onClick = {
@@ -358,12 +403,15 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                                         Destination.WIFI -> vm.refreshWifi()
                                         Destination.HARDWARE -> vm.refreshHardware()
                                         Destination.ESIM -> vm.loadEsim()
-                                        Destination.SPEEDTEST -> vm.checkOoklaStatus()
+                                        Destination.SPEEDTEST -> {
+                                            vm.checkOoklaStatus()
+                                            vm.refreshNetloadStatus()
+                                        }
                                         Destination.ANTENNA -> vm.refreshTelemetryNow(includeExtraRf = true)
                                         else -> vm.refreshTelemetryNow(includeExtraRf = false)
                                     }
                                 },
-                                enabled = !state.busy,
+                                enabled = !state.busy && !state.netloadBusy,
                             ) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
                             }
@@ -372,13 +420,15 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                     if (state.busy) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
-                    UpdateBanner(
-                        status = state.updateStatus,
-                        onDownload = { vm.downloadAndStageUpdate(it) },
-                        onInstall = { rel, sid -> handleInstallStaged(rel, sid) },
-                        onShowNotes = { releaseNotesTarget = it },
-                        onDismiss = { vm.dismissUpdateBanner() },
-                    )
+                    if (state.destination != Destination.APP) {
+                        UpdateBanner(
+                            status = state.updateStatus,
+                            onDownload = { vm.downloadAndStageUpdate(it) },
+                            onInstall = { rel, sid -> handleInstallStaged(rel, sid) },
+                            onShowNotes = { releaseNotesTarget = it },
+                            onDismiss = { vm.dismissUpdateBanner() },
+                        )
+                    }
                     if (!state.localNetworkGranted && LocalNetworkPermission.isRequired()) {
                         val canPromptAgain = !hasPromptedLocalNet ||
                             LocalNetworkPermission.shouldShowRationale(context)
@@ -428,6 +478,12 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                     Destination.ESIM -> EsimScreen(state, vm)
                     Destination.COMMS -> CommsScreen(state, vm)
                     Destination.ENGINEERING -> EngineeringScreen(state, vm)
+                    Destination.APP -> AppInfoScreen(
+                        state = state,
+                        vm = vm,
+                        onInstallStaged = { rel, sid -> handleInstallStaged(rel, sid) },
+                        onShowReleaseNotes = { releaseNotesTarget = it },
+                    )
                 }
             }
         }

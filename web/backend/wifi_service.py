@@ -1116,6 +1116,14 @@ class WifiEngineeringService:
             if reboot_detected:
                 return self.get_guard_status()
 
+            last_ep_raw = (s.get("last_boot_epoch") or "").strip()
+            dis_ep_raw = (s.get("dismissed_boot_epoch") or "").strip()
+            if last_ep_raw.lstrip("-").isdigit():
+                last_ep = int(last_ep_raw)
+                dis_ep = int(dis_ep_raw) if dis_ep_raw.lstrip("-").isdigit() else None
+                if dis_ep is None or abs(last_ep - dis_ep) > 90:
+                    return self.get_guard_status()
+
             # Cooldown de 210s após disparar 160 MHz (primer legal pós-CAC ~75s + reload final + CAC ~75s + margem)
             if self._last_enforce_ts and (now - self._last_enforce_ts) < 210.0 and not reboot_detected:
                 return self.get_guard_status()
@@ -1653,11 +1661,11 @@ class WifiEngineeringService:
         )
         out = self.ssh.run_shell(cmd, timeout=12.0)
         out_clean = out.strip()
-        rejected = bool(re.search(r"Invalid argument|not found|No such device", out_clean, re.I))
+        rejected = bool(re.search(r"Invalid argument|Invalid parameter|Invalid|not found|No such device|Error|failed", out_clean, re.I))
         drop_m = re.search(r"Power Drop:\s*(-?\d+)\s*\[?d[bB]m\]?", out_clean)
         pct_en_m = re.search(r"Percentage:\s*(Enable|Disable)", out_clean, re.I)
         power_drop_dbm = int(drop_m.group(1)) if drop_m else None
-        pct_enabled = (pct_en_m.group(1).lower() == "enable") if pct_en_m else True
+        pct_enabled = (pct_en_m.group(1).lower() == "enable") if pct_en_m else None
 
         if not rejected and save_boot_profile and self.db:
             key = f"boot_wifi_txp_{iface}"
@@ -1665,7 +1673,7 @@ class WifiEngineeringService:
 
         summary = f"{iface} Live TxP → {pct}%"
         if power_drop_dbm is not None:
-            summary += f" (Power Drop: {power_drop_dbm} dBm)"
+            summary += f" (Power Drop: {power_drop_dbm} dB)"
         return {
             "ok": not rejected,
             "iface": iface,

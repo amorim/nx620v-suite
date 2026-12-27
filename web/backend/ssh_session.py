@@ -459,7 +459,7 @@ class PersistentSSHBridge:
         if any(c in clean for c in ("\r", "\n", "\x00")):
             raise ValueError("Comando AT não pode conter quebras de linha ou byte nulo.")
         if re.search(
-            r'at\+egmc\s*=\s*0\s*,\s*"?(mpr_ctrl|ue_cap_query|drdi_combine_idx|endcmaxpwr)"?',
+            r'(?:at)?\+egmc\s*=\s*0\s*,\s*["\']?(mpr_ctrl|ue_cap_query|drdi_combine_idx|endcmaxpwr)["\']?',
             clean,
             re.IGNORECASE,
         ):

@@ -54,8 +54,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nx620v.suite.core.RouterConfig
 import com.nx620v.suite.data.SignalSample
-import com.nx620v.suite.data.UpdateRelease
-import com.nx620v.suite.data.UpdateStatus
 
 @Composable
 fun SectionCard(
@@ -271,12 +269,6 @@ fun DangerConfirmDialog(
 fun RouterSettingsDialog(
     initial: RouterConfig,
     detectedGateway: String?,
-    updateStatus: UpdateStatus = UpdateStatus.Idle,
-    autoDownloadUpdates: Boolean = false,
-    onToggleAutoDownload: (Boolean) -> Unit = {},
-    onCheckUpdates: () -> Unit = {},
-    onDownloadUpdate: (UpdateRelease) -> Unit = {},
-    onInstallUpdate: (UpdateRelease, Int) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onSave: (RouterConfig) -> Unit,
 ) {
@@ -352,14 +344,6 @@ fun RouterSettingsDialog(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
-                )
-                UpdateSettingsSection(
-                    updateStatus = updateStatus,
-                    autoDownload = autoDownloadUpdates,
-                    onToggleAutoDownload = onToggleAutoDownload,
-                    onCheckUpdates = onCheckUpdates,
-                    onDownload = onDownloadUpdate,
-                    onInstall = onInstallUpdate,
                 )
             }
         },

@@ -713,7 +713,7 @@ class ModemRepository(
         val cur = mutableMapOf<String, Int?>()
         allFlags.forEachIndexed { idx, flag ->
             val raw = outs.getOrElse(idx) { "" }
-            val m = Regex("""\+ESBP:\s*(\d+)""").find(raw)
+            val m = Regex("""\+ESBP:\s*(-?\d+)""").find(raw)
             cur[flag] = m?.groupValues?.get(1)?.toIntOrNull()
         }
         val blockStates = RF_PERF_BLOCKS.map { (key, def) ->
@@ -741,6 +741,8 @@ class ModemRepository(
     }
 
     fun applyRfPerfProfile(blocks: Map<String, Boolean>, renegotiate: Boolean = true): RfPerfProfile {
+        val unknown = blocks.keys.filter { it !in RF_PERF_BLOCKS }
+        require(unknown.isEmpty()) { "Invalid RF block(s): ${unknown.joinToString()}" }
         val cmds = mutableListOf<String>()
         RF_PERF_BLOCKS.forEach { (key, def) ->
             val enable = blocks[key] ?: return@forEach
@@ -749,18 +751,17 @@ class ModemRepository(
                 cmds.add("""AT+ESBP=5,"$flag",$targetVal""")
             }
         }
+        require(cmds.isNotEmpty()) { "No valid RF blocks selected" }
         // Safeguard: NEVER allow SBP_NR_CAP_DISABLE_PUSCH_LBRM=1 (breaks 5G SA UL)
         cmds.add("""AT+ESBP=5,"$RF_PERF_GUARD_FLAG",0""")
-        val sleeps = mutableMapOf<Int, Double>()
+        val writeOuts = ssh.atBatch(cmds, timeoutMs = 25_000L)
+        assertNoAtError(writeOuts, "RF 5G/4G profile")
         if (renegotiate) {
-            val cfun4Idx = cmds.size
-            cmds.add("AT+CFUN=4")
-            cmds.add("AT+CFUN=1")
-            sleeps[cfun4Idx] = 3.0
+            val cfunOuts = ssh.atBatch(listOf("AT+CFUN=4", "AT+CFUN=1"), sleepAfterSec = mapOf(0 to 3.0), timeoutMs = 20_000L)
+            assertNoAtError(cfunOuts, "RF 5G/4G renegotiation")
+            Thread.sleep(2_000L)
         }
-        val outs = ssh.atBatch(cmds, sleepAfterSec = sleeps, timeoutMs = 35_000L)
         invalidateAtCache()
-        assertNoAtError(outs.take(cmds.size - if (renegotiate) 2 else 0), "RF 5G/4G profile")
         return readRfPerfProfile()
     }
 

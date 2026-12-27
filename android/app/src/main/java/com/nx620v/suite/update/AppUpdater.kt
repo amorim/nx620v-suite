@@ -12,6 +12,7 @@ import com.nx620v.suite.BuildConfig
 import com.nx620v.suite.data.UpdateRelease
 import com.nx620v.suite.data.UpdateStatus
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -28,6 +29,7 @@ class AppUpdater(private val context: Context) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(180, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -63,6 +65,7 @@ class AppUpdater(private val context: Context) {
         release: UpdateRelease,
         onStatus: (UpdateStatus) -> Unit,
     ): Int {
+        require(isAllowedHttpsUrl(release.apkUrl)) { "URL do APK inválida ou insegura (esperado HTTPS)." }
         val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
         // Clean old cached APKs
         updatesDir.listFiles()?.forEach { f ->
@@ -71,55 +74,65 @@ class AppUpdater(private val context: Context) {
         val apkFile = File(updatesDir, "update_${release.versionCode}.apk")
         val tmpFile = File(updatesDir, "update_${release.versionCode}.apk.part")
 
-        if (!apkFile.isFile || (release.apkSize > 0L && apkFile.length() != release.apkSize)) {
+        if (!apkFile.isFile || release.apkSize <= 0L || apkFile.length() != release.apkSize) {
             val req = Request.Builder()
                 .url(release.apkUrl)
                 .header("User-Agent", "nx620v-suite/${BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("Erro ao baixar APK (HTTP ${resp.code})")
-                val body = resp.body
-                val total = body.contentLength().takeIf { it > 0L } ?: release.apkSize
-                var downloaded = 0L
-                var lastEmitMs = 0L
-                body.byteStream().use { input ->
-                    FileOutputStream(tmpFile).use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            output.write(buf, 0, n)
-                            downloaded += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmitMs >= 120L || (total > 0L && downloaded >= total)) {
-                                lastEmitMs = now
-                                onStatus(UpdateStatus.Downloading(release, downloaded, total))
+            try {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.request.url.isHttps) error("Redirecionamento inseguro para HTTP bloqueado.")
+                    if (!resp.isSuccessful) error("Erro ao baixar APK (HTTP ${resp.code})")
+                    val body = resp.body
+                    val total = body.contentLength().takeIf { it > 0L } ?: release.apkSize
+                    var downloaded = 0L
+                    var lastEmitMs = 0L
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                output.write(buf, 0, n)
+                                downloaded += n
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitMs >= 120L || (total > 0L && downloaded >= total)) {
+                                    lastEmitMs = now
+                                    onStatus(UpdateStatus.Downloading(release, downloaded, total))
+                                }
                             }
                         }
                     }
                 }
-            }
-            if (release.apkSize > 0L && tmpFile.length() != release.apkSize) {
+                val actualLen = tmpFile.length()
+                if (release.apkSize > 0L && actualLen != release.apkSize) {
+                    tmpFile.delete()
+                    error("Tamanho do APK baixado não confere ($actualLen vs ${release.apkSize} bytes).")
+                }
+                if (!tmpFile.renameTo(apkFile)) {
+                    tmpFile.copyTo(apkFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (t: Throwable) {
                 tmpFile.delete()
-                error("Tamanho do APK baixado não confere (${tmpFile.length()} vs ${release.apkSize} bytes).")
-            }
-            if (!tmpFile.renameTo(apkFile)) {
-                tmpFile.copyTo(apkFile, overwrite = true)
-                tmpFile.delete()
+                throw t
             }
         }
 
-        // SHA-256 verification if .sha256 sidecar is published
+        // SHA-256 verification is fail-closed when a .sha256 sidecar is published
         if (!release.sha256Url.isNullOrBlank()) {
+            require(isAllowedHttpsUrl(release.sha256Url)) { "URL do checksum SHA-256 inválida ou insegura." }
             onStatus(UpdateStatus.Staging(release, "Verificando SHA-256…"))
             val expectedHash = fetchExpectedSha256(release.sha256Url)
-            if (expectedHash != null) {
-                val actualHash = sha256File(apkFile)
-                if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                ?: run {
                     apkFile.delete()
-                    error("Falha na verificação SHA-256 do APK baixado.")
+                    error("Não foi possível validar o arquivo SHA-256 da release.")
                 }
+            val actualHash = sha256File(apkFile)
+            if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                apkFile.delete()
+                error("Falha na verificação SHA-256 do APK baixado.")
             }
         }
 
@@ -180,6 +193,16 @@ class AppUpdater(private val context: Context) {
         }
     }
 
+    fun abandonSession(sessionId: Int) {
+        runCatching { appContext.packageManager.packageInstaller.abandonSession(sessionId) }
+    }
+
+    fun cleanupDownloadedApks() {
+        runCatching {
+            File(appContext.cacheDir, "updates").listFiles()?.forEach { it.delete() }
+        }
+    }
+
     private fun abandonStaleSessions(installer: PackageInstaller) {
         runCatching {
             installer.mySessions.forEach { info ->
@@ -196,9 +219,9 @@ class AppUpdater(private val context: Context) {
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val txt = resp.body.string()
-                Regex("""\b([0-9a-fA-F]{64})\b""").find(txt)?.groupValues?.get(1)?.lowercase()
+                if (!resp.request.url.isHttps || !resp.isSuccessful) return null
+                val txt = resp.body.string().trim()
+                Regex("""^(?:sha256:)?([0-9a-fA-F]{64})(?:\s+.*)?$""").find(txt)?.groupValues?.get(1)?.lowercase()
             }
         }.getOrNull()
     }
@@ -224,17 +247,20 @@ class AppUpdater(private val context: Context) {
             pm.getPackageInfo(appContext.packageName, flags)
         }
 
-        val apkSigners: Set<String> = apkInfo.signingInfo?.apkContentsSigners
-            ?.map { sig -> sha256Bytes(sig.toByteArray()) }
-            ?.toSet()
-            .orEmpty()
-        val instSigners: Set<String> = installedInfo.signingInfo?.let { si ->
-            (si.apkContentsSigners.orEmpty().toList() + si.signingCertificateHistory.orEmpty().toList())
-                .map { sig -> sha256Bytes(sig.toByteArray()) }
-                .toSet()
-        }.orEmpty()
-
-        if (apkSigners.isNotEmpty() && instSigners.isNotEmpty() && (apkSigners intersect instSigners).isEmpty()) {
+        val apkSi = apkInfo.signingInfo ?: error("Assinatura do APK ausente.")
+        val instSi = installedInfo.signingInfo ?: error("Assinatura da instalação atual indisponível.")
+        val apkCurrent = apkSi.apkContentsSigners.orEmpty().map { sha256Bytes(it.toByteArray()) }.toSet()
+        val instCurrent = instSi.apkContentsSigners.orEmpty().map { sha256Bytes(it.toByteArray()) }.toSet()
+        if (apkCurrent.isEmpty() || instCurrent.isEmpty()) {
+            error("Assinatura do APK vazia ou ilegível.")
+        }
+        val match = if (apkSi.hasMultipleSigners() || instSi.hasMultipleSigners()) {
+            apkCurrent == instCurrent
+        } else {
+            val apkHistory = apkSi.signingCertificateHistory.orEmpty().map { sha256Bytes(it.toByteArray()) }.toSet() + apkCurrent
+            (instCurrent intersect apkHistory).isNotEmpty()
+        }
+        if (!match) {
             error("Assinatura do APK difere da instalação atual. Desinstale a versão de teste ou instale manualmente pelo GitHub.")
         }
     }
@@ -256,7 +282,7 @@ class AppUpdater(private val context: Context) {
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     companion object {
-        private const val ACTION_INSTALL_RESULT = "com.nx620v.suite.ACTION_UPDATE_INSTALL_RESULT"
+        internal const val ACTION_INSTALL_RESULT = "com.nx620v.suite.ACTION_UPDATE_INSTALL_RESULT"
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
         @Volatile
@@ -266,47 +292,59 @@ class AppUpdater(private val context: Context) {
             installEventListener?.invoke(success, message)
         }
 
+        fun isAllowedHttpsUrl(url: String): Boolean {
+            val u = url.trim()
+            if (!u.startsWith("https://", ignoreCase = true)) return false
+            return u.none { it.code <= 0x20 || it.code == 0x7F }
+        }
+
         fun parseVersionCode(tagOrVersion: String): Int {
-            val m = Regex("""(\d+)\.(\d+)\.(\d+)""").find(tagOrVersion) ?: return 0
+            val clean = tagOrVersion.trim().removePrefix("v").removePrefix("V")
+            val m = Regex("""^(\d+)\.(\d+)(?:\.(\d+))?(?:-[A-Za-z0-9._-]+)?$""").matchEntire(clean) ?: return 0
             val major = m.groupValues[1].toIntOrNull() ?: return 0
             val minor = m.groupValues[2].toIntOrNull() ?: return 0
-            val patch = m.groupValues[3].toIntOrNull() ?: return 0
+            val patch = m.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
+            if (major < 0 || minor !in 0..99 || patch !in 0..99 || major > 200_000) return 0
             return major * 10_000 + minor * 100 + patch
         }
 
         fun parseGitHubReleaseJson(rawJson: String): UpdateRelease? {
             return runCatching {
                 val obj = json.parseToJsonElement(rawJson).jsonObject
-                val tag = obj["tag_name"]?.jsonPrimitive?.content?.trim().orEmpty()
+                val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 val versionCode = parseVersionCode(tag)
                 if (versionCode <= 0) return null
                 val versionName = tag.removePrefix("v").removePrefix("V")
                 val assets = obj["assets"]?.jsonArray.orEmpty()
+                var apkName = ""
                 var apkUrl = ""
                 var apkSize = 0L
-                var sha256Url: String? = null
+                val shaAssets = linkedMapOf<String, String>()
                 for (el in assets) {
                     val a = el.jsonObject
-                    val name = a["name"]?.jsonPrimitive?.content.orEmpty()
-                    val dlUrl = a["browser_download_url"]?.jsonPrimitive?.content.orEmpty()
-                    if (name.endsWith(".apk", ignoreCase = true) && apkUrl.isEmpty()) {
+                    val name = a["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val dlUrl = a["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (name.endsWith(".apk", ignoreCase = true) && apkUrl.isEmpty() && isAllowedHttpsUrl(dlUrl)) {
+                        apkName = name
                         apkUrl = dlUrl
                         apkSize = a["size"]?.jsonPrimitive?.longOrNull ?: 0L
-                    } else if (name.endsWith(".apk.sha256", ignoreCase = true)) {
-                        sha256Url = dlUrl
+                    } else if (name.endsWith(".apk.sha256", ignoreCase = true) && isAllowedHttpsUrl(dlUrl)) {
+                        shaAssets[name.lowercase()] = dlUrl
                     }
                 }
                 if (apkUrl.isEmpty()) return null
+                val sha256Url = shaAssets["${apkName.lowercase()}.sha256"]
+                    ?: shaAssets.values.singleOrNull()
                 UpdateRelease(
                     versionName = versionName,
                     versionCode = versionCode,
                     tagName = tag,
-                    releaseNotes = obj["body"]?.jsonPrimitive?.content.orEmpty().take(6000),
-                    releaseUrl = obj["html_url"]?.jsonPrimitive?.content.orEmpty(),
+                    releaseNotes = obj["body"]?.jsonPrimitive?.contentOrNull.orEmpty().take(6000),
+                    releaseUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty().takeIf(::isAllowedHttpsUrl).orEmpty(),
                     apkUrl = apkUrl,
                     apkSize = apkSize,
                     sha256Url = sha256Url,
-                    publishedAt = obj["published_at"]?.jsonPrimitive?.content.orEmpty(),
+                    publishedAt = obj["published_at"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 )
             }.getOrNull()
         }

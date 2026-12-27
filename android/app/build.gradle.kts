@@ -32,14 +32,14 @@ val hasReleaseSigning = resolvedStoreFile != null &&
 
 val resolvedVersionName = (project.findProperty("versionName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
     ?: System.getenv("ANDROID_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
-    ?: "1.2.0"
+    ?: "1.2.1"
 val rawVersionCode = (project.findProperty("versionCode") as? String)?.trim()?.takeIf { it.isNotEmpty() }
     ?: System.getenv("ANDROID_VERSION_CODE")?.trim()?.takeIf { it.isNotEmpty() }
 val resolvedVersionCode = if (rawVersionCode != null) {
     rawVersionCode.toIntOrNull()?.takeIf { it >= 1 }
         ?: throw GradleException("Invalid versionCode '$rawVersionCode' (expected positive integer)")
 } else {
-    10200
+    10201
 }
 val resolvedGitCommit = providers.exec {
     commandLine("git", "rev-parse", "--short=7", "HEAD")
@@ -63,9 +63,6 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GIT_COMMIT", "\"$resolvedGitCommit\"")
         buildConfigField("String", "GITHUB_REPO", "\"londresarthur/nx620v-suite\"")
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-        }
     }
 
     androidResources {
@@ -91,6 +88,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }

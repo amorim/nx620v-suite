@@ -206,6 +206,12 @@ class StarlinkHunterService:
             except Exception:
                 pass
 
+            # Restaura IMS/VoLTE
+            try:
+                self.modem.voice_action("ims_on")
+            except Exception:
+                pass
+
             # Restaura IA APN para IPv4v6 (padrão operadora)
             try:
                 self.modem.set_apn_ia(self.config.get("apn", "zap.vivo.com.br"), pdp_type=3, roaming_type=3)

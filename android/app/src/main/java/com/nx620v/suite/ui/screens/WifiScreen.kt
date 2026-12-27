@@ -292,8 +292,8 @@ fun WifiScreen(
                 }
                 Slider(
                     value = txp5g.toFloat(),
-                    onValueChange = { txp5g = it.toInt().coerceIn(10, 100) },
-                    valueRange = 10f..100f,
+                    onValueChange = { txp5g = it.toInt().coerceIn(1, 100) },
+                    valueRange = 1f..100f,
                     enabled = !state.busy && radio5On,
                 )
                 FlowRow(
@@ -302,7 +302,12 @@ fun WifiScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     listOf(25, 50, 75, 100).forEach { pct ->
-                        FilterChip(selected = txp5g == pct, onClick = { txp5g = pct }, label = { Text("$pct%") })
+                        FilterChip(
+                            selected = txp5g == pct,
+                            onClick = { txp5g = pct },
+                            enabled = !state.busy && radio5On,
+                            label = { Text("$pct%") },
+                        )
                     }
                     FilledTonalButton(
                         onClick = { vm.setWifiTxPowerLive("rai0", txp5g) },
@@ -322,8 +327,8 @@ fun WifiScreen(
                 }
                 Slider(
                     value = txp2g.toFloat(),
-                    onValueChange = { txp2g = it.toInt().coerceIn(10, 100) },
-                    valueRange = 10f..100f,
+                    onValueChange = { txp2g = it.toInt().coerceIn(1, 100) },
+                    valueRange = 1f..100f,
                     enabled = !state.busy && radio2On,
                 )
                 FlowRow(
@@ -332,7 +337,12 @@ fun WifiScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     listOf(25, 50, 75, 100).forEach { pct ->
-                        FilterChip(selected = txp2g == pct, onClick = { txp2g = pct }, label = { Text("$pct%") })
+                        FilterChip(
+                            selected = txp2g == pct,
+                            onClick = { txp2g = pct },
+                            enabled = !state.busy && radio2On,
+                            label = { Text("$pct%") },
+                        )
                     }
                     FilledTonalButton(
                         onClick = { vm.setWifiTxPowerLive("ra0", txp2g) },

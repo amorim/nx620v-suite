@@ -14,6 +14,7 @@ import java.util.zip.ZipOutputStream
  */
 object DexMetadata {
     private val PROF_MAGIC = byteArrayOf('p'.code.toByte(), 'r'.code.toByte(), 'o'.code.toByte(), 0)
+    private val PROFM_MAGIC = byteArrayOf('p'.code.toByte(), 'r'.code.toByte(), 'm'.code.toByte(), 0)
 
     fun buildFromApk(apkFile: File): ByteArray? {
         return runCatching {
@@ -24,7 +25,8 @@ object DexMetadata {
 
                 val profmEntry = zip.getEntry("assets/dexopt/baseline.profm")
                 val profmBytes = profmEntry?.let { e ->
-                    zip.getInputStream(e).use { it.readBytes() }.takeIf { it.isNotEmpty() }
+                    zip.getInputStream(e).use { it.readBytes() }
+                        .takeIf { it.size >= 8 && hasMagic(it, PROFM_MAGIC) }
                 }
 
                 buildDmArchive(profBytes, profmBytes)
@@ -56,9 +58,12 @@ object DexMetadata {
         zos.closeEntry()
     }
 
-    private fun hasProfMagic(bytes: ByteArray): Boolean {
-        for (i in PROF_MAGIC.indices) {
-            if (bytes[i] != PROF_MAGIC[i]) return false
+    private fun hasProfMagic(bytes: ByteArray): Boolean = hasMagic(bytes, PROF_MAGIC)
+
+    private fun hasMagic(bytes: ByteArray, magic: ByteArray): Boolean {
+        if (bytes.size < magic.size) return false
+        for (i in magic.indices) {
+            if (bytes[i] != magic[i]) return false
         }
         return true
     }

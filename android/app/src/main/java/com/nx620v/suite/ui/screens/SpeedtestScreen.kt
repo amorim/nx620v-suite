@@ -20,17 +20,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddAlarm
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Downloading
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,6 +73,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nx620v.suite.data.NetloadRepository
+import com.nx620v.suite.data.NetloadServer
 import com.nx620v.suite.data.OoklaServer
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
@@ -89,10 +98,43 @@ fun SpeedtestScreen(
     var lanDuration by remember { mutableIntStateOf(5) }
     var lanStreams by remember { mutableIntStateOf(4) }
     var showServerPicker by remember { mutableStateOf(false) }
+
+    // NetLoad configuration state (synced automatically when attaching to a live router instance)
+    var nlServerCode by remember { mutableStateOf("sao") }
+    var nlCustomUrl by remember { mutableStateOf("") }
+    var nlThreads by remember { mutableIntStateOf(8) }
+    var nlRateMbps by remember { mutableStateOf(0.0) }
+    var nlCustomRateText by remember { mutableStateOf("") }
+    var nlDurationSec by remember { mutableStateOf(300L) }
+    var nlTargetMbText by remember { mutableStateOf("") }
+    var showNetloadServerPicker by remember { mutableStateOf(false) }
+    var lastAttachedRunId by remember { mutableStateOf("") }
+
     val st = state.speedtest
     val ookla = state.ooklaStatus
+    val nl = state.netload
     val context = LocalContext.current
     val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
+
+    LaunchedEffect(nl.runId, nl.running) {
+        if (nl.running && nl.runId.isNotBlank() && lastAttachedRunId != nl.runId) {
+            lastAttachedRunId = nl.runId
+            if (nl.serverCode.isNotBlank() && nl.serverCode != "custom") {
+                nlServerCode = nl.serverCode
+                nlCustomUrl = ""
+            } else if (nl.url.isNotBlank()) {
+                nlCustomUrl = nl.url
+            }
+            nlThreads = nl.threads.coerceIn(1, 32)
+            nlRateMbps = nl.rateLimitMbps
+            nlCustomRateText = if (nl.rateLimitMbps > 0.0) {
+                if (nl.rateLimitMbps % 1.0 == 0.0) nl.rateLimitMbps.toLong().toString() else nl.rateLimitMbps.toString()
+            } else ""
+            nlDurationSec = nl.durationSec
+        } else if (!nl.running) {
+            lastAttachedRunId = ""
+        }
+    }
 
     if (showServerPicker) {
         OoklaServerPickerDialog(
@@ -106,10 +148,27 @@ fun SpeedtestScreen(
         )
     }
 
+    if (showNetloadServerPicker) {
+        NetloadServerPickerDialog(
+            selectedCode = nlServerCode,
+            onDismiss = { showNetloadServerPicker = false },
+            onSelect = { srv ->
+                nlServerCode = srv.code
+                nlCustomUrl = ""
+                showNetloadServerPicker = false
+            },
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0; vm.checkOoklaStatus() }, text = { Text("WAN (Ookla)") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("LAN (Wi-Fi)") })
+            Tab(
+                selected = tab == 2,
+                onClick = { tab = 2; vm.startNetloadPolling() },
+                text = { Text(if (nl.running) "NetLoad ●" else "NetLoad") },
+            )
         }
 
         LazyColumn(
@@ -117,7 +176,328 @@ fun SpeedtestScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Shared Live Results Card
+            if (tab == 2) {
+                // Dedicated NetLoad in RAM tab (atomic single-instance shared with PC Web)
+                item {
+                    val statusColor = when (nl.status) {
+                        "running" -> SignalGood
+                        "paused" -> SignalFair
+                        "error" -> SignalPoor
+                        "finished" -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.outline
+                    }
+                    val statusText = when (nl.status) {
+                        "running" -> "EM EXECUÇÃO"
+                        "paused" -> "PAUSADO"
+                        "finished" -> "CONCLUÍDO"
+                        "stopped" -> "PARADO"
+                        "error" -> "ERRO"
+                        else -> "OCIOSO"
+                    }
+                    SectionCard(
+                        title = "NetLoad em RAM (NX620v)",
+                        icon = Icons.Filled.Downloading,
+                        trailing = { StatusPill(text = statusText, color = statusColor) },
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StatusPill("RAM /var/tmp · 0 B flash", MaterialTheme.colorScheme.primary)
+                            if (nl.pid > 0) {
+                                StatusPill("PID ${nl.pid}", MaterialTheme.colorScheme.secondary)
+                            }
+                            if (nl.rateLimitMbps > 0.0) {
+                                StatusPill("Limite ${nl.rateLimitMbps.toInt()} Mbps", SignalFair)
+                            }
+                        }
+                        if (nl.errorMsg.isNotBlank()) {
+                            Text(
+                                text = nl.errorMsg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SignalPoor,
+                            )
+                        }
+                        if (nl.running) {
+                            val progress = when {
+                                nl.targetBytes > 0L -> (nl.totalBytes.toDouble() / nl.targetBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+                                nl.durationSec > 0L -> (nl.elapsedSec / nl.durationSec.toDouble()).toFloat().coerceIn(0f, 1f)
+                                else -> null
+                            }
+                            if (progress != null) {
+                                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricTile(
+                                label = "Taxa Atual",
+                                value = String.format(Locale.US, "%.1f", nl.currentMbps),
+                                unit = "Mbps",
+                                accent = if (nl.running && !nl.paused) SignalGood else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            MetricTile(
+                                label = "Média / Pico",
+                                value = "${String.format(Locale.US, "%.0f", nl.avgMbps)}/${String.format(Locale.US, "%.0f", nl.peakMbps)}",
+                                unit = "Mbps",
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricTile(
+                                label = "Transferido",
+                                value = formatNetloadBytes(nl.totalBytes),
+                                unit = if (nl.targetBytes > 0L) "/ ${formatNetloadBytes(nl.targetBytes)}" else "RAM",
+                                modifier = Modifier.weight(1f),
+                            )
+                            MetricTile(
+                                label = "Tempo / Threads",
+                                value = formatNetloadDuration(nl.elapsedSec),
+                                unit = "${nl.activeThreads}/${nl.threads}T",
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricTile(
+                                label = "Ping sob Carga",
+                                value = nl.pingMs?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                                unit = "ms",
+                                modifier = Modifier.weight(1f),
+                            )
+                            MetricTile(
+                                label = "Jitter",
+                                value = nl.jitterMs?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                                unit = "ms",
+                                modifier = Modifier.weight(1f),
+                            )
+                            MetricTile(
+                                label = "Perda",
+                                value = String.format(Locale.US, "%.0f", nl.packetLossPct),
+                                unit = "%",
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (nl.history.size >= 2) {
+                            ThroughputCurve(dl = nl.history, ul = emptyList())
+                        }
+                        Text(
+                            text = buildString {
+                                append("Alvo: ${nl.serverLabel}")
+                                if (nl.serverIp.isNotBlank()) append(" (${nl.serverIp})")
+                                if (nl.durationSec > 0L && nl.running) {
+                                    append(" · Restante ${formatNetloadDuration(nl.remainingSec)}")
+                                }
+                                if (nl.runId.isNotBlank()) append("\nInstância ${nl.runId}")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                item {
+                    val activeSrv = remember(nlServerCode) { NetloadRepository.findServer(nlServerCode) }
+                    SectionCard(
+                        title = "Configuração e Controle",
+                        icon = Icons.Filled.Memory,
+                    ) {
+                        // DataPacket server selector
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !nl.running && !state.netloadBusy) { showNetloadServerPicker = true },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Servidor DataPacket (10 GB)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "${activeSrv.label} · ${activeSrv.code.uppercase()} (${activeSrv.ip})",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(Icons.Filled.Search, contentDescription = "Escolher servidor NetLoad")
+                            }
+                        }
+
+                        if (!nl.running) {
+                            OutlinedTextField(
+                                value = nlCustomUrl,
+                                onValueChange = { nlCustomUrl = it },
+                                label = { Text("URL personalizada (opcional)") },
+                                placeholder = { Text("https://... (vazio usa o servidor acima)") },
+                                singleLine = true,
+                                enabled = !state.netloadBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        // Threads (live-tunable)
+                        Text("Threads (ajustável ao vivo)", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(1, 2, 4, 8, 16, 32).forEach { n ->
+                                val selected = (if (nl.running) nl.threads else nlThreads) == n
+                                FilterChip(
+                                    selected = selected,
+                                    enabled = !state.netloadBusy,
+                                    onClick = {
+                                        nlThreads = n
+                                        if (nl.running) vm.controlNetload(threads = n)
+                                    },
+                                    label = { Text("${n}T") },
+                                )
+                            }
+                        }
+
+                        // Rate limit (live-tunable)
+                        Text("Limite de Taxa (ajustável ao vivo)", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(0.0, 50.0, 100.0, 250.0, 500.0).forEach { r ->
+                                val cur = if (nl.running) nl.rateLimitMbps else nlRateMbps
+                                val selected = kotlin.math.abs(cur - r) < 0.5
+                                FilterChip(
+                                    selected = selected,
+                                    enabled = !state.netloadBusy,
+                                    onClick = {
+                                        nlRateMbps = r
+                                        nlCustomRateText = if (r > 0.0) r.toInt().toString() else ""
+                                        if (nl.running) vm.controlNetload(rateMbps = r)
+                                    },
+                                    label = { Text(if (r == 0.0) "MAX" else "${r.toInt()}M") },
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = nlCustomRateText,
+                                onValueChange = { nlCustomRateText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                                label = { Text("Taxa manual (Mbps)") },
+                                placeholder = { Text("0 = MAX") },
+                                singleLine = true,
+                                enabled = !state.netloadBusy,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(
+                                enabled = !state.netloadBusy,
+                                onClick = {
+                                    val cleaned = nlCustomRateText.trim().replace(',', '.')
+                                    val parsed = if (cleaned.isEmpty()) 0.0 else cleaned.toDoubleOrNull()
+                                    if (parsed == null || !parsed.isFinite() || parsed < 0.0 || parsed > 10000.0) {
+                                        return@OutlinedButton
+                                    }
+                                    nlRateMbps = parsed
+                                    if (nl.running) vm.controlNetload(rateMbps = parsed)
+                                },
+                            ) { Text("Aplicar") }
+                        }
+
+                        if (!nl.running) {
+                            // Duration & optional data cap
+                            Text("Duração", style = MaterialTheme.typography.labelMedium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf("1m" to 60L, "5m" to 300L, "10m" to 600L, "30m" to 1800L, "∞" to 0L).forEach { (lbl, sec) ->
+                                    FilterChip(
+                                        selected = nlDurationSec == sec,
+                                        enabled = !state.netloadBusy,
+                                        onClick = { nlDurationSec = sec },
+                                        label = { Text(lbl) },
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = nlTargetMbText,
+                                onValueChange = { nlTargetMbText = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Limite de volume em MB (opcional)") },
+                                placeholder = { Text("0 = sem limite") },
+                                singleLine = true,
+                                enabled = !state.netloadBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        vm.startNetload(
+                                            serverCode = nlServerCode,
+                                            customUrl = nlCustomUrl,
+                                            threads = nlThreads,
+                                            rateMbps = nlRateMbps,
+                                            durationSec = nlDurationSec,
+                                            targetMb = nlTargetMbText.toLongOrNull() ?: 0L,
+                                        )
+                                    },
+                                    enabled = !state.netloadBusy,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                    Text(" Iniciar NetLoad")
+                                }
+                                if (nl.status != "idle") {
+                                    OutlinedButton(
+                                        onClick = { vm.resetNetload() },
+                                        enabled = !state.netloadBusy,
+                                    ) {
+                                        Icon(Icons.Filled.RestartAlt, contentDescription = "Limpar")
+                                    }
+                                }
+                            }
+                        } else {
+                            // Live control actions (shared atomically with PC Web!)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { vm.controlNetload(pause = !nl.paused) },
+                                    enabled = !state.netloadBusy,
+                                ) {
+                                    Icon(
+                                        if (nl.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                        contentDescription = null,
+                                    )
+                                    Text(if (nl.paused) " Retomar" else " Pausar")
+                                }
+                                OutlinedButton(
+                                    onClick = { vm.controlNetload(extendSec = 600L, toast = "+10 min adicionados") },
+                                    enabled = !state.netloadBusy,
+                                ) {
+                                    Icon(Icons.Filled.AddAlarm, contentDescription = null)
+                                    Text(" +10 min")
+                                }
+                                Button(
+                                    onClick = { vm.controlNetload(stop = true, toast = "NetLoad encerrado") },
+                                    enabled = !state.netloadBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                ) {
+                                    Icon(Icons.Filled.Stop, contentDescription = null)
+                                    Text(" Parar")
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+            // Shared Live Results Card (WAN / LAN)
             item {
                 SectionCard(
                     title = if (st.mode == "lan") "LAN Throughput" else "Speedtest Results",
@@ -414,8 +794,122 @@ fun SpeedtestScreen(
                     }
                 }
             }
+            } // end else (WAN / LAN)
         }
     }
+}
+
+private fun formatNetloadBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val gb = bytes / (1024.0 * 1024.0 * 1024.0)
+    if (gb >= 1.0) return String.format(Locale.US, "%.2f GB", gb)
+    val mb = bytes / (1024.0 * 1024.0)
+    if (mb >= 1.0) return String.format(Locale.US, "%.1f MB", mb)
+    val kb = bytes / 1024.0
+    return String.format(Locale.US, "%.0f KB", kb)
+}
+
+private fun formatNetloadDuration(sec: Double): String {
+    val s = sec.toLong().coerceAtLeast(0L)
+    val h = s / 3600L
+    val m = (s % 3600L) / 60L
+    val r = s % 60L
+    return if (h > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, r)
+    } else {
+        String.format(Locale.US, "%02d:%02d", m, r)
+    }
+}
+
+@Composable
+private fun NetloadServerPickerDialog(
+    selectedCode: String,
+    onDismiss: () -> Unit,
+    onSelect: (NetloadServer) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query) {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) {
+            NetloadRepository.SERVERS
+        } else {
+            NetloadRepository.SERVERS.filter {
+                it.city.lowercase(Locale.US).contains(q) ||
+                    it.country.lowercase(Locale.US).contains(q) ||
+                    it.code.contains(q) ||
+                    it.regionName.lowercase(Locale.US).contains(q) ||
+                    it.ip.contains(q)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Servidor DataPacket (10 GB)", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Buscar cidade, código ou região") },
+                    placeholder = { Text("Ex.: sao, Miami, Europa…") },
+                    singleLine = true,
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Filled.Clear, contentDescription = "Limpar")
+                            }
+                        }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "${filtered.size} de ${NetloadRepository.SERVERS.size} servidores disponíveis",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 340.dp),
+                ) {
+                    itemsIndexed(filtered, key = { _, srv -> srv.code }) { idx, srv ->
+                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                        val isSel = srv.code == selectedCode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(srv) }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${srv.label} · ${srv.code.uppercase()}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${srv.regionName} · ${srv.ip}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (isSel) StatusPill("ATIVO", SignalGood)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Fechar") }
+        },
+    )
 }
 
 @Composable
@@ -433,8 +927,11 @@ private fun OoklaServerPickerDialog(
         }
     }
 
-    val results = remember(query, state.ooklaServers, state.ooklaCatalogCount) {
-        vm.searchOoklaServers(query)
+    var results by remember { mutableStateOf<List<com.nx620v.suite.data.OoklaServer>>(emptyList()) }
+    LaunchedEffect(query, state.ooklaServers, state.ooklaCatalogCount) {
+        results = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            vm.searchOoklaServers(query)
+        }
     }
 
     AlertDialog(

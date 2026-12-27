@@ -235,13 +235,34 @@ data class BandScanEntry(
     val cellCount: Int,
 )
 
+data class StarlinkPassRecord(
+    val id: Int,
+    val startedAtMs: Long,
+    val endedAtMs: Long? = null,
+    val earfcn: Int,
+    val plmn: String = "",
+    val pcis: List<Int> = emptyList(),
+    val bestRsrp: Double? = null,
+    val bestSinr: Double? = null,
+    val ipv4: String = "",
+    val attachMs: Long? = null,
+)
+
 data class StarlinkStatus(
     val active: Boolean = false,
     val satelliteDetected: Boolean = false,
+    val satelliteHasIp: Boolean = false,
     val earfcn: Int = 3425,
     val plmn: String = "72435",
     val apn: String = "zap.vivo.com.br",
+    val ipv4Only: Boolean = true,
+    val fastPdn: Boolean = true,
+    val pauseMobiledog: Boolean = true,
+    val forcePlmn: Boolean = false,
+    val keepalive: Boolean = true,
     val detail: String = "",
+    val actionsLog: List<String> = emptyList(),
+    val passes: List<StarlinkPassRecord> = emptyList(),
 )
 
 data class StorageMount(
@@ -450,6 +471,55 @@ data class SpeedtestLiveState(
     val rfSummary: String = "",
     val peakTempC: Double? = null,
     val cpuPct: Double? = null,
+)
+
+data class NetloadServer(
+    val code: String,
+    val city: String,
+    val country: String,
+    val iso: String,
+    val ip: String,
+    val region: String,
+    val regionName: String,
+) {
+    val label: String get() = "$city ($iso)"
+    val url: String get() = "https://${code.lowercase()}.download.datapacket.com/10000mb.bin"
+}
+
+data class NetloadState(
+    val running: Boolean = false,
+    val paused: Boolean = false,
+    val status: String = "idle",
+    val runId: String = "",
+    val pid: Int = 0,
+    val serverCode: String = "sao",
+    val serverLabel: String = "São Paulo (BR)",
+    val serverIp: String = "138.199.4.1",
+    val url: String = "https://sao.download.datapacket.com/10000mb.bin",
+    val iface: String = "",
+    val threads: Int = 8,
+    val activeThreads: Int = 0,
+    val rateLimitMbps: Double = 0.0,
+    val durationSec: Long = 300L,
+    val elapsedSec: Double = 0.0,
+    val remainingSec: Double = 0.0,
+    val targetBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val currentMbps: Double = 0.0,
+    val avgMbps: Double = 0.0,
+    val peakMbps: Double = 0.0,
+    val pingMs: Double? = null,
+    val jitterMs: Double? = null,
+    val pingSent: Long = 0L,
+    val pingOk: Long = 0L,
+    val packetLossPct: Double = 0.0,
+    val errors: Long = 0L,
+    val reconnects: Long = 0L,
+    val startedAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val errorMsg: String = "",
+    val history: List<Double> = emptyList(),
+    val alreadyRunning: Boolean = false,
 )
 
 data class SpeedtestHistoryItem(

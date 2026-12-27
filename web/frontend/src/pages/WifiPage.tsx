@@ -166,7 +166,7 @@ export const WifiPage: React.FC = () => {
   const [txpLive5, setTxpLive5] = useState(100);
   const [txpDrop2, setTxpDrop2] = useState<number | null>(null);
   const [txpDrop5, setTxpDrop5] = useState<number | null>(null);
-  const [txpBusy, setTxpBusy] = useState<'ra0' | 'rai0' | null>(null);
+  const [txpBusy, setTxpBusy] = useState<{ ra0: boolean; rai0: boolean }>({ ra0: false, rai0: false });
   const [driver5, setDriver5] = useState<{ is_160mhz?: boolean; channel?: number; cen_ch?: number }>({});
   const [base2, setBase2] = useState<Wifi160Base2Status>({});
   const [savingRadio, setSavingRadio] = useState(false);
@@ -267,6 +267,7 @@ export const WifiPage: React.FC = () => {
           ATFEnable: rad2.ATFEnable || '1',
         });
         setTxpLive2(parseInt(rad2.transmitPower || '100', 10) || 100);
+        setTxpDrop2(null);
       }
       if (rad5) {
         const d5 = d.driver_5g || {};
@@ -290,6 +291,7 @@ export const WifiPage: React.FC = () => {
           ATFEnable: rad5.ATFEnable || '1',
         });
         setTxpLive5(parseInt(rad5.transmitPower || '100', 10) || 100);
+        setTxpDrop5(null);
       }
       if (rad2 || rad5) {
         setWifiLoaded(true);
@@ -458,20 +460,21 @@ export const WifiPage: React.FC = () => {
   };
 
   const applyTxPowerLive = async (iface: 'ra0' | 'rai0', percent: number) => {
-    setTxpBusy(iface);
+    setTxpBusy((prev) => ({ ...prev, [iface]: true }));
     try {
       const r = await apiFetch<{
         ok: boolean;
         iface: string;
         percent: number;
         power_drop_dbm?: number | null;
+        output?: string;
         error?: string;
       }>('/api/wifi/txpower-live', {
         method: 'POST',
         body: JSON.stringify({ iface, percent }),
       });
       if (!r.ok) {
-        notify(r.error || `Falha ao ajustar Live TxP em ${iface}`, 'error');
+        notify(r.output || r.error || t('wifi.liveTxpFailed', { iface }), 'error');
         return;
       }
       if (iface === 'ra0') setTxpDrop2(r.power_drop_dbm ?? null);
@@ -481,7 +484,7 @@ export const WifiPage: React.FC = () => {
     } catch (e) {
       notify((e as Error).message, 'error');
     } finally {
-      setTxpBusy(null);
+      setTxpBusy((prev) => ({ ...prev, [iface]: false }));
     }
   };
 
@@ -493,6 +496,18 @@ export const WifiPage: React.FC = () => {
         body: JSON.stringify({ iface, param: param.trim(), value: String(value).trim() }),
       });
       const failed = r.ok === false || isModemError(r.output);
+      if (!failed && param.trim().toLowerCase() === 'txpower') {
+        const pct = Number(r.percent ?? value);
+        if (Number.isFinite(pct)) {
+          if (iface === 'ra0') {
+            setTxpLive2(pct);
+            setTxpDrop2(r.power_drop_dbm ?? null);
+          } else if (iface === 'rai0') {
+            setTxpLive5(pct);
+            setTxpDrop5(r.power_drop_dbm ?? null);
+          }
+        }
+      }
       notify(`${r.cmd} → ${r.output}`, failed ? 'error' : 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
@@ -820,7 +835,7 @@ export const WifiPage: React.FC = () => {
                 <Typography variant="caption" sx={{ whiteSpace: 'nowrap' }}>
                   {t('wifi.liveTxp')}: {txpLive2}%
                 </Typography>
-                <Slider size="small" min={10} max={100} value={txpLive2} onChange={(_e, v) => setTxpLive2(v as number)} />
+                <Slider size="small" min={1} max={100} value={txpLive2} onChange={(_e, v) => setTxpLive2(v as number)} />
                 {txpDrop2 != null && (
                   <Chip
                     size="small"
@@ -831,7 +846,7 @@ export const WifiPage: React.FC = () => {
                 <Button
                   size="small"
                   variant="outlined"
-                  disabled={txpBusy === 'ra0' || r2.enable === '0'}
+                  disabled={txpBusy.ra0 || r2.enable === '0'}
                   sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                   onClick={() => void applyTxPowerLive('ra0', txpLive2)}
                 >
@@ -1067,7 +1082,7 @@ export const WifiPage: React.FC = () => {
                 <Typography variant="caption" sx={{ whiteSpace: 'nowrap' }}>
                   {t('wifi.liveTxp')}: {txpLive5}%
                 </Typography>
-                <Slider size="small" min={10} max={100} value={txpLive5} onChange={(_e, v) => setTxpLive5(v as number)} />
+                <Slider size="small" min={1} max={100} value={txpLive5} onChange={(_e, v) => setTxpLive5(v as number)} />
                 {txpDrop5 != null && (
                   <Chip
                     size="small"
@@ -1078,7 +1093,7 @@ export const WifiPage: React.FC = () => {
                 <Button
                   size="small"
                   variant="outlined"
-                  disabled={txpBusy === 'rai0' || r5.enable === '0'}
+                  disabled={txpBusy.rai0 || r5.enable === '0'}
                   sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                   onClick={() => void applyTxPowerLive('rai0', txpLive5)}
                 >

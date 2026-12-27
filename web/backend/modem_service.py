@@ -2624,6 +2624,9 @@ class ModemService:
                 val = opt_val if want_on else stock_val
                 cmds.append(f'AT+ESBP=5,"{fn}",{val}')
 
+        unknown = [bid for bid in blocks if bid not in self.RF_PERF_BLOCKS]
+        if unknown:
+            raise ValueError(f"Bloco(s) RF inválido(s): {', '.join(unknown)} (use srs, ca_endc, qam, rohc).")
         if not cmds:
             raise ValueError("Nenhum bloco RF válido informado (use srs, ca_endc, qam, rohc).")
 
@@ -2640,9 +2643,9 @@ class ModemService:
 
         outs = self.ssh.at_batch(cmds, sleep_after=sleep_after)
         errors = [
-            f"{c} -> {o}"
+            f"{c} -> {(o or 'sem resposta').strip()}"
             for c, o in zip(cmds, outs)
-            if o and ("ERROR" in o.upper() and "OK" not in o.upper())
+            if not (o or "").strip() or ("ERROR" in o.upper() and "OK" not in o.upper())
         ]
         if renegotiate:
             time.sleep(2.0)

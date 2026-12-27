@@ -18,6 +18,8 @@ import com.nx620v.suite.data.HardwareRepository
 import com.nx620v.suite.data.LanClientInfo
 import com.nx620v.suite.data.ModDistribution
 import com.nx620v.suite.data.ModemRepository
+import com.nx620v.suite.data.NetloadRepository
+import com.nx620v.suite.data.NetloadState
 import com.nx620v.suite.data.OoklaServer
 import com.nx620v.suite.data.OoklaStatus
 import com.nx620v.suite.data.RankDistribution
@@ -56,16 +58,17 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 enum class Destination(val label: String) {
-    OVERVIEW("Overview"),
-    RADIO("Radio"),
-    ANTENNA("Antenna & MIMO"),
+    OVERVIEW("Visão Geral"),
+    RADIO("Rádio"),
+    ANTENNA("Antena & MIMO"),
     HARDWARE("Hardware"),
     WIFI("Wi-Fi"),
     SPEEDTEST("Speedtest"),
     STARLINK("Starlink D2D"),
     ESIM("eSIM"),
     COMMS("Comms"),
-    ENGINEERING("Engineering"),
+    ENGINEERING("Engenharia"),
+    APP("Aplicativo"),
 }
 
 data class AppUiState(
@@ -105,6 +108,8 @@ data class AppUiState(
     val selectedOoklaServer: OoklaServer? = null,
     val speedtest: SpeedtestLiveState = SpeedtestLiveState(),
     val speedtestHistory: List<SpeedtestHistoryItem> = emptyList(),
+    val netload: NetloadState = NetloadState(),
+    val netloadBusy: Boolean = false,
     val autoDownloadUpdates: Boolean = false,
     val updateStatus: UpdateStatus = UpdateStatus.Idle,
     val smsOutput: String = "",
@@ -126,6 +131,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val wifiRepo = WifiRepository(ssh, api)
     private val esimRepo = EsimRepository(ssh)
     private val speedtestRepo = SpeedtestRepository(app, ssh)
+    private val netloadRepo = NetloadRepository(app, ssh)
     private val engRepo = EngineeringRepository(ssh, api)
     private val starlinkRepo = StarlinkRepository(ssh, modemRepo, hardwareRepo)
     private val appUpdater = AppUpdater(app)
@@ -135,6 +141,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var pollJob: Job? = null
     private var wifi160PollJob: Job? = null
+    private var netloadPollJob: Job? = null
+    private var otaDownloadJob: Job? = null
+    private var otaCheckJob: Job? = null
+    private val bootProfileLock = Any()
+    private val netloadOpSeq = AtomicLong(0L)
     private var lastRecordedAtMs: Long = 0L
     private val exclusiveOpCount = AtomicInteger(0)
     private val busyCount = AtomicInteger(0)
@@ -186,11 +197,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             startPolling()
         }
         AppUpdater.installEventListener = { success, message ->
-            _state.update {
-                it.copy(
-                    updateStatus = if (success) UpdateStatus.Idle else it.updateStatus,
-                    snackbarMessage = message,
-                )
+            if (success) {
+                viewModelScope.launch(Dispatchers.IO) { appUpdater.cleanupDownloadedApks() }
+                _state.update { it.copy(updateStatus = UpdateStatus.Idle, snackbarMessage = message) }
+            } else {
+                _state.update { prev ->
+                    val nextStatus = when (val st = prev.updateStatus) {
+                        is UpdateStatus.ReadyToInstall -> UpdateStatus.Error(message = message, release = st.release)
+                        else -> st
+                    }
+                    prev.copy(updateStatus = nextStatus, snackbarMessage = message)
+                }
             }
         }
         checkForAppUpdates(manual = false)
@@ -228,7 +245,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 when (cur.destination) {
                     Destination.HARDWARE -> refreshHardware()
                     Destination.WIFI -> refreshWifi()
-                    Destination.SPEEDTEST -> checkOoklaStatus()
+                    Destination.SPEEDTEST -> {
+                        checkOoklaStatus()
+                        startNetloadPolling()
+                    }
                     Destination.COMMS -> if (cur.simInfo == null) loadSimInfo()
                     else -> Unit
                 }
@@ -245,6 +265,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectDestination(dest: Destination) {
         _state.update { it.copy(destination = dest) }
+        if (dest != Destination.SPEEDTEST) stopNetloadPolling()
         if (!hasLocalNetworkAccess()) return
         when (dest) {
             Destination.RADIO -> if (_state.value.rfPerf == null) loadRfPerfProfile()
@@ -252,7 +273,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Destination.HARDWARE -> refreshHardware()
             Destination.WIFI -> refreshWifi()
             Destination.ESIM -> if (_state.value.esim == null) loadEsim()
-            Destination.SPEEDTEST -> checkOoklaStatus()
+            Destination.SPEEDTEST -> {
+                checkOoklaStatus()
+                startNetloadPolling()
+            }
             Destination.COMMS -> if (_state.value.simInfo == null) loadSimInfo()
             else -> Unit
         }
@@ -281,11 +305,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settingsStore.save(cleanCfg)
         pollJob?.cancel()
         wifi160PollJob?.cancel()
+        netloadPollJob?.cancel()
         val endpointChanged = prev.host != cleanCfg.host || prev.sshPort != cleanCfg.sshPort || prev.username != cleanCfg.username
         val hasLocalNetwork = LocalNetworkPermission.isGranted(getApplication())
         if (endpointChanged) {
             lastRecordedAtMs = 0L
             settingsStore.clearBootTracking()
+            settingsStore.saveBootProfile(SavedBootProfile())
+            starlinkRepo.reset()
+            netloadOpSeq.incrementAndGet()
         }
         _state.update {
             val base = if (endpointChanged) {
@@ -301,11 +329,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     lanClients = emptyList(),
                     diagOutput = "",
                     wifi = WifiFullState(),
+                    txpDrop5gDbm = null,
+                    txpDrop2gDbm = null,
+                    rfPerf = null,
+                    rebootPrompt = RebootPromptState(),
                     siteSurveyOutput = "",
                     esim = null,
                     ooklaStatus = OoklaStatus(),
                     ooklaServers = emptyList(),
                     selectedOoklaServerId = null,
+                    speedtest = SpeedtestLiveState(),
+                    netload = NetloadState(),
+                    netloadBusy = false,
                     bandScanResults = emptyList(),
                     bandScanProgress = "",
                     starlink = StarlinkStatus(),
@@ -445,19 +480,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 } else null
                 val cutoffMs = snap.timestampMs - 60_000L
-                val slStatus = starlinkRepo.evaluateStatus(snap)
+                val slStatus = withContext(Dispatchers.IO) { starlinkRepo.evaluateAndTick(snap) }
+                val prevDismissed = settingsStore.loadDismissedBootEpochSec()
                 val bootOutcome = BootProfileDetector.evaluate(
                     uptimeSec = snap.uptimeSec,
                     nowEpochSec = System.currentTimeMillis() / 1000L,
                     lastUptimeSec = settingsStore.loadLastUptimeSec(),
                     lastBootEpochSec = settingsStore.loadLastBootEpochSec(),
-                    dismissedBootEpochSec = settingsStore.loadDismissedBootEpochSec(),
+                    dismissedBootEpochSec = prevDismissed,
                     profile = settingsStore.loadBootProfile(),
                 )
+                val saveDismissed = if (prevDismissed == null && bootOutcome.newDismissedBootEpochSec != null) {
+                    bootOutcome.newDismissedBootEpochSec
+                } else null
                 settingsStore.saveBootTracking(
                     bootOutcome.newLastUptimeSec,
                     bootOutcome.newLastBootEpochSec,
-                    bootOutcome.newDismissedBootEpochSec,
+                    saveDismissed,
                 )
                 _state.update { prev ->
                     val updatedHistory = (prev.signalHistory + sample).takeLast(45)
@@ -516,8 +555,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun updateBootProfile(transform: (SavedBootProfile) -> SavedBootProfile) {
-        val next = transform(settingsStore.loadBootProfile())
-        settingsStore.saveBootProfile(next)
+        synchronized(bootProfileLock) {
+            val next = transform(settingsStore.loadBootProfile())
+            settingsStore.saveBootProfile(next)
+        }
     }
 
     fun dismissRebootPrompt() {
@@ -535,9 +576,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!hasLocalNetworkAccess()) return
         val profile = settingsStore.loadBootProfile()
         val epoch = _state.value.rebootPrompt.bootEpochSec ?: settingsStore.loadLastBootEpochSec() ?: (System.currentTimeMillis() / 1000L)
-        settingsStore.saveBootTracking(null, null, epoch)
         _state.update { it.copy(rebootPrompt = it.rebootPrompt.copy(pending = false)) }
-        if (selectedKeys.isEmpty()) return
+        if (selectedKeys.isEmpty()) {
+            settingsStore.saveBootTracking(null, null, epoch)
+            return
+        }
         viewModelScope.launch {
             beginBusy()
             val applied = mutableListOf<String>()
@@ -599,11 +642,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             .onSuccess { applied.add("4G MIMO") }.onFailure { failed.add("4G MIMO") }
                     }
                 }
+                if (failed.isEmpty()) {
+                    settingsStore.saveBootTracking(null, null, epoch)
+                }
                 val msg = buildString {
                     append("Reaplicado pós-reboot: ${applied.joinToString(", ").ifBlank { "nenhum" }}")
                     if (failed.isNotEmpty()) append(" | Erro: ${failed.joinToString(", ")}")
                 }
-                _state.update { it.copy(snackbarMessage = msg) }
+                _state.update {
+                    it.copy(
+                        rebootPrompt = if (failed.isNotEmpty()) it.rebootPrompt.copy(pending = true) else it.rebootPrompt,
+                        snackbarMessage = msg,
+                    )
+                }
                 if ("wifi_160" in selectedKeys && profile.wifi160Enabled) startWifi160AutoPoll()
                 pollOnce(false)
             } finally {
@@ -881,10 +932,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // --- Starlink D2D actions ---
 
-    fun activateStarlink(earfcn: Int, plmn: String, apn: String, pauseMobiledog: Boolean, forcePlmn: Boolean) =
-        runAction("Starlink D2D", refreshAfter = true) {
-            starlinkRepo.activate(earfcn, plmn, apn, pauseMobiledog, forcePlmn)
-        }
+    fun activateStarlink(
+        earfcn: Int,
+        plmn: String,
+        apn: String,
+        ipv4Only: Boolean,
+        fastPdn: Boolean,
+        pauseMobiledog: Boolean,
+        forcePlmn: Boolean,
+        keepalive: Boolean,
+    ) = runAction("Starlink D2D", refreshAfter = true) {
+        starlinkRepo.activate(earfcn, plmn, apn, ipv4Only, fastPdn, pauseMobiledog, forcePlmn, keepalive)
+    }
 
     fun deactivateStarlink() = runAction("Restore Normal", refreshAfter = true) {
         starlinkRepo.deactivate()
@@ -1340,6 +1399,145 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(speedtest = it.speedtest.copy(running = false, phase = "cancelled", detail = "Cancelled")) }
     }
 
+    // --- NetLoad (in-RAM atomic engine on NX620v) ---
+
+    fun startNetloadPolling() {
+        if (!hasLocalNetworkAccess() || _state.value.config.password.isBlank()) return
+        if (netloadPollJob?.isActive == true) {
+            refreshNetloadStatus()
+            return
+        }
+        netloadPollJob = viewModelScope.launch {
+            while (isActive && _state.value.destination == Destination.SPEEDTEST) {
+                val cur = _state.value
+                if (!cur.pollingPaused && !isExclusiveOp && hasLocalNetworkAccess() && cur.config.password.isNotBlank()) {
+                    val seq = netloadOpSeq.get()
+                    val res = runCatchingNonCancel { withContext(Dispatchers.IO) { netloadRepo.getStatus() } }
+                    res.onSuccess { nl ->
+                        if (netloadOpSeq.get() == seq) {
+                            _state.update { it.copy(netload = nl) }
+                        }
+                    }
+                }
+                val delayMs = if (_state.value.netload.running) 1_500L else 3_500L
+                delay(delayMs)
+            }
+        }
+    }
+
+    fun stopNetloadPolling() {
+        netloadPollJob?.cancel()
+        netloadPollJob = null
+    }
+
+    fun refreshNetloadStatus() {
+        if (!hasLocalNetworkAccess() || _state.value.config.password.isBlank() || isExclusiveOp) return
+        val seq = netloadOpSeq.get()
+        viewModelScope.launch {
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { netloadRepo.getStatus() } }
+            res.onSuccess { nl ->
+                if (netloadOpSeq.get() == seq) {
+                    _state.update { it.copy(netload = nl) }
+                }
+            }
+        }
+    }
+
+    fun startNetload(
+        serverCode: String = "sao",
+        customUrl: String = "",
+        threads: Int = 8,
+        rateMbps: Double = 0.0,
+        durationSec: Long = 300L,
+        targetMb: Long = 0L,
+    ) {
+        if (!hasLocalNetworkAccess()) {
+            _state.update { it.copy(snackbarMessage = "Permissão de rede local necessária") }
+            return
+        }
+        netloadOpSeq.incrementAndGet()
+        viewModelScope.launch {
+            _state.update { it.copy(netloadBusy = true) }
+            val res = runCatchingNonCancel {
+                withContext(Dispatchers.IO) {
+                    netloadRepo.start(
+                        serverCode = serverCode,
+                        customUrl = customUrl,
+                        threads = threads,
+                        rateMbps = rateMbps,
+                        durationSec = durationSec,
+                        targetMb = targetMb,
+                    )
+                }
+            }
+            res.onSuccess { nl ->
+                netloadOpSeq.incrementAndGet()
+                val msg = if (nl.alreadyRunning) {
+                    "Conectado à instância NetLoad já ativa no NX620v"
+                } else {
+                    "NetLoad iniciado em RAM no NX620v"
+                }
+                _state.update { it.copy(netload = nl, netloadBusy = false, snackbarMessage = msg) }
+                startNetloadPolling()
+            }.onFailure { err ->
+                _state.update { it.copy(netloadBusy = false, snackbarMessage = "Erro ao iniciar NetLoad: ${err.message}") }
+            }
+        }
+    }
+
+    fun controlNetload(
+        pause: Boolean? = null,
+        rateMbps: Double? = null,
+        threads: Int? = null,
+        extendSec: Long? = null,
+        stop: Boolean = false,
+        toast: String? = null,
+    ) {
+        if (!hasLocalNetworkAccess()) return
+        netloadOpSeq.incrementAndGet()
+        viewModelScope.launch {
+            _state.update { it.copy(netloadBusy = true) }
+            val res = runCatchingNonCancel {
+                withContext(Dispatchers.IO) {
+                    netloadRepo.control(
+                        pause = pause,
+                        rateMbps = rateMbps,
+                        threads = threads,
+                        extendSec = extendSec,
+                        stop = stop,
+                    )
+                }
+            }
+            res.onSuccess { nl ->
+                netloadOpSeq.incrementAndGet()
+                _state.update {
+                    it.copy(
+                        netload = nl,
+                        netloadBusy = false,
+                        snackbarMessage = toast ?: it.snackbarMessage,
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(netloadBusy = false, snackbarMessage = "Erro ao controlar NetLoad: ${err.message}") }
+            }
+        }
+    }
+
+    fun resetNetload() {
+        if (!hasLocalNetworkAccess()) return
+        netloadOpSeq.incrementAndGet()
+        viewModelScope.launch {
+            _state.update { it.copy(netloadBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { netloadRepo.resetIdle() } }
+            res.onSuccess { nl ->
+                netloadOpSeq.incrementAndGet()
+                _state.update { it.copy(netload = nl, netloadBusy = false) }
+            }.onFailure {
+                _state.update { it.copy(netloadBusy = false) }
+            }
+        }
+    }
+
     // --- Comms actions ---
 
     fun readSms(box: Int) {
@@ -1448,11 +1646,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun createInstallPermissionIntent() = appUpdater.createInstallPermissionIntent()
 
     fun dismissUpdateBanner() {
+        val cur = _state.value.updateStatus
+        if (cur is UpdateStatus.Downloading || cur is UpdateStatus.Staging) return
+        if (cur is UpdateStatus.ReadyToInstall) {
+            val sid = cur.sessionId
+            viewModelScope.launch(Dispatchers.IO) { appUpdater.abandonSession(sid) }
+        }
         _state.update { it.copy(updateStatus = UpdateStatus.Idle) }
     }
 
     fun checkForAppUpdates(manual: Boolean = true) {
-        viewModelScope.launch {
+        if (otaCheckJob?.isActive == true) return
+        otaCheckJob = viewModelScope.launch {
             if (manual) {
                 _state.update { it.copy(updateStatus = UpdateStatus.Checking) }
             }
@@ -1484,7 +1689,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadAndStageUpdate(release: UpdateRelease) {
-        viewModelScope.launch {
+        if (otaDownloadJob?.isActive == true) return
+        otaDownloadJob = viewModelScope.launch {
             _state.update { it.copy(updateStatus = UpdateStatus.Downloading(release, 0L, release.apkSize)) }
             val res = runCatchingNonCancel {
                 withContext(Dispatchers.IO) {
@@ -1530,6 +1736,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         AppUpdater.installEventListener = null
         pollJob?.cancel()
         wifi160PollJob?.cancel()
+        netloadPollJob?.cancel()
+        otaDownloadJob?.cancel()
+        otaCheckJob?.cancel()
         ssh.close()
         super.onCleared()
     }

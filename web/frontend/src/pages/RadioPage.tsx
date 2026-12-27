@@ -88,35 +88,52 @@ export const RadioPage: React.FC = () => {
   });
   const [rfPerfLoading, setRfPerfLoading] = useState(false);
   const [rfPerfApplying, setRfPerfApplying] = useState(false);
+  const [rfPerfError, setRfPerfError] = useState('');
+  const [rfPendingPayload, setRfPendingPayload] = useState<{ preset?: 'max' | 'default'; blocks?: Record<string, boolean> } | null>(null);
+  const rfMountedRef = useRef(true);
+  const rfSeqRef = useRef(0);
 
   const loadRfPerf = async () => {
+    const seq = ++rfSeqRef.current;
     setRfPerfLoading(true);
+    setRfPerfError('');
     try {
       const data = await apiFetch<RfPerfProfile>('/api/radio/rf-perf');
+      if (!rfMountedRef.current || seq !== rfSeqRef.current) return;
       setRfPerf(data);
       const next: Record<string, boolean> = {};
       for (const [k, v] of Object.entries(data.blocks || {})) {
         next[k] = Boolean(v.active);
       }
       setRfDraft(next);
-    } catch {
-      // ignore initial offline error
+    } catch (e) {
+      if (!rfMountedRef.current || seq !== rfSeqRef.current) return;
+      setRfPerfError((e as Error)?.message || 'Failed to load RF capabilities.');
     } finally {
-      setRfPerfLoading(false);
+      if (rfMountedRef.current && seq === rfSeqRef.current) {
+        setRfPerfLoading(false);
+      }
     }
   };
 
   useEffect(() => {
+    rfMountedRef.current = true;
     void loadRfPerf();
+    return () => {
+      rfMountedRef.current = false;
+    };
   }, []);
 
   const applyRfPerf = async (payload: { preset?: 'max' | 'default'; blocks?: Record<string, boolean> }) => {
+    rfSeqRef.current += 1;
     setRfPerfApplying(true);
+    setRfPerfError('');
     try {
       const data = await apiFetch<RfPerfProfile>('/api/radio/rf-perf', {
         method: 'POST',
         body: JSON.stringify({ ...payload, renegotiate: true }),
       });
+      if (!rfMountedRef.current) return;
       setRfPerf(data);
       const next: Record<string, boolean> = {};
       for (const [k, v] of Object.entries(data.blocks || {})) {
@@ -129,12 +146,16 @@ export const RadioPage: React.FC = () => {
           : data.state === 'default'
             ? t('radio.rfPerfStateDefault')
             : `${data.active_blocks}/${data.total_blocks}`;
-      notify(`5G/4G RF → ${label}`, data.ok ? 'success' : 'warning');
+      if (!data.ok && Array.isArray(data.errors) && data.errors.length > 0) {
+        notify(`5G/4G RF → ${label}: ${data.errors[0]}`, 'warning');
+      } else {
+        notify(`5G/4G RF → ${label}`, data.ok ? 'success' : 'warning');
+      }
       await refreshNow();
     } catch (e) {
-      notify((e as Error).message, 'error');
+      if (rfMountedRef.current) notify((e as Error).message, 'error');
     } finally {
-      setRfPerfApplying(false);
+      if (rfMountedRef.current) setRfPerfApplying(false);
     }
   };
 
@@ -749,14 +770,6 @@ export const RadioPage: React.FC = () => {
                   }}
                 />
               )}
-              {rfPerf?.pusch_lbrm_disabled === 0 && (
-                <Chip
-                  size="small"
-                  variant="outlined"
-                  label={t('radio.rfPerfLbrmGuard')}
-                  sx={{ height: 22, fontSize: '0.68rem', fontFamily: theme.m3.monoFont }}
-                />
-              )}
             </Stack>
           }
           subheader={t('radio.rfPerfSubtitle')}
@@ -768,8 +781,8 @@ export const RadioPage: React.FC = () => {
               <Button
                 size="small"
                 variant="outlined"
-                disabled={rfPerfApplying}
-                onClick={() => void applyRfPerf({ preset: 'default' })}
+                disabled={rfPerfApplying || !rfPerf}
+                onClick={() => setRfPendingPayload({ preset: 'default' })}
               >
                 {t('radio.rfPerfRestoreDefault')}
               </Button>
@@ -777,8 +790,8 @@ export const RadioPage: React.FC = () => {
                 size="small"
                 variant="contained"
                 startIcon={<BoltRoundedIcon />}
-                disabled={rfPerfApplying}
-                onClick={() => void applyRfPerf({ preset: 'max' })}
+                disabled={rfPerfApplying || !rfPerf}
+                onClick={() => setRfPendingPayload({ preset: 'max' })}
               >
                 {rfPerfApplying ? t('radio.rfPerfApplying') : t('radio.rfPerfUnlockMax')}
               </Button>
@@ -786,50 +799,88 @@ export const RadioPage: React.FC = () => {
           }
         />
         <CardContent>
-          <Grid container spacing={1.5}>
-            {Object.entries(rfPerf?.blocks || {}).map(([key, block]) => (
-              <Grid key={key} size={{ xs: 12, md: 6 }}>
-                <Box
-                  sx={{
-                    p: 1.25,
-                    borderRadius: 3,
-                    bgcolor: theme.m3.surfaceContainer,
-                    border: `1px solid ${rfDraft[key] ? theme.palette.primary.main : theme.m3.outlineVariant}`,
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 1.5,
-                  }}
-                >
-                  <Box>
-                    <Typography variant="body2" fontWeight={600}>
-                      {block.label}
-                    </Typography>
-                    <Typography variant="caption" color="text.secondary" display="block">
-                      {block.description}
-                    </Typography>
+          {rfPerfLoading && !rfPerf ? (
+            <Typography variant="body2" color="text.secondary">
+              {t('common.loading', { defaultValue: 'Loading…' })}
+            </Typography>
+          ) : rfPerfError && !rfPerf ? (
+            <Stack direction="row" spacing={1.5} alignItems="center">
+              <Typography variant="body2" color="error">
+                {rfPerfError}
+              </Typography>
+              <Button size="small" variant="outlined" onClick={() => void loadRfPerf()}>
+                {t('common.retry', { defaultValue: 'Retry' })}
+              </Button>
+            </Stack>
+          ) : (
+            <Grid container spacing={1.5}>
+              {Object.entries(rfPerf?.blocks || {}).map(([key, block]) => (
+                <Grid key={key} size={{ xs: 12, md: 6 }}>
+                  <Box
+                    sx={{
+                      p: 1.25,
+                      borderRadius: 3,
+                      bgcolor: theme.m3.surfaceContainer,
+                      border: `1px solid ${rfDraft[key] ? theme.palette.primary.main : theme.m3.outlineVariant}`,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 1.5,
+                    }}
+                  >
+                    <Box>
+                      <Typography variant="body2" fontWeight={600}>
+                        {block.label}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        {block.description}
+                      </Typography>
+                    </Box>
+                    <Switch
+                      checked={Boolean(rfDraft[key])}
+                      disabled={rfPerfApplying}
+                      onChange={(e) => setRfDraft((prev) => ({ ...prev, [key]: e.target.checked }))}
+                    />
                   </Box>
-                  <Switch
-                    checked={Boolean(rfDraft[key])}
-                    disabled={rfPerfApplying}
-                    onChange={(e) => setRfDraft((prev) => ({ ...prev, [key]: e.target.checked }))}
-                  />
-                </Box>
-              </Grid>
-            ))}
-          </Grid>
+                </Grid>
+              ))}
+            </Grid>
+          )}
           {rfPerfDirty && (
             <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1.5 }}>
               <Button
                 size="small"
                 variant="contained"
-                disabled={rfPerfApplying}
-                onClick={() => void applyRfPerf({ blocks: rfDraft })}
+                disabled={rfPerfApplying || !rfPerf}
+                onClick={() => setRfPendingPayload({ blocks: rfDraft })}
               >
                 {rfPerfApplying ? t('radio.rfPerfApplying') : t('radio.rfPerfApplyBlocks')}
               </Button>
             </Box>
           )}
+          <Dialog open={rfPendingPayload !== null} onClose={() => setRfPendingPayload(null)} maxWidth="xs" fullWidth>
+            <DialogTitle>{t('radio.rfPerfTitle', { defaultValue: '5G/4G RF Capabilities' })}</DialogTitle>
+            <DialogContent>
+              <Typography variant="body2" color="text.secondary">
+                Applying AT+ESBP changes will execute AT+CFUN=4 → AT+CFUN=1 to renegotiate UE capabilities, briefly dropping the cellular connection (~5–10 s).
+              </Typography>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setRfPendingPayload(null)}>
+                {t('common.cancel', { defaultValue: 'Cancel' })}
+              </Button>
+              <Button
+                variant="contained"
+                onClick={() => {
+                  const p = rfPendingPayload;
+                  setRfPendingPayload(null);
+                  if (p) void applyRfPerf(p);
+                }}
+              >
+                {t('common.confirm', { defaultValue: 'Confirm' })}
+              </Button>
+            </DialogActions>
+          </Dialog>
         </CardContent>
       </Card>
 

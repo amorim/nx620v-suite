@@ -1,24 +1,31 @@
 package com.nx620v.suite.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.SatelliteAlt
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +48,8 @@ import com.nx620v.suite.ui.theme.SignalFair
 import com.nx620v.suite.ui.theme.SignalGood
 import com.nx620v.suite.ui.theme.rsrpColor
 import com.nx620v.suite.ui.theme.sinrColor
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -52,12 +61,16 @@ fun StarlinkScreen(
     val sl = state.starlink
     val t = state.telemetry
     val serving = t.serving
+    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     var earfcnText by remember(sl.earfcn) { mutableStateOf(sl.earfcn.toString()) }
     var plmnText by remember(sl.plmn) { mutableStateOf(sl.plmn) }
     var apnText by remember(sl.apn) { mutableStateOf(sl.apn) }
-    var pauseMobiledog by remember { mutableStateOf(true) }
-    var forcePlmn by remember { mutableStateOf(false) }
+    var ipv4Only by remember(sl.ipv4Only) { mutableStateOf(sl.ipv4Only) }
+    var fastPdn by remember(sl.fastPdn) { mutableStateOf(sl.fastPdn) }
+    var pauseMobiledog by remember(sl.pauseMobiledog) { mutableStateOf(sl.pauseMobiledog) }
+    var forcePlmn by remember(sl.forcePlmn) { mutableStateOf(sl.forcePlmn) }
+    var keepalive by remember(sl.keepalive) { mutableStateOf(sl.keepalive) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -66,12 +79,13 @@ fun StarlinkScreen(
     ) {
         item {
             val badgeText = when {
-                sl.satelliteDetected -> "SATELLITE LINKED"
-                sl.active -> "HUNTING LEO"
-                else -> "INACTIVE"
+                sl.satelliteHasIp -> "SAT + IP"
+                sl.satelliteDetected -> "SATÉLITE"
+                sl.active -> "CAÇANDO LEO"
+                else -> "INATIVO"
             }
             val badgeColor = when {
-                sl.satelliteDetected -> SignalGood
+                sl.satelliteHasIp || sl.satelliteDetected -> SignalGood
                 sl.active -> SignalFair
                 else -> MaterialTheme.colorScheme.outline
             }
@@ -81,7 +95,7 @@ fun StarlinkScreen(
                 trailing = { StatusPill(badgeText, badgeColor) },
             ) {
                 Text(
-                    text = sl.detail.ifBlank { "Isolates LTE B7 / EARFCN 3425, pauses mobiledog, and optimizes PS-only attach for LEO passes." },
+                    text = sl.detail.ifBlank { "Isola LTE B7 / EARFCN 3425, desativa IMS, habilita roaming e otimiza Turbo Attach IPv4-only para passagens LEO." },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -106,26 +120,40 @@ fun StarlinkScreen(
                 OutlinedTextField(
                     value = apnText,
                     onValueChange = { apnText = it },
-                    label = { Text("Initial Attach APN (IPv4)") },
+                    label = { Text("Initial Attach APN") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Pause mobiledog during hunt", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = pauseMobiledog, onCheckedChange = { pauseMobiledog = it })
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Force PLMN lock (AT+COPS=1)", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = forcePlmn, onCheckedChange = { forcePlmn = it })
-                }
+                StarlinkToggleRow(
+                    title = "IA APN IPv4-only",
+                    subtitle = "Grava IPv4 no LTE Attach antes do ciclo RF (sem aguardar IPv6 SLAAC)",
+                    checked = ipv4Only,
+                    onCheckedChange = { ipv4Only = it },
+                )
+                StarlinkToggleRow(
+                    title = "Fast PDN automático (ubus)",
+                    subtitle = "Dispara ubus call modem_pdn start assim que registrar",
+                    checked = fastPdn,
+                    onCheckedChange = { fastPdn = it },
+                )
+                StarlinkToggleRow(
+                    title = "Pausar mobiledog",
+                    subtitle = "Evita reboots do watchdog entre passagens de satélite",
+                    checked = pauseMobiledog,
+                    onCheckedChange = { pauseMobiledog = it },
+                )
+                StarlinkToggleRow(
+                    title = "Forçar PLMN manual (AT+COPS=1)",
+                    subtitle = "Trava busca na operadora alvo em vez de seleção automática",
+                    checked = forcePlmn,
+                    onCheckedChange = { forcePlmn = it },
+                )
+                StarlinkToggleRow(
+                    title = "Keepalive RRC",
+                    subtitle = "Ping leve a cada 10s com IP ativo para manter RRC conectado",
+                    checked = keepalive,
+                    onCheckedChange = { keepalive = it },
+                )
                 val parsedEarfcn = earfcnText.toIntOrNull()
                 val earfcnValid = parsedEarfcn != null && RfCalc.earfcnToInfo(parsedEarfcn) != null
                 val plmnValid = Regex("""^\d{5,6}$""").matches(plmnText.trim())
@@ -134,28 +162,28 @@ fun StarlinkScreen(
                     Button(
                         onClick = {
                             val e = parsedEarfcn ?: return@Button
-                            vm.activateStarlink(e, plmnText, apnText, pauseMobiledog, forcePlmn)
+                            vm.activateStarlink(e, plmnText, apnText, ipv4Only, fastPdn, pauseMobiledog, forcePlmn, keepalive)
                         },
                         enabled = !state.busy && earfcnValid && plmnValid && apnValid,
-                    ) { Text(if (sl.active) "Re-Apply D2D" else "Activate D2D") }
+                    ) { Text(if (sl.active) "Reaplicar D2D" else "Ativar Caçador") }
                     OutlinedButton(
                         onClick = { vm.deactivateStarlink() },
-                        enabled = !state.busy,
+                        enabled = !state.busy && sl.active,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) { Text("Deactivate & Restore") }
+                    ) { Text("Restaurar 5G/4G") }
                     FilledTonalButton(
                         onClick = { vm.fastPdnStarlink() },
                         enabled = !state.busy,
                     ) {
-                        androidx.compose.material3.Icon(Icons.Filled.Bolt, contentDescription = null)
-                        Text(" Fast PDN")
+                        Icon(Icons.Filled.Bolt, contentDescription = null)
+                        Text(" Forçar PDN")
                     }
                 }
             }
         }
 
         item {
-            SectionCard(title = "Live Serving Signal", icon = Icons.Filled.CellTower) {
+            SectionCard(title = "Sinal Ao Vivo", icon = Icons.Filled.CellTower) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetricTile(
                         label = "RSRP",
@@ -171,7 +199,7 @@ fun StarlinkScreen(
                         accent = sinrColor(serving?.sinr),
                         modifier = Modifier.weight(1f),
                     )
-                    MetricTile("Band", serving?.band ?: "-", modifier = Modifier.weight(1f))
+                    MetricTile("Banda", serving?.band ?: "-", modifier = Modifier.weight(1f))
                 }
                 Text(
                     text = "PLMN: ${serving?.plmn?.ifBlank { "-" } ?: "-"} · PCI: ${serving?.pci ?: "-"} · EARFCN: ${serving?.arfcn ?: "-"} · IPv4: ${t.ipv4.ifBlank { "-" }}",
@@ -181,5 +209,67 @@ fun StarlinkScreen(
                 )
             }
         }
+
+        if (sl.actionsLog.isNotEmpty()) {
+            item {
+                SectionCard(title = "Log Turbo Attach", icon = Icons.Filled.Terminal) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = sl.actionsLog.takeLast(15).joinToString("\n"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (sl.passes.isNotEmpty()) {
+            item {
+                SectionCard(title = "Passagens LEO (${sl.passes.size})", icon = Icons.Filled.History) {
+                    sl.passes.take(10).forEachIndexed { idx, p ->
+                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        val dur = p.endedAtMs?.let { "${((it - p.startedAtMs) / 1000L).coerceAtLeast(1L)}s" } ?: "Ativa"
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "#${p.id} · ${timeFmt.format(Date(p.startedAtMs))} ($dur) · PCIs: ${p.pcis.ifEmpty { listOf("-") }.joinToString(",")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            Text(
+                                text = "RSRP ${p.bestRsrp?.let { kotlin.math.round(it).toInt() } ?: "-"} dBm · SINR ${p.bestSinr?.let { String.format(Locale.US, "%.1f", it) } ?: "-"} dB · IP ${p.ipv4.ifBlank { "-" }}${p.attachMs?.let { " · Attach ${it}ms" } ?: ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StarlinkToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

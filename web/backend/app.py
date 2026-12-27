@@ -19,6 +19,7 @@ import math
 import mimetypes
 import queue
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -57,6 +58,7 @@ from .rf_calc import (
 )
 from .ssh_session import PersistentSSHBridge, SSHError, UbusListenerThread
 from . import speedtest_service
+from . import netload_service
 from .starlink_service import StarlinkHunterService
 from .system_suites import SystemSuitesService
 from .terminal_service import handle_terminal_websocket
@@ -65,24 +67,33 @@ from .wifi_service import WifiEngineeringService
 
 logger = logging.getLogger("nx620v.app")
 
-SUITE_VERSION = "1.2.0"
+SUITE_VERSION = "1.2.1"
 GITHUB_REPO = "londresarthur/nx620v-suite"
 _UPDATE_CACHE_TTL_SEC = 6 * 3600
-_update_cache: Dict[str, Any] = {"ts": 0.0, "data": None}
+_UPDATE_ERR_CACHE_TTL_SEC = 300
+_update_cache_lock = threading.Lock()
+_update_cache: Dict[str, Any] = {"ts": 0.0, "ttl": _UPDATE_CACHE_TTL_SEC, "data": None}
+_boot_prompt_lock = threading.Lock()
+_last_uptime_persist_ts: float = 0.0
 
 
-def _parse_semver(ver: str) -> tuple[int, int, int]:
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)", str(ver or ""))
+def _parse_semver(ver: str) -> tuple[int, int, int, int]:
+    """Compara semver (major, minor, patch, is_stable): suporta v1.3 e pré-release (1.2.1-rc1 < 1.2.1)."""
+    s = str(ver or "").strip().lstrip("vV")
+    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:-[A-Za-z0-9._-]+)?", s)
     if not m:
-        return (0, 0, 0)
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        return (0, 0, 0, 0)
+    is_stable = 0 if "-" in s.split("+", 1)[0] else 1
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0), is_stable)
 
 
 def _check_github_update(force: bool = False) -> Dict[str, Any]:
     now = time.time()
-    cached = _update_cache.get("data")
-    if not force and cached and (now - float(_update_cache.get("ts") or 0.0)) < _UPDATE_CACHE_TTL_SEC:
-        return dict(cached)
+    with _update_cache_lock:
+        cached = _update_cache.get("data")
+        ttl = float(_update_cache.get("ttl") or _UPDATE_CACHE_TTL_SEC)
+        if not force and cached and (now - float(_update_cache.get("ts") or 0.0)) < ttl:
+            return dict(cached)
 
     url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
     req = urllib.request.Request(
@@ -120,11 +131,13 @@ def _check_github_update(force: bool = False) -> Dict[str, Any]:
             "checked_at": now,
             "error": "",
         }
-        _update_cache["ts"] = now
-        _update_cache["data"] = data
+        with _update_cache_lock:
+            _update_cache["ts"] = now
+            _update_cache["ttl"] = _UPDATE_CACHE_TTL_SEC
+            _update_cache["data"] = data
         return dict(data)
     except Exception as exc:
-        return {
+        err_data = {
             "current_version": SUITE_VERSION,
             "latest_version": SUITE_VERSION,
             "tag_name": f"v{SUITE_VERSION}",
@@ -136,6 +149,11 @@ def _check_github_update(force: bool = False) -> Dict[str, Any]:
             "checked_at": now,
             "error": str(exc),
         }
+        with _update_cache_lock:
+            _update_cache["ts"] = now
+            _update_cache["ttl"] = _UPDATE_ERR_CACHE_TTL_SEC
+            _update_cache["data"] = err_data
+        return dict(err_data)
 
 
 def _build_saved_boot_items(s: Dict[str, str]) -> List[Dict[str, Any]]:
@@ -144,14 +162,18 @@ def _build_saved_boot_items(s: Dict[str, str]) -> List[Dict[str, Any]]:
         ch = s.get("wifi_160_channel") or "36"
         items.append({"key": "wifi_160", "label": "Wi-Fi 5 GHz 160 MHz", "detail": f"Canal {ch}"})
     txp5 = (s.get("boot_wifi_txp_rai0") or "").strip()
-    if txp5.isdigit() and int(txp5) != 100:
+    if txp5.isdigit() and 1 <= int(txp5) < 100:
         items.append({"key": "wifi_txp_rai0", "label": "Wi-Fi 5 GHz Live TxP", "detail": f"{txp5}%"})
     txp2 = (s.get("boot_wifi_txp_ra0") or "").strip()
-    if txp2.isdigit() and int(txp2) != 100:
+    if txp2.isdigit() and 1 <= int(txp2) < 100:
         items.append({"key": "wifi_txp_ra0", "label": "Wi-Fi 2.4 GHz Live TxP", "detail": f"{txp2}%"})
     fan_mode = (s.get("boot_fan_mode") or "").strip() or (s.get("fan_mode") or "factory").strip()
     if fan_mode == "manual":
-        g = int(s.get("fan_manual_gear") or "3")
+        try:
+            g = int(s.get("fan_manual_gear") or "3")
+        except (TypeError, ValueError):
+            g = 3
+        g = max(0, min(3, g))
         g_name = GEAR_META.get(g, GEAR_META[3])["name"]
         items.append({"key": "fan", "label": "Cooler / Ventoinha", "detail": f"Manual ({g_name})"})
     elif fan_mode == "curve":
@@ -176,48 +198,59 @@ def _build_saved_boot_items(s: Dict[str, str]) -> List[Dict[str, Any]]:
 
 
 def _evaluate_reboot_prompt(up_int: Optional[int] = None) -> Dict[str, Any]:
-    s = db.get_settings()
-    now_sec = int(time.time())
-    last_epoch_raw = (s.get("last_boot_epoch") or "").strip()
-    dismissed_raw = (s.get("dismissed_boot_epoch") or "").strip()
-    last_up_raw = (s.get("last_router_uptime") or "").strip()
+    global _last_uptime_persist_ts
+    with _boot_prompt_lock:
+        s = db.get_settings()
+        now_f = time.time()
+        now_sec = int(now_f)
+        last_epoch_raw = (s.get("last_boot_epoch") or "").strip()
+        dismissed_raw = (s.get("dismissed_boot_epoch") or "").strip()
+        last_up_raw = (s.get("last_router_uptime") or "").strip()
 
-    last_epoch = int(last_epoch_raw) if last_epoch_raw.lstrip("-").isdigit() else None
-    dismissed_epoch = int(dismissed_raw) if dismissed_raw.lstrip("-").isdigit() else None
-    last_up = int(last_up_raw) if last_up_raw.isdigit() else None
+        last_epoch = int(last_epoch_raw) if last_epoch_raw.lstrip("-").isdigit() else None
+        dismissed_epoch = int(dismissed_raw) if dismissed_raw.lstrip("-").isdigit() else None
+        last_up = int(last_up_raw) if last_up_raw.isdigit() else None
 
-    reboot_detected = False
-    if up_int is not None:
-        cur_epoch = now_sec - int(up_int)
-        updates: Dict[str, Any] = {"last_router_uptime": str(int(up_int))}
-        if last_epoch is None:
-            # Primeira observação: registra baseline sem disparar modal falso
-            last_epoch = cur_epoch
-            dismissed_epoch = cur_epoch
-            updates["last_boot_epoch"] = str(cur_epoch)
-            updates["dismissed_boot_epoch"] = str(cur_epoch)
-        else:
-            uptime_dropped = last_up is not None and (int(up_int) + 15) < last_up
-            epoch_shifted = abs(cur_epoch - last_epoch) > 90
-            if uptime_dropped or epoch_shifted:
-                reboot_detected = True
+        reboot_detected = False
+        if up_int is not None:
+            cur_epoch = now_sec - int(up_int)
+            updates: Dict[str, Any] = {}
+            if last_epoch is None:
+                # Primeira observação: registra baseline sem disparar modal falso
                 last_epoch = cur_epoch
+                dismissed_epoch = cur_epoch
                 updates["last_boot_epoch"] = str(cur_epoch)
-        db.set_settings(updates)
+                updates["dismissed_boot_epoch"] = str(cur_epoch)
+                updates["last_router_uptime"] = str(int(up_int))
+                _last_uptime_persist_ts = now_f
+            else:
+                uptime_dropped = last_up is not None and (int(up_int) + 15) < last_up
+                epoch_shifted = abs(cur_epoch - last_epoch) > 90
+                if uptime_dropped or epoch_shifted:
+                    reboot_detected = True
+                    last_epoch = cur_epoch
+                    updates["last_boot_epoch"] = str(cur_epoch)
+                    updates["last_router_uptime"] = str(int(up_int))
+                    _last_uptime_persist_ts = now_f
+                elif (now_f - _last_uptime_persist_ts) >= 60.0:
+                    updates["last_router_uptime"] = str(int(up_int))
+                    _last_uptime_persist_ts = now_f
+            if updates:
+                db.set_settings(updates)
 
-    items = _build_saved_boot_items(s)
-    pending = (
-        len(items) > 0
-        and last_epoch is not None
-        and (dismissed_epoch is None or abs(last_epoch - dismissed_epoch) > 90)
-    )
-    return {
-        "pending": pending,
-        "reboot_detected": reboot_detected,
-        "boot_epoch": last_epoch,
-        "uptime_sec": up_int,
-        "items": items,
-    }
+        items = _build_saved_boot_items(s)
+        pending = (
+            len(items) > 0
+            and last_epoch is not None
+            and (dismissed_epoch is None or abs(last_epoch - dismissed_epoch) > 90)
+        )
+        return {
+            "pending": pending,
+            "reboot_detected": reboot_detected,
+            "boot_epoch": last_epoch,
+            "uptime_sec": up_int,
+            "items": items,
+        }
 
 
 def _apply_boot_profile_keys(keys: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -232,7 +265,7 @@ def _apply_boot_profile_keys(keys: Optional[List[str]] = None) -> Dict[str, Any]
         try:
             if key == "wifi_160":
                 ch = int(s.get("wifi_160_channel") or "36")
-                res = wifi_svc.apply_160mhz_live(channel=ch, enable_guard=True, source="boot_prompt")
+                res = wifi_svc.apply_160mhz_live(channel=ch, enable_guard=True, reason="boot_prompt")
                 if not res.get("ok"):
                     raise RuntimeError(res.get("error") or "Falha ao aplicar 160 MHz")
                 applied.append(key)
@@ -240,13 +273,13 @@ def _apply_boot_profile_keys(keys: Optional[List[str]] = None) -> Dict[str, Any]
                 pct = int(s.get("boot_wifi_txp_rai0") or "100")
                 res = wifi_svc.set_tx_power_live("rai0", pct, save_boot_profile=True)
                 if not res.get("ok"):
-                    raise RuntimeError(res.get("error") or "Falha ao aplicar TxP 5 GHz")
+                    raise RuntimeError(res.get("error") or res.get("output") or "Falha ao aplicar TxP 5 GHz")
                 applied.append(key)
             elif key == "wifi_txp_ra0":
                 pct = int(s.get("boot_wifi_txp_ra0") or "100")
                 res = wifi_svc.set_tx_power_live("ra0", pct, save_boot_profile=True)
                 if not res.get("ok"):
-                    raise RuntimeError(res.get("error") or "Falha ao aplicar TxP 2.4 GHz")
+                    raise RuntimeError(res.get("error") or res.get("output") or "Falha ao aplicar TxP 2.4 GHz")
                 applied.append(key)
             elif key == "fan":
                 mode = (s.get("boot_fan_mode") or "").strip() or (s.get("fan_mode") or "factory").strip()
@@ -283,9 +316,12 @@ def _apply_boot_profile_keys(keys: Optional[List[str]] = None) -> Dict[str, Any]
         except Exception as exc:
             errors[key] = str(exc)
 
-    last_epoch = (db.get_settings().get("last_boot_epoch") or "").strip()
-    if last_epoch:
-        db.set_settings({"dismissed_boot_epoch": last_epoch})
+    # Só marca o boot como dispensado quando não houver erros (permite tentar novamente itens que falharam).
+    if len(errors) == 0:
+        with _boot_prompt_lock:
+            last_epoch = (db.get_settings().get("last_boot_epoch") or "").strip()
+            if last_epoch:
+                db.set_settings({"dismissed_boot_epoch": last_epoch})
     return {
         "ok": len(errors) == 0,
         "applied": applied,
@@ -358,6 +394,7 @@ speedtest_mgr = speedtest_service.SpeedtestRunManager(
     db=db,
     get_telemetry_fn=lambda: state.last_telemetry,
 )
+netload_svc = netload_service.NetloadService(ssh_bridge)
 
 
 def _on_ubus_event(topic: str, raw_line: str) -> None:
@@ -449,6 +486,8 @@ async def _collect_full_telemetry(
         up_int,
     )
     tel["fan"] = fan_st
+    # Avalia reboot prompt ANTES de check_and_reapply_on_boot para não perder uptime_dropped
+    tel["reboot_prompt"] = await asyncio.to_thread(_evaluate_reboot_prompt, up_int)
     if run_guards:
         tel["wifi_160_guard"] = await asyncio.to_thread(wifi_svc.check_and_enforce_160mhz, up_int)
         tel["boot_reapply"] = await asyncio.to_thread(sys_svc.check_and_reapply_on_boot, up_int)
@@ -456,7 +495,6 @@ async def _collect_full_telemetry(
         tel["wifi_160_guard"] = wifi_svc.get_guard_status()
         tel["boot_reapply"] = sys_svc.get_boot_reapply_status()
     tel["boot_all"] = _get_boot_all_status()
-    tel["reboot_prompt"] = await asyncio.to_thread(_evaluate_reboot_prompt, up_int)
     sl_status = await asyncio.to_thread(starlink_svc.process_telemetry, tel)
     tel["starlink"] = sl_status
     tel["recording_session_id"] = state.recording_session_id
@@ -534,6 +572,7 @@ async def _telemetry_loop() -> None:
                     # Apenas 1 `read` em `/proc/uptime` a cada 15s (0 forks, 0 AT, 0 iwpriv) para detectar reboot
                     up_int = await asyncio.to_thread(modem_svc.read_uptime_only)
                     if up_int is not None:
+                        await asyncio.to_thread(_evaluate_reboot_prompt, up_int)
                         await asyncio.to_thread(fan_svc.check_reboot_only, up_int)
                         await asyncio.to_thread(wifi_svc.check_and_enforce_160mhz, up_int)
                         await asyncio.to_thread(sys_svc.check_and_reapply_on_boot, up_int)
@@ -1127,12 +1166,13 @@ async def boot_profile_apply(req: BootProfileApplyReq):
 
 @app.post("/api/boot-profile/dismiss", dependencies=[Depends(check_pin)])
 async def boot_profile_dismiss(req: BootProfileDismissReq):
-    s = await asyncio.to_thread(db.get_settings)
-    epoch = req.boot_epoch
-    if epoch is None:
-        raw = (s.get("last_boot_epoch") or "").strip()
-        epoch = int(raw) if raw.lstrip("-").isdigit() else int(time.time())
-    await asyncio.to_thread(db.set_settings, {"dismissed_boot_epoch": str(epoch)})
+    with _boot_prompt_lock:
+        s = await asyncio.to_thread(db.get_settings)
+        epoch = req.boot_epoch
+        if epoch is None or abs(int(epoch) - int(time.time())) > 10 * 365 * 86400:
+            raw = (s.get("last_boot_epoch") or "").strip()
+            epoch = int(raw) if raw.lstrip("-").isdigit() else int(time.time())
+        await asyncio.to_thread(db.set_settings, {"dismissed_boot_epoch": str(int(epoch))})
     prompt = await asyncio.to_thread(_evaluate_reboot_prompt, None)
     state.wake()
     return {"ok": True, "reboot_prompt": prompt}
@@ -1798,6 +1838,97 @@ async def speedtest_lan_start(req: WifiSpeedtestReq, request: Request):
         raise HTTPException(code, msg)
 
 
+class NetloadStartReq(BaseModel):
+    server_code: str = "sao"
+    custom_url: str = ""
+    threads: int = 8
+    rate_mbps: float = 0.0
+    duration_sec: int = 300
+    target_mb: int = 0
+    iface: str = ""
+
+
+class NetloadControlReq(BaseModel):
+    pause: Optional[bool] = None
+    rate_mbps: Optional[float] = None
+    threads: Optional[int] = None
+    extend_sec: Optional[int] = None
+    stop: bool = False
+
+
+@app.get("/api/speedtest/netload/servers", dependencies=[Depends(check_pin)])
+async def speedtest_netload_servers():
+    return {
+        "default_code": "sao",
+        "regions": netload_service.NETLOAD_REGIONS,
+    }
+
+
+@app.get("/api/speedtest/netload/status", dependencies=[Depends(check_pin)])
+async def speedtest_netload_status():
+    try:
+        st = await asyncio.to_thread(netload_svc.get_status)
+        return {"ok": True, "state": st}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "state": netload_service.empty_state()}
+
+
+@app.post("/api/speedtest/netload/start", dependencies=[Depends(check_pin)])
+async def speedtest_netload_start(req: NetloadStartReq):
+    try:
+        st = await asyncio.to_thread(
+            netload_svc.start,
+            server_code=req.server_code,
+            custom_url=req.custom_url,
+            threads=req.threads,
+            rate_mbps=req.rate_mbps,
+            duration_sec=req.duration_sec,
+            target_mb=req.target_mb,
+            iface=req.iface,
+        )
+        return {"ok": True, "state": st, "already_running": bool(st.get("already_running"))}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception as exc:
+        raise HTTPException(502, f"Falha ao iniciar NetLoad no NX620v: {exc}")
+
+
+@app.post("/api/speedtest/netload/control", dependencies=[Depends(check_pin)])
+async def speedtest_netload_control(req: NetloadControlReq):
+    try:
+        st = await asyncio.to_thread(
+            netload_svc.control,
+            pause=req.pause,
+            rate_mbps=req.rate_mbps,
+            threads=req.threads,
+            extend_sec=req.extend_sec,
+            stop=req.stop,
+        )
+        return {"ok": True, "state": st}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception as exc:
+        raise HTTPException(502, f"Falha ao controlar NetLoad: {exc}")
+
+
+@app.post("/api/speedtest/netload/stop", dependencies=[Depends(check_pin)])
+async def speedtest_netload_stop():
+    try:
+        st = await asyncio.to_thread(netload_svc.control, stop=True)
+        return {"ok": True, "state": st}
+    except Exception as exc:
+        raise HTTPException(502, f"Falha ao parar NetLoad: {exc}")
+
+
+@app.post("/api/speedtest/netload/reset", dependencies=[Depends(check_pin)])
+async def speedtest_netload_reset():
+    try:
+        st = await asyncio.to_thread(netload_svc.reset_idle)
+        return {"ok": True, "state": st}
+    except Exception as exc:
+        raise HTTPException(502, str(exc))
+
+
 @app.post("/api/speedtest/cancel", dependencies=[Depends(check_pin)])
 async def speedtest_cancel():
     return await asyncio.to_thread(speedtest_mgr.cancel)
@@ -2115,7 +2246,10 @@ def _revert_all_mods() -> Dict[str, Any]:
         modem_svc.control_mobiledog("resume")
         modem_svc.unlock_all(target_rat="auto", restore_bands=True, cycle=False)
         try:
-            modem_svc.apply_rf_perf_profile({k: False for k in RF_PERF_BLOCKS}, renegotiate=False)
+            rf_res = modem_svc.apply_rf_perf_profile({k: False for k in RF_PERF_BLOCKS}, renegotiate=False)
+            if not rf_res.get("ok", True):
+                for e in rf_res.get("errors") or ["falha desconhecida"]:
+                    rf_warnings.append(f"rf_perf_default: {e}")
         except Exception as exc:
             rf_warnings.append(f"rf_perf_default: {exc}")
         rf_cmds = [
@@ -2156,6 +2290,8 @@ def _revert_all_mods() -> Dict[str, Any]:
                     modem_svc.set_apn_ia(saved_apn, pdp_type=3, roaming_type=3)
             except Exception as exc:
                 rf_warnings.append(f"set_apn_ia: {exc}")
+        if len(rf_warnings) == 0:
+            db.set_settings({"boot_mimo_4g": ""})
         steps["rf_modem"] = {
             "ok": len(rf_warnings) == 0,
             "detail": "Locks removidos, bandas/MIMO 4x4/5G Preferred/RF restaurados",
@@ -2200,6 +2336,7 @@ def _revert_all_mods() -> Dict[str, Any]:
     # 4. Reverter Cooler para controle de fábrica (thermal_engine)
     try:
         fan_svc.set_mode("factory")
+        db.set_settings({"boot_fan_mode": ""})
         steps["fan"] = {"ok": True, "detail": "Cooler devolvido ao controle de fábrica (thermal_engine)"}
     except Exception as exc:
         steps["fan"] = {"ok": False, "error": str(exc)}
@@ -2216,10 +2353,6 @@ def _revert_all_mods() -> Dict[str, Any]:
                 "boot_hwnat_enabled": "",
                 "boot_eth_led": "",
                 "boot_master_led": "",
-                "boot_wifi_txp_ra0": "",
-                "boot_wifi_txp_rai0": "",
-                "boot_mimo_4g": "",
-                "boot_fan_mode": "",
             })
         steps["hardware"] = {
             "ok": hw_ok,

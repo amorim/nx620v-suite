@@ -439,11 +439,21 @@ class SshBridge(
                 "done; " +
                 "[ -n \"\$_rm\" ] && rm -f \$_rm"
 
+        private val BLOCKED_EGMC_REGEX = Regex(
+            """(?:at)?\+egmc\s*=\s*0\s*,\s*["']?(mpr_ctrl|ue_cap_query|drdi_combine_idx|endcmaxpwr)["']?""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        fun isBlockedAtCommand(cmd: String): Boolean = BLOCKED_EGMC_REGEX.containsMatchIn(cmd)
+
         fun validateAtCommand(cmd: String): String {
             val clean = cmd.trim()
             require(clean.isNotEmpty()) { "AT command cannot be empty" }
             require('\r' !in clean && '\n' !in clean && '\u0000' !in clean) {
                 "AT command cannot contain newline or NUL"
+            }
+            require(!isBlockedAtCommand(clean)) {
+                "Comando AT+EGMC bloqueado por segurança: este subcomando trava a fila AT do modem RG500L-EU."
             }
             return clean
         }

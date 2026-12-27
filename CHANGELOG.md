@@ -4,6 +4,27 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## v1.2.1 (2026-12-27) — NetLoad em RAM no Speedtest (Web + Android), menu lateral reorganizado, aba Aplicativo & Atualizações, catálogo completo na Engenharia e correções Starlink D2D
+
+### Adicionado & Melhorado (`tools/nx_netload/`, `web/`, `android/`)
+- **NetLoad integrado na aba Speedtest rodando 100% em RAM no NX620v (Web + Android, instância única atômica):**
+  - Novo binário nativo ARM64 (`tools/nx_netload/nx_netload.c` → 25 KB dinâmico musl com `dlopen("libssl.so.1.1")`, implantado em `/var/tmp/nx_netload_bin`, **0 B escritos em flash**).
+  - **Instância única atômica sem conflito entre PC (Web) e Celular (Android):** lock POSIX via `mkdir /var/tmp/nx_netload/lockdir` + estado publicado atomicamente em `/var/tmp/nx_netload/state.json` (com histórico dos últimos 60 s) e comandos ao vivo via `--ctl` (`rename()` atômico). Ao sair da aba/app e voltar, ou abrir a suíte simultaneamente pelo PC e pelo celular, ambos acompanham e controlam exatamente a mesma instância ativa (`run_id` / `PID`) sem duplicar processos.
+  - Catálogo completo de **63 servidores DataPacket 10 GB** em 5 regiões (padrão `sao` — São Paulo) + suporte a URL personalizada HTTP/HTTPS, ajuste ao vivo de **threads (1–32)** e **limite de taxa (MAX ou Mbps)**, **Pausar/Retomar**, **+10 min**, limite de volume (MB), ping/jitter/perda sob carga e curva em tempo real.
+  - Endpoints REST `GET/POST /api/speedtest/netload/{servers,status,start,control,stop,reset}`, componente `NetloadCard` na aba Speedtest da Web e sub-aba dedicada **NetLoad** em `SpeedtestScreen` no Android.
+- **Barra lateral reorganizada + nova aba dedicada `Aplicativo & Atualizações` (`MainActivity.kt`, `AppInfoScreen.kt`):**
+  - Drawer agrupado em seções claras com divisores (`Monitoramento`, `Celular & Rádio`, `Rede & Sistema` e `Aplicativo`), com badge `NOVA` quando há atualização disponível.
+  - Nova tela dedicada **Aplicativo** exibindo versão/build/commit, cartão clicável com ícone do **GitHub** para o repositório/releases, painel dedicado de **Atualizações do Aplicativo** (verificação, barra de progresso, download automático, notas da versão e instalação rápida OTA) e atalho de conexão do roteador (removida a duplicação de atualização de dentro do modal de conexão SSH).
+- **UI limpa em Capacidades Avançadas 5G/4G (`RadioScreen.kt`, `RadioPage.tsx`):**
+  - Removida a mensagem/chip desnecessário de `PUSCH LBRM` da interface Web e Android (a proteção permanece ativa internamente no código).
+- **Catálogo completo na aba Engenharia do Android (`CommandCatalogs.kt`, `EngineeringScreen.kt`):**
+  - Paridade 100% com o catálogo da versão Web: **324 comandos AT** (incluindo lista CLAC completa e flags `AT+ESBP`), **216 comandos SSH** (`mobile_cli`, `mipc_wan_cli`, `ubus`, `hwnat`, todos os `iwpriv` + `PowerDropCtrl`/`TxPowerInfo` e `SoC/Kernel`), **41 OIDs TR-181** e **22 flags `AT+ESBP`** com filtros rápidos por categoria e leitor/gravador `AT+ESBP` dedicado.
+- **Correções completas no modo Starlink D2D (`StarlinkRepository.kt`, `StarlinkScreen.kt`, `starlink_service.py`):**
+  - **Android:** corrigido `fastPdnDial()` para usar o comando real `/bin/ubus call modem_pdn start` (substituindo `mobile_cli data connect 1`, inexistente no NX620v); adicionados `AT+EIMSCFG=0,0,0,0,0,0` (IMS OFF) + `mobile_cli set_roam_switch 1` (Roaming ON); IA APN IPv4-only agora gravado **antes** do ciclo `CFUN=4→1`; restauração completa de `CEMODE`, IMS ON e IA APN IPv4v6 ao desativar; adicionados Fast PDN automático, Keepalive RRC, sincronização de lock existente, log Turbo Attach e histórico de passagens LEO.
+  - **Web:** `restore_normal()` agora também restaura `ims_on` ao sair do modo Starlink.
+
+---
+
 ## v1.2.0 (2026-12-27) — Capacidades Avançadas 5G/4G, correção de Live TxP, confirmação pós-reboot, autocompletar e Speedtest completo no Android + OTA in-app
 
 ### Adicionado & Melhorado — Web NOC (`web/backend/`, `web/frontend/`) e Android (`android/`)

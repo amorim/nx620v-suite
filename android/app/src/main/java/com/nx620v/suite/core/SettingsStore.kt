@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -153,14 +154,19 @@ class SettingsStore(private val context: Context) {
         if (raw.isBlank()) return SavedBootProfile()
         return runCatching {
             val o = json.parseToJsonElement(raw).jsonObject
+            val rawCh = o["wifi160Channel"]?.jsonPrimitive?.intOrNull ?: 36
+            val safeCh = if (rawCh in com.nx620v.suite.data.WifiRepository.VALID_160_CHANNELS) rawCh else 36
+            val rawFan = o["fanMode"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "factory" }
+            val safeFan = if (rawFan in setOf("factory", "manual", "curve")) rawFan else "factory"
+            val safeGear = (o["fanManualGear"]?.jsonPrimitive?.intOrNull ?: 2).coerceIn(0, 3)
             SavedBootProfile(
                 wifi160Enabled = o["wifi160Enabled"]?.jsonPrimitive?.booleanOrNull ?: false,
-                wifi160Channel = o["wifi160Channel"]?.jsonPrimitive?.intOrNull ?: 36,
-                wifiTxpRai0 = o["wifiTxpRai0"]?.jsonPrimitive?.intOrNull,
-                wifiTxpRa0 = o["wifiTxpRa0"]?.jsonPrimitive?.intOrNull,
-                fanMode = o["fanMode"]?.jsonPrimitive?.content.orEmpty().ifBlank { "factory" },
-                fanManualGear = o["fanManualGear"]?.jsonPrimitive?.intOrNull ?: 2,
-                cpuGovernor = o["cpuGovernor"]?.jsonPrimitive?.content.orEmpty(),
+                wifi160Channel = safeCh,
+                wifiTxpRai0 = o["wifiTxpRai0"]?.jsonPrimitive?.intOrNull?.coerceIn(1, 100),
+                wifiTxpRa0 = o["wifiTxpRa0"]?.jsonPrimitive?.intOrNull?.coerceIn(1, 100),
+                fanMode = safeFan,
+                fanManualGear = safeGear,
+                cpuGovernor = o["cpuGovernor"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 hwnatDisabled = o["hwnatDisabled"]?.jsonPrimitive?.booleanOrNull ?: false,
                 ethLedOff = o["ethLedOff"]?.jsonPrimitive?.booleanOrNull ?: false,
                 privacyLocked = o["privacyLocked"]?.jsonPrimitive?.booleanOrNull ?: false,

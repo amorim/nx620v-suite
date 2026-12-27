@@ -550,7 +550,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 }}
               />
 
-              {updateInfo?.has_update && (
+              {updateInfo?.has_update && /^https:\/\//i.test(updateInfo.release_url || '') && (
                 <Tooltip title={t('topbar.updateTooltip')}>
                   <Chip
                     size="small"

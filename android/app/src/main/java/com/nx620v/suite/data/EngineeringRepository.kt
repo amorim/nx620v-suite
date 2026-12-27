@@ -13,13 +13,6 @@ class EngineeringRepository(
      */
     fun sendAt(command: String): String {
         val clean = SshBridge.validateAtCommand(command)
-        val blocked = Regex(
-            """at\+egmc\s*=\s*0\s*,\s*"?(mpr_ctrl|ue_cap_query|drdi_combine_idx|endcmaxpwr)"?""",
-            RegexOption.IGNORE_CASE,
-        ).containsMatchIn(clean)
-        require(!blocked) {
-            "Comando AT+EGMC bloqueado por segurança: este subcomando trava a fila AT do modem RG500L-EU."
-        }
         return ssh.at(clean, timeoutMs = 20_000L)
     }
 
@@ -32,8 +25,11 @@ class EngineeringRepository(
         require(!Regex("""\bkillall\b[^;&|]*\bubus\b""").containsMatchIn(clean)) {
             "Blocked unsafe 'killall ubus' (breaks 5G SA PDN)"
         }
-        require(!Regex("""\bmipc_wan_cli\b[^;&|]*--at_cmd\b""").containsMatchIn(clean)) {
+        require(!Regex("""\bmipc_wan_cli\b[^;&|]*--at_cmd(?:_[A-Za-z0-9]+)?\b""").containsMatchIn(clean)) {
             "Blocked unsafe 'mipc_wan_cli --at_cmd' (use mobile_cli send_at_cmd)"
+        }
+        require(!SshBridge.isBlockedAtCommand(clean)) {
+            "Blocked unsafe AT+EGMC subcommand inside shell command (hangs RG500L-EU AT queue)"
         }
         return ssh.runShell("export PATH=/sbin:/usr/sbin:/bin:/usr/bin; $clean 2>&1", timeoutMs = 25_000L)
     }
