@@ -289,7 +289,7 @@ class EsimService:
                 return None
             return {
                 "free_nvm": int.from_bytes(res[0x82], "big"),
-                "free_ram": int.from_bytes(res.get(0x83, b""), "big"),
+                "free_ram": int.from_bytes(res[0x83], "big") if 0x83 in res else None,
             }
         except (EsimError, ValueError):
             return None  # informação extra: não impede a leitura dos perfis
@@ -328,8 +328,9 @@ class EsimService:
             # Redivide o STORE DATA e renumera os blocos; para o chip o segmento é o mesmo.
             data, last = apdu[10:], apdu[4:6] == "91"
             size = self.MAX_BLOCK * 2
-            parts = [data[i:i + size] for i in range(0, len(data), size)]
+            parts = [data[i:i + size] for i in range(0, len(data), size)] or [""]
             body = ""
+            out = "9000"
             for i, part in enumerate(parts):
                 final = last and i == len(parts) - 1
                 # No último bloco do segmento o chip processa tudo antes de responder; pode passar de 30 s.

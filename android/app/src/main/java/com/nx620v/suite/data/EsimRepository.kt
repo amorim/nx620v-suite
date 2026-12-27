@@ -73,7 +73,7 @@ class EsimRepository(
             val inner = byteArrayOf(0x5A, rawIccid.size.toByte()) + rawIccid +
                 byteArrayOf(0x90.toByte(), rawName.size.toByte()) + rawName
             val data = byteArrayOf(0xBF.toByte(), 0x29) + derLen(inner.size) + inner
-            val apdu = byteArrayOf((0x80 or openedCh).toByte(), 0xE2.toByte(), 0x91.toByte(), 0x00, data.size.toByte()) + data
+            val apdu = byteArrayOf(channelCla(openedCh).toByte(), 0xE2.toByte(), 0x91.toByte(), 0x00, data.size.toByte()) + data
             val out = transmit(openedCh, bytesToHex(apdu))
             if (!out.endsWith("9000")) error("SetNickname returned SW ${out.takeLast(4)}")
             val res = findTag(hexToBytes(out.dropLast(4)), 0x80)
@@ -126,7 +126,7 @@ class EsimRepository(
     }
 
     private fun transmit(ch: Int, apduHex: String): String {
-        val cla = 0x80 or ch
+        val cla = channelCla(ch)
         val acc = StringBuilder()
         var apdu = apduHex.uppercase()
         repeat(64) {
@@ -152,7 +152,7 @@ class EsimRepository(
     }
 
     private fun readEid(ch: Int): String {
-        val cla = 0x80 or ch
+        val cla = channelCla(ch)
         val out = transmit(ch, "%02XE2910006BF3E035C015A".format(cla))
         if (!out.endsWith("9000")) return ""
         val v = findTag(hexToBytes(out.dropLast(4)), 0x5A) ?: return ""
@@ -160,19 +160,19 @@ class EsimRepository(
     }
 
     private fun readMemory(ch: Int): EsimMemory? = runCatching {
-        val cla = 0x80 or ch
+        val cla = channelCla(ch)
         val out = transmit(ch, "%02XE2910003BF2200".format(cla))
         if (!out.endsWith("9000")) return null
         val info = findTag(hexToBytes(out.dropLast(4)), 0xBF22) ?: return null
         val ext = parseTlvs(info).firstOrNull { it.first == 0x84 }?.second ?: return null
         val res = parseTlvs(ext).toMap()
         val nvm = res[0x82] ?: return null
-        val ram = res[0x83] ?: byteArrayOf()
-        EsimMemory(bytesToUnsignedLong(nvm), bytesToUnsignedLong(ram))
+        val ram = res[0x83]
+        EsimMemory(bytesToUnsignedLong(nvm), ram?.let { bytesToUnsignedLong(it) } ?: -1L)
     }.getOrNull()
 
     private fun readProfiles(ch: Int): List<EsimProfile> {
-        val cla = 0x80 or ch
+        val cla = channelCla(ch)
         var data: ByteArray? = null
         repeat(3) {
             val out = transmit(ch, "%02XE2910003BF2D00".format(cla))
@@ -273,11 +273,16 @@ class EsimRepository(
             return b.size == headerLen + lenBytes + declared
         }
 
+        fun channelCla(ch: Int): Int = if (ch < 4) (0x80 or (ch and 0x03)) else (0xC0 or ((ch - 4) and 0x0F))
+
         fun findTag(b: ByteArray, targetTag: Int): ByteArray? {
             for ((t, v) in parseTlvs(b)) {
                 if (t == targetTag) return v
-                val nested = findTag(v, targetTag)
-                if (nested != null) return nested
+                val firstByte = if (t > 0xFF) (t ushr 8) and 0xFF else t and 0xFF
+                if ((firstByte and 0x20) != 0) {
+                    val nested = findTag(v, targetTag)
+                    if (nested != null) return nested
+                }
             }
             return null
         }
@@ -304,14 +309,14 @@ class EsimRepository(
             val a0 = byteArrayOf(0xA0.toByte(), pid.size.toByte()) + pid
             val inner = a0 + byteArrayOf(0x81.toByte(), 0x01, (refresh and 1).toByte())
             val data = byteArrayOf(0xBF.toByte(), 0x31) + derLen(inner.size) + inner
-            val apdu = byteArrayOf((0x80 or ch).toByte(), 0xE2.toByte(), 0x91.toByte(), 0x00, data.size.toByte()) + data
+            val apdu = byteArrayOf(channelCla(ch).toByte(), 0xE2.toByte(), 0x91.toByte(), 0x00, data.size.toByte()) + data
             return bytesToHex(apdu)
         }
 
         fun buildDeleteApdu(ch: Int, rawIccid: ByteArray): String {
             val pid = byteArrayOf(0x5A, rawIccid.size.toByte()) + rawIccid
             val data = byteArrayOf(0xBF.toByte(), 0x33) + derLen(pid.size) + pid
-            val apdu = byteArrayOf((0x80 or ch).toByte(), 0xE2.toByte(), 0x91.toByte(), 0x00, data.size.toByte()) + data
+            val apdu = byteArrayOf(channelCla(ch).toByte(), 0xE2.toByte(), 0x91.toByte(), 0x00, data.size.toByte()) + data
             return bytesToHex(apdu)
         }
 

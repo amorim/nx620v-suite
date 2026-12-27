@@ -52,7 +52,7 @@ class TPLinkGdprClient(
         .followRedirects(true)
         .build()
 
-    @Volatile var host: String = host.trim()
+    @Volatile var host: String = sanitizeHost(host)
         private set
     @Volatile var password: String = password
         private set
@@ -77,7 +77,7 @@ class TPLinkGdprClient(
         // Abort any in-flight HTTP call (e.g. timing out on an unreachable IP) before waiting for lock
         httpClient.dispatcher.cancelAll()
         synchronized(lock) {
-            this.host = host.trim()
+            this.host = sanitizeHost(host)
             this.password = password
             this.username = username.trim().ifEmpty { "admin" }
             resetSessionLocked()
@@ -101,7 +101,7 @@ class TPLinkGdprClient(
     }
 
     private val baseUrl: String
-        get() = "http://$host"
+        get() = "http://${sanitizeHost(host)}"
 
     private val loginPagePath: String
         get() = if (username.equals("admin", ignoreCase = true)) "/superadmin" else "/"
@@ -397,11 +397,11 @@ class TPLinkGdprClient(
     }
 
     fun ensureSshEnabled(lifetimeSeconds: Int = 7200, forceRestart: Boolean = false): DmResult {
-        synchronized(lock) {
+        return withSession {
             if (!forceRestart) {
                 val cur = runCatching { dm("DEV2_SSH_CFG", "go", mapOf("stack" to "0,0,0,0,0,0")) }.getOrNull()
                 if (cur?.dataObj?.str("localEnabled") == "1") {
-                    return cur
+                    return@withSession cur
                 }
             } else {
                 runCatching {
@@ -409,7 +409,7 @@ class TPLinkGdprClient(
                 }
                 Thread.sleep(300)
             }
-            return dm(
+            dm(
                 "DEV2_SSH_CFG",
                 "so",
                 mapOf(
@@ -434,19 +434,19 @@ class TPLinkGdprClient(
         dm("DEV2_LTE_WAN_CFG", "go", mapOf("stack" to "1,0,0,0,0,0")).dataObj.toStringMap()
 
     fun get4gCellLock(): Map<String, String> =
-        dm("DEV2_LTE_CELL_LOCK", "go", mapOf("stack" to "1,0,0,0,0,0")).dataObj.toStringMap()
+        dm("DEV2_LTE_4G_CELL_LOCK", "go", mapOf("stack" to "1,0,0,0,0,0")).dataObj.toStringMap()
 
     fun get5gCellLock(): Map<String, String> =
-        dm("DEV2_NR_CELL_LOCK", "go", mapOf("stack" to "1,0,0,0,0,0")).dataObj.toStringMap()
+        dm("DEV2_LTE_5G_CELL_LOCK", "go", mapOf("stack" to "1,0,0,0,0,0")).dataObj.toStringMap()
 
     fun set4gCellLock(enable: Boolean, earfcn: Int? = null, pci: Int? = null): DmResult {
         val payload = linkedMapOf(
             "stack" to "1,0,0,0,0,0",
-            "enable" to if (enable) "1" else "0",
+            "lteCelllockEnable" to if (enable) "1" else "0",
         )
         if (enable && earfcn != null) payload["EARFCN"] = earfcn.toString()
-        if (enable && pci != null) payload["PCI"] = pci.toString()
-        return dm("DEV2_LTE_CELL_LOCK", "so", payload)
+        if (enable && pci != null) payload["pci"] = pci.toString()
+        return dm("DEV2_LTE_4G_CELL_LOCK", "so", payload)
     }
 
     fun set5gCellLock(
@@ -458,15 +458,15 @@ class TPLinkGdprClient(
     ): DmResult {
         val payload = linkedMapOf(
             "stack" to "1,0,0,0,0,0",
-            "enable" to if (enable) "1" else "0",
+            "nrCelllockEnable" to if (enable) "1" else "0",
         )
         if (enable) {
-            if (nrarfcn != null) payload["ARFCN"] = nrarfcn.toString()
-            if (pci != null) payload["PCI"] = pci.toString()
-            payload["SCS"] = scs.toString()
+            if (nrarfcn != null) payload["NRARFCN"] = nrarfcn.toString()
+            if (pci != null) payload["pci"] = pci.toString()
+            payload["scs"] = scs.toString()
             if (band != null) payload["band"] = band.toString()
         }
-        return dm("DEV2_NR_CELL_LOCK", "so", payload)
+        return dm("DEV2_LTE_5G_CELL_LOCK", "so", payload)
     }
 
     fun setNetworkMode(preferredMode: String): DmResult =
@@ -480,6 +480,14 @@ class TPLinkGdprClient(
         )
 
     companion object {
+        fun sanitizeHost(raw: String): String {
+            var s = raw.trim()
+            if (s.startsWith("http://", ignoreCase = true)) s = s.substring(7)
+            else if (s.startsWith("https://", ignoreCase = true)) s = s.substring(8)
+            s = s.substringBefore("/").trim()
+            return s
+        }
+
         private val ZERO_STACK_OIDS = setOf(
             "DEV2_DEV_INFO",
             "DEV2_SSH_CFG",

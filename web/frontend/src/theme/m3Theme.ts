@@ -184,6 +184,22 @@ export function createM3Theme(mode: PaletteMode) {
         styleOverrides: {
           root: {
             padding: '14px 16px 8px 16px',
+            flexWrap: 'wrap',
+            rowGap: 8,
+            columnGap: 12,
+            alignItems: 'center',
+          },
+          content: {
+            minWidth: 0,
+            flex: '1 1 200px',
+          },
+          action: {
+            marginTop: 0,
+            marginRight: 0,
+            marginBottom: 0,
+            alignSelf: 'center',
+            maxWidth: '100%',
+            flex: '0 1 auto',
           },
           title: {
             fontSize: '0.95rem',
@@ -193,6 +209,7 @@ export function createM3Theme(mode: PaletteMode) {
           subheader: {
             fontSize: '0.76rem',
             color: m3.onSurfaceVariant,
+            wordBreak: 'break-word',
           },
         },
       },

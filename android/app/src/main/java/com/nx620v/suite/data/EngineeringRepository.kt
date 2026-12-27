@@ -26,8 +26,11 @@ class EngineeringRepository(
         require("/proc/rtl8367s/reset" !in clean) {
             "Blocked unsafe access to /proc/rtl8367s/reset (causes instant router reboot)"
         }
-        require(!Regex("""\bkillall\s+ubus\b""").containsMatchIn(clean)) {
+        require(!Regex("""\bkillall\b[^;&|]*\bubus\b""").containsMatchIn(clean)) {
             "Blocked unsafe 'killall ubus' (breaks 5G SA PDN)"
+        }
+        require(!Regex("""\bmipc_wan_cli\b[^;&|]*--at_cmd\b""").containsMatchIn(clean)) {
+            "Blocked unsafe 'mipc_wan_cli --at_cmd' (use mobile_cli send_at_cmd)"
         }
         return ssh.runShell("export PATH=/sbin:/usr/sbin:/bin:/usr/bin; $clean 2>&1", timeoutMs = 25_000L)
     }
@@ -41,7 +44,7 @@ class EngineeringRepository(
             else -> error("Invalid log source: $source")
         }
         val cleanFilter = filter.trim()
-        val cmd = if (cleanFilter.isNotEmpty() && source != "ubus") {
+        val cmd = if (cleanFilter.isNotEmpty()) {
             "$base 2>&1 | grep -iE -- ${SshBridge.shellQuote(cleanFilter)} | tail -n $n"
         } else {
             "$base 2>&1 | tail -n $n"

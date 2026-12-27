@@ -7,8 +7,8 @@ import kotlin.math.roundToInt
 
 /**
  * Hardware, thermals, fan control, CPU governor, HWNAT, RTL8367S switch, LEDs,
- * privacy/telemetry kill-switch, Efira Remote Diag Stream (TCP RAM-only), mobiledog,
- * and power actions.
+ * privacy/telemetry kill-switch, Remote Diag Stream (TCP RAM-only), mobiledog,
+ * LAN clients, network diagnostics, and power actions.
  *
  * CRITICAL HARDWARE SAFETY:
  * - NEVER read or write `/proc/rtl8367s/reset` (instant switch crash/reboot).
@@ -18,7 +18,7 @@ class HardwareRepository(
     private val ssh: SshBridge,
     private val api: TPLinkGdprClient,
 ) {
-    private var currentCurveGear: Int = 0
+    private var currentCurveGear: Int? = null
     private var fanTachoInitialized: Boolean = false
 
     fun getHardwareOverview(
@@ -38,9 +38,12 @@ class HardwareRepository(
             echo "__S_ANT__"
             cat /proc/tp_lte_ant_switch 2>/dev/null
             cat /proc/tp_led_switch 2>/dev/null
-            echo "__S_ETH__"
-            export PATH=/sbin:/usr/sbin:/bin:/usr/bin
-            for i in eth0 eth1; do echo "IF=${'$'}i"; ethtool ${'$'}i 2>/dev/null | grep -iE "Speed:|Duplex:|Link detected:"; done
+            echo "__S_ETHPHY__"
+            cat /proc/rtl8367s/phy_status 2>/dev/null || true
+            echo "__S_ETHBR__"
+            cat /proc/rtl8367s/hw_bridge 2>/dev/null || true
+            echo "__S_ETH1__"
+            cat /proc/mtketh/eth1_state 2>/dev/null || true
             echo "__S_SW__"
             cat /proc/rtl8367s/hw_led /proc/rtl8367s/port_mirror 2>/dev/null
             echo "__S_HNAT__"
@@ -73,36 +76,11 @@ class HardwareRepository(
         val divGpio = Regex("""DIV ANT GPIO\(\d+\)=(\d)""").find(antRaw)?.groupValues?.get(1)?.toIntOrNull()
         val masterLed = Regex("""led_switch=(\d)""").find(antRaw)?.groupValues?.get(1)?.toIntOrNull()
 
-        val ethPorts = mutableListOf<EthPortInfo>()
-        var curEth: String? = null
-        var curSpeed: String? = null
-        var curDuplex: String? = null
-        var curLink = false
-        fun flushEth() {
-            curEth?.let {
-                ethPorts.add(
-                    EthPortInfo(
-                        name = it,
-                        linkUp = curLink,
-                        speed = if (curLink) curSpeed else null,
-                        duplex = if (curLink) curDuplex else null,
-                    )
-                )
-            }
-        }
-        for (ln in sec("ETH").lineSequence()) {
-            when {
-                ln.startsWith("IF=") -> {
-                    flushEth()
-                    curEth = ln.substringAfter("=").trim()
-                    curSpeed = null; curDuplex = null; curLink = false
-                }
-                "Speed:" in ln -> curSpeed = ln.substringAfter(":").trim().takeUnless { "unknown" in it.lowercase() }
-                "Duplex:" in ln -> curDuplex = ln.substringAfter(":").trim().takeUnless { "unknown" in it.lowercase() }
-                "Link detected:" in ln -> curLink = "yes" in ln.lowercase()
-            }
-        }
-        flushEth()
+        val ethPorts = ModemRepository.parsePhysicalEthernetPorts(
+            phyStatusRaw = sec("ETHPHY"),
+            hwBridgeRaw = sec("ETHBR"),
+            eth1StateRaw = sec("ETH1"),
+        )
 
         val swRaw = sec("SW")
         val hwLed = Regex("""hw_led=(\d)""").find(swRaw)?.groupValues?.get(1)?.toIntOrNull()
@@ -174,7 +152,7 @@ class HardwareRepository(
             leds = leds,
             fan = FanStatus(
                 mode = fanMode,
-                targetGear = if (fanMode == "manual") fanManualGear else currentCurveGear,
+                targetGear = if (fanMode == "manual") fanManualGear else (currentCurveGear ?: 0),
                 actualGear = actualGear,
                 rpm = rpm,
                 peakTempC = peakTemp,
@@ -211,6 +189,7 @@ class HardwareRepository(
 
     fun applyFanFactory(): String {
         // Never load fan_speed.ko in factory mode
+        currentCurveGear = null
         return ssh.runShell("killall -CONT thermal_engine 2>/dev/null || true", timeoutMs = 8_000L)
     }
 
@@ -221,8 +200,9 @@ class HardwareRepository(
         t3: Double,
         hysteresis: Double,
     ): Int {
-        val next = computeCurveGear(peakTempC, currentCurveGear, t1, t2, t3, hysteresis)
-        if (next != currentCurveGear) {
+        val prev = currentCurveGear
+        val next = computeCurveGear(peakTempC, prev ?: 0, t1, t2, t3, hysteresis)
+        if (prev == null || next != prev) {
             applyFanManual(next)
             currentCurveGear = next
         }
@@ -320,7 +300,7 @@ class HardwareRepository(
         return getPrivacyStatus()
     }
 
-    // --- Efira Remote Diag Stream (TCP via built-in emdlogger1, RAM-only) ---
+    // --- Remote Diag Stream (TCP via built-in emdlogger1, RAM-only) ---
 
     fun getDiagStreamStatus(): DiagStreamStatus {
         val raw = runCatching {
@@ -443,6 +423,89 @@ class HardwareRepository(
             st = getDiagStreamStatus()
         }
         return st
+    }
+
+    // --- Network Diagnostics, LAN Clients & Revert All ---
+
+    fun runNetworkDiag(tool: String, target: String): String {
+        val cleanTarget = target.trim()
+        require(Regex("^[a-zA-Z0-9._:-]{1,128}$").matches(cleanTarget)) {
+            "Invalid target host/IP: $target"
+        }
+        val quoted = SshBridge.shellQuote(cleanTarget)
+        val cmd = when (tool.lowercase()) {
+            "ping" -> "ping -c 4 -W 3 $quoted 2>&1"
+            "traceroute" -> "traceroute -m 15 -w 2 -n $quoted 2>&1"
+            "nslookup" -> "nslookup $quoted 2>&1"
+            else -> error("Invalid diagnostic tool: $tool")
+        }
+        return ssh.runShell("export PATH=/sbin:/usr/sbin:/bin:/usr/bin; $cmd", timeoutMs = 25_000L)
+    }
+
+    fun getLanClients(): List<LanClientInfo> {
+        val raw = ssh.runShell(
+            """
+            echo "__L_LEASES__"
+            cat /tmp/dhcp.leases /var/tmp/dhcp.leases /var/lib/misc/dnsmasq.leases 2>/dev/null || true
+            echo "__L_ARP__"
+            cat /proc/net/arp 2>/dev/null || true
+            echo "__L_END__"
+            """.trimIndent(),
+            timeoutMs = 8_000L,
+            retry = true,
+        )
+        fun sec(k: String): String =
+            Regex("""__L_${k}__\s*(.*?)(?=__L_[A-Z0-9]+__|$)""", RegexOption.DOT_MATCHES_ALL)
+                .find(raw)?.groupValues?.get(1)?.trim().orEmpty()
+
+        val leaseNames = mutableMapOf<String, String>()
+        for (ln in sec("LEASES").lineSequence()) {
+            val p = ln.trim().split(Regex("\\s+"))
+            if (p.size >= 4) {
+                val mac = p[1].lowercase()
+                val host = p[3].takeUnless { it == "*" }.orEmpty()
+                if (host.isNotEmpty()) leaseNames[mac] = host
+            }
+        }
+        val out = mutableListOf<LanClientInfo>()
+        for (ln in sec("ARP").lineSequence().drop(1)) {
+            val p = ln.trim().split(Regex("\\s+"))
+            if (p.size >= 6) {
+                val ip = p[0]
+                val flags = p[2]
+                val mac = p[3].lowercase()
+                val iface = p[5]
+                if (flags == "0x0" || mac == "00:00:00:00:00:00") continue
+                out.add(
+                    LanClientInfo(
+                        ip = ip,
+                        mac = mac.uppercase(),
+                        hostname = leaseNames[mac].orEmpty(),
+                        iface = iface,
+                    )
+                )
+            }
+        }
+        return out.sortedBy { it.ip }
+    }
+
+    fun revertAllMods(modemRepo: ModemRepository, wifiRepo: WifiRepository): String {
+        val steps = mutableListOf<String>()
+        runCatching { applyFanFactory(); steps.add("Fan=Factory") }
+        runCatching { setCpuGovernor("schedutil"); steps.add("CPU=schedutil") }
+        runCatching { setHwnat(true); steps.add("HWNAT=ON") }
+        runCatching { setTelemetryPrivacy(false); steps.add("Telemetry=Restored") }
+        runCatching { setDiagStream(false); steps.add("DiagTCP=OFF") }
+        runCatching { controlMobiledog("start"); steps.add("mobiledog=ON") }
+        runCatching { modemRepo.unlockAll(); steps.add("Radio=Unlocked") }
+        runCatching {
+            val mounted = ssh.runShell("mount | grep -q 'tmpfs on /var/run/misc/misc_ro' && echo 1 || echo 0", timeoutMs = 5_000L)
+            if ("1" in mounted) {
+                wifiRepo.revert160MhzStock()
+                steps.add("WiFi5G=Reverted")
+            }
+        }
+        return "Reverted: ${steps.joinToString(", ")}"
     }
 
     // --- Mobiledog & Power ---

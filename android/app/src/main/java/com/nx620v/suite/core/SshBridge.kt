@@ -50,7 +50,7 @@ class SshBridge(
         runCatching { session?.disconnect() }
         synchronized(lock) {
             closeLocked()
-            this.host = host.trim()
+            this.host = TPLinkGdprClient.sanitizeHost(host)
             this.password = password
             this.username = username.trim().ifEmpty { "admin" }
             this.port = port
@@ -335,6 +335,53 @@ class SshBridge(
             }
             closeLocked()
             throw SshBridgeException("SSH streaming command timed out (${timeoutMs / 1000}s)")
+        }
+    }
+
+    /**
+     * Runs a quick one-shot SSH exec command on a separate session outside [lock].
+     * Used for non-blocking cancellation (e.g. killing Ookla CLI during a streaming run)
+     * or passive sysfs sampling while the primary shell is busy.
+     */
+    fun runEphemeralShell(command: String, timeoutMs: Long = 8_000L): String {
+        val h = host
+        val p = port
+        val u = username
+        val pw = password
+        if (h.isBlank() || pw.isBlank()) throw SshBridgeException("SSH credentials not configured")
+        val jsch = JSch()
+        val s = jsch.getSession(u, h, p)
+        s.setPassword(pw)
+        s.setConfig(
+            Properties().apply {
+                put("StrictHostKeyChecking", "no")
+                put("PreferredAuthentications", "password,keyboard-interactive")
+                put("ConnectTimeout", minOf(timeoutMs, 6_000L).toString())
+            }
+        )
+        var ch: com.jcraft.jsch.ChannelExec? = null
+        return try {
+            s.connect(minOf(timeoutMs.toInt(), 6_000))
+            ch = s.openChannel("exec") as com.jcraft.jsch.ChannelExec
+            ch.setCommand(command)
+            val inp = ch.inputStream
+            ch.connect(minOf(timeoutMs.toInt(), 5_000))
+            val out = StringBuilder()
+            val buf = ByteArray(4096)
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                while (inp.available() > 0) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    out.append(String(buf, 0, n, Charsets.UTF_8))
+                }
+                if (ch.isClosed) break
+                Thread.sleep(50)
+            }
+            out.toString()
+        } finally {
+            runCatching { ch?.disconnect() }
+            runCatching { s.disconnect() }
         }
     }
 

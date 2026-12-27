@@ -150,8 +150,8 @@ fun EsimScreen(
                             )
                             MetricTile(
                                 label = "Free RAM",
-                                value = String.format(Locale.US, "%.1f", mem.freeRamBytes / 1024.0),
-                                unit = "KB",
+                                value = if (mem.freeRamBytes >= 0L) String.format(Locale.US, "%.1f", mem.freeRamBytes / 1024.0) else "-",
+                                unit = if (mem.freeRamBytes >= 0L) "KB" else "",
                                 modifier = Modifier.weight(1f),
                             )
                             MetricTile(

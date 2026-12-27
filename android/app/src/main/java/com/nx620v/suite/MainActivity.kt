@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.SimCard
@@ -87,6 +88,7 @@ import com.nx620v.suite.ui.screens.HardwareScreen
 import com.nx620v.suite.ui.screens.OverviewScreen
 import com.nx620v.suite.ui.screens.RadioScreen
 import com.nx620v.suite.ui.screens.SpeedtestScreen
+import com.nx620v.suite.ui.screens.StarlinkScreen
 import com.nx620v.suite.ui.screens.WifiScreen
 import com.nx620v.suite.ui.theme.NX620vTheme
 import com.nx620v.suite.ui.theme.SignalGood
@@ -112,6 +114,7 @@ private fun Destination.icon(): ImageVector = when (this) {
     Destination.HARDWARE -> Icons.Filled.Memory
     Destination.WIFI -> Icons.Filled.Wifi
     Destination.SPEEDTEST -> Icons.Filled.Speed
+    Destination.STARLINK -> Icons.Filled.SatelliteAlt
     Destination.ESIM -> Icons.Filled.SimCard
     Destination.COMMS -> Icons.Filled.Sms
     Destination.ENGINEERING -> Icons.Filled.Terminal
@@ -308,6 +311,7 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                     Destination.HARDWARE -> HardwareScreen(state, vm)
                     Destination.WIFI -> WifiScreen(state, vm)
                     Destination.SPEEDTEST -> SpeedtestScreen(state, vm)
+                    Destination.STARLINK -> StarlinkScreen(state, vm)
                     Destination.ESIM -> EsimScreen(state, vm)
                     Destination.COMMS -> CommsScreen(state, vm)
                     Destination.ENGINEERING -> EngineeringScreen(state, vm)

@@ -83,12 +83,16 @@ export const AntennaMimoPage: React.FC = () => {
   }, [loadOverview, loadPdn]);
 
   const rf = telemetry?.extra_rf || {};
-  const parseNums = (s?: string) =>
-    (s || '')
-      .replace(/^[^,]*,/, '')
+  const parseNums = (s?: string) => {
+    if (!s) return [];
+    const line = s.split('\n').find((ln) => ln.includes('+QNWCFG:')) || s;
+    const afterComma = line.includes(',') ? line.slice(line.indexOf(',') + 1) : '';
+    if (!afterComma) return [];
+    return afterComma
       .split(',')
       .map((x) => parseFloat(x.trim()))
       .filter((x) => !Number.isNaN(x));
+  };
 
   const rxItems: Array<{ label: string; val: number }> = [];
   parseNums(rf.lte_rsrp_chains).forEach((v, i) => rxItems.push({ label: `LTE RX${i}`, val: v }));

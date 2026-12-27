@@ -14,11 +14,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.DeviceThermostat
+import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SettingsEthernet
@@ -26,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,12 +69,27 @@ fun HardwareScreen(
     val t = state.telemetry
 
     var diagPortText by remember(cfg.diagPort) { mutableStateOf(cfg.diagPort.toString()) }
+    var netDiagTarget by remember { mutableStateOf("1.1.1.1") }
     var t1Text by remember(cfg.fanT1) { mutableStateOf(cfg.fanT1.toInt().toString()) }
     var t2Text by remember(cfg.fanT2) { mutableStateOf(cfg.fanT2.toInt().toString()) }
     var t3Text by remember(cfg.fanT3) { mutableStateOf(cfg.fanT3.toInt().toString()) }
     var hystText by remember(cfg.fanHysteresis) { mutableStateOf(cfg.fanHysteresis.toInt().toString()) }
 
     var pendingDanger by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var confirmRevertAll by remember { mutableStateOf(false) }
+
+    if (confirmRevertAll) {
+        DangerConfirmDialog(
+            title = "Revert All Modifications?",
+            message = "Restores factory fan control, CPU schedutil, HWNAT, telemetry, Diag TCP off, default radio bands, and 5 GHz stock 80 MHz.",
+            confirmLabel = "Revert All",
+            onDismiss = { confirmRevertAll = false },
+            onConfirm = {
+                confirmRevertAll = false
+                vm.revertAllMods()
+            },
+        )
+    }
 
     pendingDanger?.let { (action, title) ->
         DangerConfirmDialog(
@@ -90,11 +109,11 @@ fun HardwareScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Efira Remote Diag Stream (TCP, RAM-only)
+        // Remote Diag Stream (TCP, RAM-only)
         item {
             val ds = hw.diagStream
             SectionCard(
-                title = "Efira Remote Diag Stream",
+                title = "Remote Diag Stream (TCP)",
                 icon = Icons.Filled.BugReport,
                 trailing = {
                     StatusPill(
@@ -154,7 +173,7 @@ fun HardwareScreen(
                     }
                 },
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("factory" to "Factory", "manual" to "Manual", "curve" to "Curve").forEach { (m, lbl) ->
                         FilterChip(
                             selected = cfg.fanMode == m,
@@ -164,7 +183,7 @@ fun HardwareScreen(
                     }
                 }
                 if (cfg.fanMode == "manual") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(0 to "OFF", 1 to "LOW", 2 to "MID", 3 to "TURBO").forEach { (g, lbl) ->
                             FilterChip(
                                 selected = cfg.fanManualGear == g,
@@ -315,9 +334,10 @@ fun HardwareScreen(
                         enabled = !state.busy,
                     )
                 }
-                if (hw.ethPorts.isNotEmpty()) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        hw.ethPorts.forEach { ep ->
+                val portsToShow = hw.ethPorts.ifEmpty { t.ethPorts }
+                if (portsToShow.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        portsToShow.forEach { ep ->
                             StatusPill(
                                 text = "${ep.name}: ${if (ep.linkUp) ep.speed ?: "UP" else "DOWN"}",
                                 color = if (ep.linkUp) SignalGood else MaterialTheme.colorScheme.outline,
@@ -372,6 +392,21 @@ fun HardwareScreen(
                         modifier = Modifier.weight(1f),
                     ) { Text("Restore") }
                 }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "CWMP" to hw.privacy.cwmpEnabled,
+                        "FW Check" to hw.privacy.fwCheckEnabled,
+                        "Auto Upgrade" to hw.privacy.fwAutoUpgradeEnabled,
+                        "BulkData" to hw.privacy.bulkDataEnabled,
+                    ).forEach { (lbl, enabled) ->
+                        if (enabled != null) {
+                            StatusPill(
+                                text = "$lbl: ${if (enabled) "ON" else "OFF"}",
+                                color = if (enabled) SignalFair else SignalGood,
+                            )
+                        }
+                    }
+                }
                 if (hw.privacy.daemons.isNotEmpty()) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         hw.privacy.daemons.forEach { d ->
@@ -384,6 +419,91 @@ fun HardwareScreen(
                                 text = lbl,
                                 color = if (!d.running || d.paused) SignalGood else SignalFair,
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // System Daemons
+        if (hw.daemons.isNotEmpty()) {
+            item {
+                SectionCard(title = "System Daemons", icon = Icons.Filled.Memory) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        hw.daemons.forEach { d ->
+                            val lbl = when {
+                                !d.running -> "${d.name}: OFF"
+                                d.paused -> "${d.name}: PAUSED"
+                                else -> "${d.name}: OK"
+                            }
+                            val col = when {
+                                !d.running -> MaterialTheme.colorScheme.outline
+                                d.paused -> SignalFair
+                                else -> SignalGood
+                            }
+                            StatusPill(lbl, col)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Network Diagnostics (Ping / Traceroute / Nslookup)
+        item {
+            SectionCard(title = "Network Diagnostics", icon = Icons.Filled.Lan) {
+                OutlinedTextField(
+                    value = netDiagTarget,
+                    onValueChange = { netDiagTarget = it },
+                    label = { Text("Host or IP") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(onClick = { vm.runNetworkDiag("ping", netDiagTarget) }, enabled = !state.busy && netDiagTarget.isNotBlank()) { Text("Ping") }
+                    OutlinedButton(onClick = { vm.runNetworkDiag("traceroute", netDiagTarget) }, enabled = !state.busy && netDiagTarget.isNotBlank()) { Text("Traceroute") }
+                    OutlinedButton(onClick = { vm.runNetworkDiag("nslookup", netDiagTarget) }, enabled = !state.busy && netDiagTarget.isNotBlank()) { Text("NSLookup") }
+                }
+                if (state.diagOutput.isNotBlank()) {
+                    Text(
+                        text = state.diagOutput.take(3000),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+        }
+
+        // LAN Clients
+        item {
+            SectionCard(
+                title = "LAN Clients (${state.lanClients.size})",
+                icon = Icons.Filled.Devices,
+                trailing = {
+                    IconButton(onClick = { vm.refreshLanClients() }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh LAN clients")
+                    }
+                },
+            ) {
+                if (state.lanClients.isEmpty()) {
+                    Text("Tap refresh to list active ARP/DHCP clients.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    state.lanClients.forEachIndexed { idx, c ->
+                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
+                                Text(c.hostname.ifBlank { c.ip }, style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "${c.ip} · ${c.mac}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            StatusPill(c.iface, MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -422,6 +542,13 @@ fun HardwareScreen(
                         enabled = !state.busy,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     ) { Text("Router Reboot") }
+                    OutlinedButton(
+                        onClick = { confirmRevertAll = true },
+                        enabled = !state.busy,
+                    ) {
+                        Icon(Icons.Filled.Restore, contentDescription = null)
+                        Text(" Revert All Mods")
+                    }
                 }
             }
         }

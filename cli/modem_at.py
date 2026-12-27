@@ -28,6 +28,7 @@ from rf_calc import (
     earfcn_to_info,
     encode_epbseh_words,
     nrarfcn_to_bands,
+    uarfcn_to_info,
 )
 from tplink_api import TPLinkGDPRClient
 
@@ -53,13 +54,15 @@ ACTIVE_RAT_NAMES: Dict[int, str] = {
     3: "2G (EDGE)",
     4: "3G (HSDPA)",
     5: "3G (HSUPA)",
-    6: "3G (HSPA)",
+    6: "3G (HSPA+)",
     7: "4G (LTE)",
-    8: "4G (LTE-A)",
+    8: "5G (NR)",
+    9: "4G (LTE-M)",
     10: "5G NR (5GC)",
     11: "5G (NR)",
     12: "5G (NR)",
     13: "5G NSA (EN-DC)",
+    14: "4G (LTE-A)",
     255: "Sem serviço / Buscando",
 }
 
@@ -149,16 +152,16 @@ class RG500LModem:
         self.timeout = timeout
 
     def run_shell(self, script_lines: Sequence[str], timeout: Optional[float] = None) -> str:
-        """Executa linhas shell arbitrárias via SSH usando o mesmo transporte autenticado."""
-        prev = self.timeout
-        if timeout is not None:
-            self.timeout = timeout
-        try:
-            return self._run_ssh_script(script_lines)
-        finally:
-            self.timeout = prev
+        """Executa linhas shell arbitrárias via SSH usando o mesmo transporte autenticado (thread-safe)."""
+        return self._run_ssh_script(script_lines, timeout=timeout)
 
-    def _run_ssh_script(self, script_lines: Sequence[str], retry_stage: int = 0) -> str:
+    def _run_ssh_script(
+        self,
+        script_lines: Sequence[str],
+        retry_stage: int = 0,
+        timeout: Optional[float] = None,
+    ) -> str:
+        eff_timeout = self.timeout if timeout is None else timeout
         script = "\n".join(script_lines) + "\nexit\n"
         askpass_path = None
         secret_path = None
@@ -226,7 +229,7 @@ class RG500LModem:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=env,
-                timeout=self.timeout,
+                timeout=eff_timeout,
             )
             stdout = proc.stdout.decode("utf-8", errors="replace")
             stderr = proc.stderr.decode("utf-8", errors="replace")
@@ -249,12 +252,12 @@ class RG500LModem:
                     # 1ª tentativa: apenas habilita SSH sem derrubar Dropbear ativo
                     self.api_client.ensure_ssh_enabled(lifetime=7200, force_restart=False)
                     time.sleep(0.5)
-                    return self._run_ssh_script(script_lines, retry_stage=1)
+                    return self._run_ssh_script(script_lines, retry_stage=1, timeout=timeout)
                 if retry_stage == 1:
                     # 2ª tentativa: força reinício do Dropbear
                     self.api_client.ensure_ssh_enabled(lifetime=7200, force_restart=True)
                     time.sleep(0.8)
-                    return self._run_ssh_script(script_lines, retry_stage=2)
+                    return self._run_ssh_script(script_lines, retry_stage=2, timeout=timeout)
 
             if proc.returncode != 0 and not stdout.strip():
                 err_msg = stderr.strip()
@@ -378,7 +381,7 @@ class RG500LModem:
             band_label = "-"
             freq_mhz: Optional[float] = None
 
-            if rat in (7, 8, 13):  # 4G LTE / EN-DC
+            if rat in (7, 9, 13, 14):  # 4G LTE / EN-DC
                 v6 = _int_or_none(chunk[6])
                 v8 = _int_or_none(chunk[8])
                 v9 = _int_or_none(chunk[9])
@@ -406,7 +409,7 @@ class RG500LModem:
                     if info:
                         band_label = f"B{info[0].band}"
                         freq_mhz = info[1]
-            elif rat in (10, 11, 12):  # 5G NR
+            elif rat in (8, 10, 11, 12):  # 5G NR
                 v6 = _int_or_none(chunk[6])
                 v7 = _int_or_none(chunk[7])
                 v11 = _int_or_none(chunk[11])
@@ -419,11 +422,31 @@ class RG500LModem:
                 if arfcn is not None:
                     freq_mhz, bands = nrarfcn_to_bands(arfcn)
                     band_label = "/".join(b.split()[0] for b in bands) if bands else "NR"
-            elif rat in (2, 4, 5, 6):  # 3G UMTS
+            elif rat in (2, 4, 5, 6):  # 3G UMTS (RSCP em ch[8]/4 ou ch[6], Ec/No em ch[9]/4 ou ch[7])
                 v6 = _int_or_none(chunk[6])
-                if v6 is not None and v6 not in (0, 255, 32767) and -125 <= v6 < 0:
+                v7 = _int_or_none(chunk[7])
+                v8 = _int_or_none(chunk[8])
+                v9 = _int_or_none(chunk[9])
+                if v8 is not None and v8 not in (0, 255, 32767, -32768):
+                    cand = round(v8 / 4.0, 1)
+                    if -125.0 <= cand <= -25.0:
+                        rsrp_dbm = cand
+                if rsrp_dbm is None and v6 is not None and 0 < v6 <= 96:
+                    rsrp_dbm = float(-121 + v6)
+                elif rsrp_dbm is None and v6 is not None and -125 <= v6 <= -25:
                     rsrp_dbm = float(v6)
+                if v9 is not None and v9 not in (255, 32767, -32768):
+                    cand_q = round(v9 / 4.0, 1)
+                    if -32.0 <= cand_q <= 0.0:
+                        rsrq_db = cand_q
+                elif v7 is not None and 0 <= v7 <= 49:
+                    rsrq_db = round(-24.5 + v7 * 0.5, 1)
                 band_label = "3G"
+                if arfcn is not None:
+                    u_info = uarfcn_to_info(arfcn)
+                    if u_info:
+                        band_label = f"W{u_info[0]}"
+                        freq_mhz = u_info[2]
             elif rat in (0, 1, 3):  # 2G GSM
                 v6 = _int_or_none(chunk[6])
                 if v6 is not None and 0 < v6 <= 63:
@@ -489,17 +512,45 @@ class RG500LModem:
                 rssi_v = vals[5] if len(vals) > 5 else None
                 rsrp_i = vals[2] if len(vals) > 2 else None
                 rsrq_i = vals[3] if len(vals) > 3 else None
+                sinr_i = vals[4] if len(vals) > 4 else None
                 if not (rssi_v == -140 and rsrp_i in (0, 1, None) and rsrq_i in (-1, 0, None)):
-                    if rsrp_i is not None and 1 < rsrp_i < 120:
+                    if rsrp_i is not None and 0 < rsrp_i < 120:
                         ent["rsrp"] = float(-140 + rsrp_i)
                     if rsrq_i is not None and 0 <= rsrq_i <= 40 and ent.get("rsrp") is not None:
                         ent["rsrq"] = round(-20.0 + rsrq_i * 0.5, 1)
+                    if sinr_i is not None and 0 <= sinr_i <= 127 and ent.get("rsrp") is not None:
+                        ent["sinr"] = round(-20.0 + sinr_i * 0.5, 1)
             meas[lbl] = ent
 
         carriers: List[Dict[str, object]] = []
         for line in (raw_ca or "").replace("\r", "").splitlines():
-            mc = re.match(r'^\+EDMFAPP:\s*6,4,\s*"([^"]+)"\s*,(.*)$', line.strip())
+            s_ln = line.strip()
+            mc = re.match(r'^\+EDMFAPP:\s*6,4,\s*"([^"]+)"\s*,(.*)$', s_ln)
             if not mc:
+                # 3G UMTS: +EDMFAPP: 6,4,<band>,<psc>,<uarfcn>,0,0
+                m3 = re.match(r"^\+EDMFAPP:\s*6,4,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:,.*)?$", s_ln)
+                if m3:
+                    b3, psc3, uarfcn3 = int(m3.group(1)), int(m3.group(2)), int(m3.group(3))
+                    if 0 < b3 < 255:
+                        u_info = uarfcn_to_info(uarfcn3)
+                        carriers.append(
+                            {
+                                "label": "3G PCC",
+                                "role": "PCC",
+                                "tech": "UMTS",
+                                "band": f"W{b3}",
+                                "pci": psc3,
+                                "arfcn": uarfcn3,
+                                "freq_mhz": u_info[2] if u_info else None,
+                                "dl_bw_mhz": 5,
+                                "ul_bw_mhz": 5,
+                                "rsrp": None,
+                                "rsrq": None,
+                                "sinr": None,
+                                "cqi": None,
+                                "ri": None,
+                            }
+                        )
                 continue
             lbl = mc.group(1).strip()
             up = lbl.upper()
@@ -557,9 +608,11 @@ class RG500LModem:
 
         lte_c = [c for c in carriers if c["tech"] == "LTE"]
         nr_c = [c for c in carriers if c["tech"] == "NR"]
+        umts_c = [c for c in carriers if c["tech"] == "UMTS"]
         lte_combo = "+".join(str(c["band"]) for c in lte_c)
         nr_combo = "+".join(str(c["band"]) for c in nr_c)
-        combo = f"{lte_combo} + {nr_combo}" if (lte_c and nr_c) else (lte_combo or nr_combo)
+        umts_combo = "+".join(str(c["band"]) for c in umts_c)
+        combo = f"{lte_combo} + {nr_combo}" if (lte_c and nr_c) else (lte_combo or nr_combo or umts_combo)
         dl_sum = sum(float(c["dl_bw_mhz"]) for c in carriers if c.get("dl_bw_mhz") is not None)
         total_dl = (int(dl_sum) if dl_sum.is_integer() else round(dl_sum, 1)) if dl_sum > 0 else None
         parts = [f"{c['band']}({c['dl_bw_mhz']}M)" if c.get("dl_bw_mhz") is not None else str(c["band"]) for c in carriers]
@@ -645,6 +698,22 @@ class RG500LModem:
     def set_5g_option(self, opt: str | int) -> str:
         code = E5GOPT_CODES[opt.lower()] if isinstance(opt, str) else int(opt)
         return self.at(f"AT+E5GOPT={code}")
+
+    def set_5g_sa(self, enabled: bool, cycle: bool = True) -> List[str]:
+        target_opt = 7 if enabled else 5
+        cur_rat = self.at("AT+ERAT?")
+        m_rat = re.search(r"\+ERAT:\s*\d+,\s*\d+,\s*(\d+)", cur_rat)
+        cur_pref = int(m_rat.group(1)) if m_rat else None
+        cmds = [f"AT+E5GOPT={target_opt}"]
+        sleeps: Dict[int, float] = {}
+        if not enabled and cur_pref == 15:
+            cmds.append("AT+ERAT=19")
+        if cycle:
+            cfun4_idx = len(cmds)
+            cmds.extend(["AT+CFUN=4", "AT+CFUN=1"])
+            sleeps[cfun4_idx] = 1.5
+        cmds.extend(["AT+E5GOPT?", "AT+ERAT?"])
+        return self.at_batch(cmds, sleep_after=sleeps)
 
     def lock_earfcn(
         self,
@@ -796,6 +865,8 @@ class RG500LModem:
             restore_cmds = [f'AT+EPBSEH="{g_hex}","{u_hex}","{l_hex}","{n_hex}"']
             if orig_rat_pref is not None:
                 restore_cmds.append(f"AT+ERAT={orig_rat_pref}")
+            else:
+                restore_cmds.append("AT+ERAT=22")
             m_lck = re.search(r"\+EMMCHLCK:\s*(1,[^\r\n]+)", orig_lock)
             if m_lck:
                 restore_cmds.append(f"AT+EMMCHLCK={m_lck.group(1).strip()}")

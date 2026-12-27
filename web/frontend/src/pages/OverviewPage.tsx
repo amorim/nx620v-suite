@@ -122,7 +122,15 @@ export const OverviewPage: React.FC = () => {
   const wc = (telemetry?.web?.serving_cells || [])[0];
   const rf = telemetry?.extra_rf || {};
 
+  const isEndc = Boolean(ca?.is_endc);
+  const is3gServing = srv?.rat != null && [2, 4, 5, 6].includes(srv.rat);
+  const techBadge = telemetry?.tech_badge || srv?.rat_name || telemetry?.rat_active_name || '--';
   const bandHeadline = ca?.combo || srv?.band || '-';
+  const primaryRsrp = ca?.rf_rsrp != null && ca.rf_rsrp < 0 ? ca.rf_rsrp : (srv?.rsrp != null && srv.rsrp < 0 ? srv.rsrp : null);
+  const primaryRsrq = ca?.rf_rsrq != null ? ca.rf_rsrq : (srv?.rsrq ?? null);
+  const primarySinr = ca?.rf_sinr != null ? ca.rf_sinr : (srv?.sinr ?? null);
+  const primaryArfcn = ca?.rf_arfcn ?? srv?.arfcn ?? null;
+  const primaryPci = ca?.rf_pci ?? srv?.pci ?? null;
   const caSubheader = useMemo(() => {
     const parts: string[] = [];
     if (ca?.summary) {
@@ -190,15 +198,15 @@ export const OverviewPage: React.FC = () => {
   }, [rfStats]);
 
   const cellScore = useMemo<number | null>(() => {
-    if (!srv) return null;
-    const validRsrp = srv.rsrp != null && srv.rsrp < 0 ? srv.rsrp : null;
-    const validSinr = srv.sinr != null ? srv.sinr : null;
+    if (!srv && primaryRsrp == null && primarySinr == null) return null;
+    const validRsrp = primaryRsrp != null && primaryRsrp < 0 ? primaryRsrp : null;
+    const validSinr = primarySinr != null ? primarySinr : null;
     if (validRsrp === null && validSinr === null) return null;
     const rScore = validRsrp !== null ? Math.max(0, Math.min(100, ((validRsrp + 125) / 50) * 100)) : null;
     const sScore = validSinr !== null ? Math.max(0, Math.min(100, ((validSinr + 5) / 30) * 100)) : null;
     if (rScore !== null && sScore !== null) return Math.round(rScore * 0.6 + sScore * 0.4);
     return Math.round((rScore ?? sScore) as number);
-  }, [srv]);
+  }, [primaryRsrp, primarySinr, srv]);
 
   const isRegistered =
     Boolean(telemetry?.ipv4) ||
@@ -319,11 +327,22 @@ export const OverviewPage: React.FC = () => {
   const r5Up = !r5Off && (r5.enable === '1' || r5.status?.toLowerCase() === 'up' || r5Port?.up === true);
 
   const pinQuery = getUiPin() ? `&pin=${encodeURIComponent(getUiPin())}` : '';
-  const wanIface = telemetry?.wan_iface || 'ccmni2';
+  const wanIface = telemetry?.wan_iface || '';
+  const physEthPorts = sys.eth_ports && sys.eth_ports.length > 0
+    ? sys.eth_ports.map((ep) => ({
+        id: ep.id,
+        label: ep.label,
+        sub: ep.up ? (ep.speed_short || ep.max_speed || 'UP') : (ep.max_speed || 'OFF'),
+        up: Boolean(ep.up),
+      }))
+    : [
+        { id: 'lan1', label: 'LAN 1', sub: '1G', up: Boolean(sys.ports?.eth0?.up) },
+        { id: 'lan2', label: 'LAN 2', sub: '1G', up: false },
+        { id: 'eth1', label: '2.5G', sub: '2.5G', up: Boolean(sys.ports?.eth1?.up) },
+      ];
   const portItems = [
-    { id: wanIface, label: 'WAN', sub: wanIface, up: Boolean(telemetry?.ipv4) },
-    { id: 'eth0', label: 'ETH0', sub: 'LAN', up: Boolean(sys.ports?.eth0?.up) },
-    { id: 'eth1', label: 'ETH1', sub: '2.5G', up: Boolean(sys.ports?.eth1?.up) },
+    { id: wanIface || 'wan', label: 'WAN', sub: wanIface || '--', up: Boolean(telemetry?.ipv4) },
+    ...physEthPorts,
     { id: 'ra0', label: '2.4G', sub: 'AX', up: Boolean(sys.ports?.ra0?.up) },
     { id: 'rai0', label: '5G', sub: 'AX', up: Boolean(sys.ports?.rai0?.up) },
   ];
@@ -407,52 +426,84 @@ export const OverviewPage: React.FC = () => {
                   }}
                 />
               </Stack>
-              <Typography variant="h6" sx={{ fontFamily: theme.m3.monoFont, fontWeight: 600 }}>
-                {srv ? `${bandHeadline} · ${srv.rat_name || '-'}` : telemetry?.rat_pref_name || '--'}
-              </Typography>
-              <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" sx={{ mt: 0.25, mb: 0.25 }}>
-                {ca?.is_ca && (
+              <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                <Typography variant="h6" sx={{ fontFamily: theme.m3.monoFont, fontWeight: 700, lineHeight: 1.2 }}>
+                  {srv || ca?.active ? bandHeadline : telemetry?.rat_pref_name || '--'}
+                </Typography>
+                <Chip
+                  size="small"
+                  label={techBadge}
+                  sx={{
+                    height: 20,
+                    fontSize: '0.68rem',
+                    fontWeight: 700,
+                    bgcolor: isEndc ? theme.m3.tertiaryContainer : theme.m3.primaryContainer,
+                    color: isEndc ? theme.m3.onTertiaryContainer : theme.m3.onPrimaryContainer,
+                  }}
+                />
+                {telemetry?.at_stale && (
+                  <Chip size="small" color="warning" label="AT stale" sx={{ height: 19, fontSize: '0.66rem' }} />
+                )}
+              </Stack>
+              <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 0.5, mb: 0.25 }}>
+                {ca?.carriers && ca.carriers.length > 0 && ca.carriers.map((car, ci) => (
                   <Chip
+                    key={`${car.label}-${ci}`}
                     size="small"
-                    label={`CA ${ca.carrier_count}CC`}
+                    variant="outlined"
+                    label={`${car.band}${car.dl_bw_mhz != null ? `(${car.dl_bw_mhz}M)` : ''}`}
                     sx={{
                       height: 19,
-                      fontSize: '0.68rem',
+                      fontSize: '0.66rem',
                       fontFamily: theme.m3.monoFont,
-                      bgcolor: theme.m3.tertiaryContainer,
-                      color: theme.m3.onTertiaryContainer,
+                      borderColor: car.tech === 'NR' ? theme.palette.primary.main : undefined,
                     }}
                   />
-                )}
+                ))}
                 {ca?.total_dl_bw_mhz != null && (
                   <Chip
                     size="small"
-                    variant="outlined"
-                    label={`${ca.total_dl_bw_mhz} MHz DL`}
-                    sx={{ height: 19, fontSize: '0.68rem', fontFamily: theme.m3.monoFont }}
+                    label={`= ${ca.total_dl_bw_mhz} MHz${ca.carrier_count && ca.carrier_count > 1 ? ` · ${ca.carrier_count}CC` : ''}`}
+                    sx={{
+                      height: 19,
+                      fontSize: '0.67rem',
+                      fontWeight: 700,
+                      fontFamily: theme.m3.monoFont,
+                      bgcolor: theme.m3.secondaryContainer,
+                      color: theme.m3.onSecondaryContainer,
+                    }}
                   />
                 )}
               </Stack>
-              <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
-                {srv
-                  ? `ARFCN ${srv.arfcn ?? '-'} · PCI ${srv.pci ?? '-'} · ${srv.operator || '-'}`
+              <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont, display: 'block' }}>
+                {srv || ca?.active
+                  ? `${isEndc && ca?.rf_band ? `${ca.rf_band} · ` : ''}${is3gServing ? 'UARFCN' : 'ARFCN'} ${primaryArfcn ?? '-'} · ${is3gServing ? 'PSC' : 'PCI'} ${primaryPci ?? '-'} · ${srv?.operator || '-'}`
                   : (telemetry?.cereg_raw || '--').split('\n')[0]}
               </Typography>
+              {isEndc && ca?.anchor_band && (
+                <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont, display: 'block', fontSize: '0.68rem' }}>
+                  Anchor {ca.anchor_band}
+                  {ca.anchor_bw_mhz != null ? ` (${ca.anchor_bw_mhz}M)` : ''}
+                  {ca.anchor_pci != null ? ` · PCI ${ca.anchor_pci}` : ''}
+                  {ca.anchor_rsrp != null ? ` · RSRP ${ca.anchor_rsrp}` : ''}
+                  {ca.anchor_sinr != null ? ` · SINR ${ca.anchor_sinr}` : ''}
+                </Typography>
+              )}
               <LinearProgress
                 variant="determinate"
                 value={cellScore ?? 0}
                 color={cellScore == null ? 'inherit' : cellScore >= 70 ? 'success' : cellScore >= 40 ? 'warning' : 'error'}
-                sx={{ mt: 1.25, mb: 1, height: 6, borderRadius: 3 }}
+                sx={{ mt: 1, mb: 0.75, height: 6, borderRadius: 3 }}
               />
               <Stack direction="row" justifyContent="space-between" sx={{ fontFamily: theme.m3.monoFont, fontSize: '0.75rem' }}>
-                <Box component="span" sx={{ color: rsrpColor(srv?.rsrp) }}>
-                  RSRP {srv?.rsrp != null && srv.rsrp < 0 ? srv.rsrp : '--'}
+                <Box component="span" sx={{ color: rsrpColor(primaryRsrp) }}>
+                  {is3gServing ? 'RSCP' : 'RSRP'} {primaryRsrp != null ? primaryRsrp : '--'}
                 </Box>
-                <Box component="span" sx={{ color: sinrColor(srv?.sinr) }}>
-                  SINR {srv?.sinr ?? '--'}
+                <Box component="span" sx={{ color: sinrColor(primarySinr) }}>
+                  SINR {primarySinr ?? '--'}
                 </Box>
                 <Box component="span" color="text.secondary">
-                  RSRQ {srv?.rsrq ?? '--'}
+                  {is3gServing ? 'Ec/No' : 'RSRQ'} {primaryRsrq ?? '--'}
                 </Box>
               </Stack>
               <Sparkline data={history.rsrp} color={theme.palette.primary.main} min={-125} max={-65} />
@@ -502,7 +553,7 @@ export const OverviewPage: React.FC = () => {
               <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
                 {sl.satellite_detected
                   ? `RSRP ${sl.best_rsrp ?? '--'} · SINR ${sl.best_sinr ?? '--'}`
-                  : `PLMN ${sl.config?.plmn || '72435'} · B7`}
+                  : `PLMN ${sl.config?.plmn || '72435'}`}
               </Typography>
               <Stack direction="row" justifyContent="space-between" sx={{ mt: 1, fontFamily: theme.m3.monoFont, fontSize: '0.75rem' }}>
                 <span>PCIs: {(sl.current_pcis || []).join(',') || '--'}</span>
@@ -511,7 +562,7 @@ export const OverviewPage: React.FC = () => {
               <Box sx={{ flexGrow: 1 }} />
               <Stack direction="row" spacing={0.75} alignItems="center" mt={1.5}>
                 <Button size="small" variant="contained" onClick={activateStarlinkQuick} sx={{ flex: 1 }}>
-                  {t('overview.lock3425')}
+                  {`Lock ${sl.config?.earfcn ?? 3425}`}
                 </Button>
                 <Button size="small" variant="outlined" onClick={() => restoreNormalQuick('5g')}>
                   5G
@@ -630,12 +681,18 @@ export const OverviewPage: React.FC = () => {
               }
             />
             <CardContent>
-              <Stack direction="row" spacing={0.75} mb={2}>
+              <Box
+                sx={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: 0.75,
+                  mb: 2,
+                }}
+              >
                 {portItems.map((p) => (
                   <Box
                     key={p.id}
                     sx={{
-                      flex: 1,
                       p: 0.75,
                       borderRadius: 2.5,
                       textAlign: 'center',
@@ -646,12 +703,12 @@ export const OverviewPage: React.FC = () => {
                     <Typography variant="caption" fontWeight={700} display="block" sx={{ lineHeight: 1.2 }}>
                       {p.label}
                     </Typography>
-                    <Typography variant="caption" sx={{ fontSize: '0.65rem', opacity: 0.85 }}>
+                    <Typography variant="caption" sx={{ fontSize: '0.65rem', opacity: 0.85 }} noWrap display="block">
                       {p.sub}
                     </Typography>
                   </Box>
                 ))}
-              </Stack>
+              </Box>
 
               <Stack direction="row" justifyContent="space-between" alignItems="flex-end">
                 <Box>
@@ -720,7 +777,7 @@ export const OverviewPage: React.FC = () => {
                       {sys.cpu_pct != null ? `${sys.cpu_pct}%` : '--%'}
                     </Typography>
                     <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
-                      {sys.cpu_mhz ? `${sys.cpu_mhz} MHz` : 'MT6890'} · {sys.cpu_gov || '--'}
+                      {sys.cpu_mhz ? `${sys.cpu_mhz} MHz` : '--'} · {sys.cpu_gov || '--'}
                     </Typography>
                   </Box>
                 </Grid>
@@ -756,10 +813,10 @@ export const OverviewPage: React.FC = () => {
                       {t('overview.cooler')} · {(fan?.mode || '--').toUpperCase()}
                     </Typography>
                     <Typography variant="h6" sx={{ fontFamily: theme.m3.monoFont, fontWeight: 700, color: 'primary.main' }}>
-                      {fan?.pct ?? 0}%
+                      {fan?.pct != null ? `${fan.pct}%` : '--'}
                     </Typography>
                     <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
-                      {fan?.gear_name || 'OFF'} · {fan?.rpm != null ? `${fan.rpm} RPM` : `${fan?.peak_temp ?? '--'} °C`}
+                      {fan?.gear_name || '--'} · {fan?.rpm != null ? `${fan.rpm} RPM` : `${fan?.peak_temp ?? '--'} °C`}
                     </Typography>
                   </Box>
                 </Grid>
@@ -832,9 +889,17 @@ export const OverviewPage: React.FC = () => {
       <Card>
         <CardHeader
           title={
-            <Stack direction="row" spacing={0.75} alignItems="center">
+            <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
               <GraphicEqRoundedIcon sx={{ fontSize: 18, color: 'primary.main' }} />
               <span>{t('overview.rankModTitle')}</span>
+              {ca?.rf_band && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`${ca.rf_role ? `${ca.rf_role} · ` : ''}${ca.rf_band}`}
+                  sx={{ height: 20, fontSize: '0.7rem', fontFamily: theme.m3.monoFont }}
+                />
+              )}
             </Stack>
           }
           action={
@@ -941,27 +1006,32 @@ export const OverviewPage: React.FC = () => {
                 <TableCell>{t('overview.operator')}</TableCell>
                 <TableCell>{t('overview.band')}</TableCell>
                 <TableCell>{t('overview.bw')}</TableCell>
+                <TableCell>SCS</TableCell>
                 <TableCell>{t('overview.arfcn')}</TableCell>
                 <TableCell>{t('overview.freq')}</TableCell>
                 <TableCell>{t('overview.pci')}</TableCell>
                 <TableCell>{t('overview.enb')}</TableCell>
                 <TableCell>{t('overview.sector')}</TableCell>
                 <TableCell>{t('overview.tac')}</TableCell>
-                <TableCell>{t('overview.rsrp')}</TableCell>
-                <TableCell>{t('overview.rsrq')}</TableCell>
+                <TableCell>{is3gServing ? 'RSCP' : t('overview.rsrp')}</TableCell>
+                <TableCell>{is3gServing ? 'Ec/No' : t('overview.rsrq')}</TableCell>
                 <TableCell>{t('overview.sinr')}</TableCell>
+                <TableCell>RI</TableCell>
+                <TableCell>Mod / MCS</TableCell>
+                <TableCell>CQI / PRB</TableCell>
+                <TableCell>TX</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
               {!telemetry?.cells?.length ? (
                 <TableRow>
-                  <TableCell colSpan={14} align="center" sx={{ py: 2.5, color: 'text.secondary' }}>
+                  <TableCell colSpan={19} align="center" sx={{ py: 2.5, color: 'text.secondary' }}>
                     {t('overview.noCells')}
                   </TableCell>
                 </TableRow>
               ) : (
                 telemetry.cells.map((c, idx) => {
-                  const isSat = c.arfcn === (sl.config?.earfcn ?? 3425) || c.plmn === (sl.config?.plmn || '72435');
+                  const isSat = Boolean(sl.active && (c.arfcn === (sl.config?.earfcn ?? 3425) || c.plmn === (sl.config?.plmn || '72435')));
                   const isScc = Boolean(c.is_scc);
                   const roleLabel = isSat ? 'SAT' : c.ca_role || (c.is_serving ? 'SERV' : 'NEIGH');
                   const bwText =
@@ -970,6 +1040,14 @@ export const OverviewPage: React.FC = () => {
                       : c.dl_bw_mhz != null
                         ? `${c.dl_bw_mhz} M`
                         : '-';
+                  const modMcsText =
+                    c.dl_mod_name || c.ul_mod_name
+                      ? `${c.dl_mod_name ?? '-'}${c.dl_mcs != null ? `(${c.dl_mcs})` : ''} / ${c.ul_mod_name ?? '-'}${c.ul_mcs != null ? `(${c.ul_mcs})` : ''}`
+                      : '-';
+                  const cqiPrbText =
+                    c.cqi != null || c.dl_prb != null
+                      ? `${c.cqi != null ? `C${c.cqi}` : '-'}${c.dl_prb != null ? ` · ${c.dl_prb}p` : ''}`
+                      : '-';
                   return (
                     <TableRow
                       key={`${c.ca_role || 'c'}-${c.arfcn}-${c.pci}-${idx}`}
@@ -1007,12 +1085,15 @@ export const OverviewPage: React.FC = () => {
                           }}
                         />
                       </TableCell>
-                      <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.rat_name || '-'}</TableCell>
-                      <TableCell>
+                      <TableCell sx={{ fontFamily: theme.m3.monoFont, whiteSpace: 'nowrap' }}>{c.rat_name || '-'}</TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         {c.operator || '-'} {c.plmn ? `(${c.plmn})` : ''}
                       </TableCell>
                       <TableCell sx={{ fontWeight: 600 }}>{c.band || '-'}</TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont, whiteSpace: 'nowrap' }}>{bwText}</TableCell>
+                      <TableCell sx={{ fontFamily: theme.m3.monoFont, whiteSpace: 'nowrap' }}>
+                        {c.scs_khz != null ? `${c.scs_khz}k` : '-'}
+                      </TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.arfcn ?? '-'}</TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.freq_mhz ?? '-'}</TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont, fontWeight: 600 }}>{c.pci ?? '-'}</TableCell>
@@ -1025,6 +1106,18 @@ export const OverviewPage: React.FC = () => {
                       <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.rsrq ?? '-'}</TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont, fontWeight: 600, color: sinrColor(c.sinr) }}>
                         {c.sinr ?? '-'}
+                      </TableCell>
+                      <TableCell sx={{ fontFamily: theme.m3.monoFont, whiteSpace: 'nowrap' }}>
+                        {c.ri != null ? `R${c.ri}` : '-'}
+                      </TableCell>
+                      <TableCell sx={{ fontFamily: theme.m3.monoFont, whiteSpace: 'nowrap', fontSize: '0.73rem' }}>
+                        {modMcsText}
+                      </TableCell>
+                      <TableCell sx={{ fontFamily: theme.m3.monoFont, whiteSpace: 'nowrap', fontSize: '0.73rem' }}>
+                        {cqiPrbText}
+                      </TableCell>
+                      <TableCell sx={{ fontFamily: theme.m3.monoFont, whiteSpace: 'nowrap' }}>
+                        {c.tx_pwr != null ? `${c.tx_pwr}` : '-'}
                       </TableCell>
                     </TableRow>
                   );

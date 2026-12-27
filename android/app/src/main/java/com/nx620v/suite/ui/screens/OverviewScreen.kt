@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.SatelliteAlt
+import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Sms
@@ -88,16 +90,34 @@ fun OverviewScreen(
             }
         }
 
-        // Primary Cellular Signal Card
+        // Primary Cellular Signal Card (5G SA, 5G NSA EN-DC, 4G/4G+, 3G WCDMA/HSPA+, 2G)
         item {
+            val is3g = serving?.rat in setOf(2, 4, 5, 6)
+            val isEndc = ca.isEndc
+            val primaryRsrp = if (isEndc && ca.rfRsrp != null) ca.rfRsrp else serving?.rsrp
+            val primaryRsrq = if (isEndc && ca.rfRsrq != null) ca.rfRsrq else serving?.rsrq
+            val primarySinr = if (isEndc && ca.rfSinr != null) ca.rfSinr else serving?.sinr
+            val primaryBand = if (isEndc && !ca.rfBand.isNullOrBlank()) ca.rfBand else (serving?.band ?: "-")
+            val nrPcc = ca.carriers.firstOrNull { it.tech == "NR" && it.isPcc }
+            val primaryPci = if (isEndc && nrPcc?.pci != null) nrPcc.pci else serving?.pci
+            val primaryArfcn = if (isEndc && nrPcc?.arfcn != null) nrPcc.arfcn else serving?.arfcn
+            val badgeText = t.techBadge.takeIf { it != "-" } ?: t.ratActiveName
+            val badgeColor = when {
+                badgeText.startsWith("5G") -> SignalGood
+                badgeText.startsWith("4G") -> MaterialTheme.colorScheme.primary
+                badgeText.startsWith("3G") -> SignalFair
+                else -> MaterialTheme.colorScheme.outline
+            }
             SectionCard(
                 title = serving?.operator?.takeIf { it != "-" } ?: t.deviceModel,
                 icon = Icons.Filled.CellTower,
                 trailing = {
-                    StatusPill(
-                        text = t.ratActiveName,
-                        color = if (t.ratActive in listOf(8, 10, 11, 12, 13)) SignalGood else MaterialTheme.colorScheme.primary,
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (t.atStale) {
+                            StatusPill("AT STALE", SignalFair)
+                        }
+                        StatusPill(text = badgeText, color = badgeColor)
+                    }
                 },
             ) {
                 Row(
@@ -105,40 +125,77 @@ fun OverviewScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     MetricTile(
-                        label = "RSRP",
-                        value = serving?.rsrp?.let { String.format(Locale.US, "%.0f", it) } ?: "-",
+                        label = if (is3g) "RSCP" else "RSRP",
+                        value = primaryRsrp?.let { String.format(Locale.US, "%.0f", it) } ?: "-",
                         unit = "dBm",
-                        accent = rsrpColor(serving?.rsrp),
+                        accent = rsrpColor(primaryRsrp),
                         modifier = Modifier.weight(1f),
                     )
                     MetricTile(
-                        label = "RSRQ",
-                        value = serving?.rsrq?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                        label = if (is3g) "Ec/No" else "RSRQ",
+                        value = primaryRsrq?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
                         unit = "dB",
                         modifier = Modifier.weight(1f),
                     )
-                    MetricTile(
-                        label = "SINR",
-                        value = serving?.sinr?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
-                        unit = "dB",
-                        accent = sinrColor(serving?.sinr),
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (!is3g) {
+                        MetricTile(
+                            label = "SINR",
+                            value = primarySinr?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                            unit = "dB",
+                            accent = sinrColor(primarySinr),
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        MetricTile(
+                            label = "Freq",
+                            value = serving?.freqMhz?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                            unit = "MHz",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MetricTile("Band", serving?.band ?: "-", modifier = Modifier.weight(1f))
-                    MetricTile("PCI", serving?.pci?.toString() ?: "-", modifier = Modifier.weight(1f))
-                    MetricTile("ARFCN", serving?.arfcn?.toString() ?: "-", modifier = Modifier.weight(1f))
+                    MetricTile("Band", primaryBand, modifier = Modifier.weight(1f))
+                    MetricTile(if (is3g) "PSC" else "PCI", primaryPci?.toString() ?: "-", modifier = Modifier.weight(1f))
+                    MetricTile(if (is3g) "UARFCN" else "ARFCN", primaryArfcn?.toString() ?: "-", modifier = Modifier.weight(1f))
                 }
-                Row(
+                if (isEndc && !ca.anchorBand.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = buildString {
+                                append("LTE Anchor: ${ca.anchorBand}")
+                                ca.anchorBwMhz?.let { append(" (${it.toInt()} MHz)") }
+                                ca.anchorPci?.let { append(" · PCI $it") }
+                                ca.anchorRsrp?.let { append(" · %.0f dBm".format(Locale.US, it)) }
+                                ca.anchorSinr?.let { append(" · SINR %.1f dB".format(Locale.US, it)) }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    val idLabel = if (is3g) "RNC/CID" else "eNB/gNB"
+                    val idVal = if (serving?.enbId != null && serving.sectorId != null) {
+                        "${serving.enbId}/${serving.sectorId}"
+                    } else {
+                        serving?.enbId?.toString() ?: "-"
+                    }
                     Text(
-                        text = "eNB/gNB: ${serving?.enbId ?: "-"}  •  TAC: ${serving?.tac?.ifBlank { "-" } ?: "-"}",
+                        text = "$idLabel: $idVal  •  ${if (is3g) "LAC" else "TAC"}: ${serving?.tac?.ifBlank { "-" } ?: "-"}",
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -150,16 +207,28 @@ fun OverviewScreen(
             }
         }
 
-        // Carrier Aggregation (AT+EDMFAPP)
+        // Carrier Aggregation (AT+EDMFAPP — rich multi-tech breakdown)
         if (ca.active) {
             item {
+                val bwLabel = ca.totalDlBwMhz?.let {
+                    if (it % 1.0 == 0.0) "${it.toInt()} MHz" else String.format(Locale.US, "%.1f MHz", it)
+                }.orEmpty()
                 SectionCard(
-                    title = if (ca.isEndc) "EN-DC Carrier Aggregation" else "Carrier Aggregation",
+                    title = when {
+                        ca.isEndc -> "5G NSA EN-DC Aggregation"
+                        ca.carriers.any { it.tech == "NR" } -> "5G SA Carrier Info"
+                        ca.carriers.any { it.tech == "3G" } -> "3G UMTS Carrier Info"
+                        ca.isCa -> "4G+ Carrier Aggregation"
+                        else -> "LTE Carrier Info"
+                    },
                     icon = Icons.Filled.Layers,
                     trailing = {
                         StatusPill(
-                            text = if (ca.isCa) "${ca.carrierCount}CC" else "1CC",
-                            color = if (ca.isCa) SignalGood else MaterialTheme.colorScheme.primary,
+                            text = listOfNotNull(
+                                "${ca.carrierCount}CC",
+                                bwLabel.takeIf { it.isNotEmpty() },
+                            ).joinToString(" · "),
+                            color = if (ca.isCa || ca.isEndc) SignalGood else MaterialTheme.colorScheme.primary,
                         )
                     },
                 ) {
@@ -171,41 +240,82 @@ fun OverviewScreen(
                             fontFamily = FontFamily.Monospace,
                         )
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricTile("DL Mod", ca.dlModName ?: "-", modifier = Modifier.weight(1f))
-                        MetricTile("UL Mod", ca.ulModName ?: "-", modifier = Modifier.weight(1f))
-                        MetricTile("Rank / CQI", "R${ca.ri ?: "-"} / ${ca.cqi ?: "-"}", modifier = Modifier.weight(1f))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ca.carriers.forEach { c ->
+                            val bwTxt = c.dlBwMhz?.let { " ${it.toInt()}M" }.orEmpty()
+                            val col = when (c.tech) {
+                                "NR" -> SignalGood
+                                "3G" -> SignalFair
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                            StatusPill("${c.role} ${c.band}$bwTxt", col)
+                        }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricTile("DL/UL MCS", "${ca.dlMcs ?: "-"}/${ca.ulMcs ?: "-"}", modifier = Modifier.weight(1f))
-                        MetricTile("TX Pwr", ca.txPwr?.toString() ?: "-", unit = "dBm", modifier = Modifier.weight(1f))
-                        MetricTile("SCS / PRB", "${ca.scsKhz ?: "-"}k / ${ca.dlPrb ?: "-"}", modifier = Modifier.weight(1f))
+                    if (ca.dlModName != null || ca.ri != null || ca.cqi != null) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricTile("DL Mod", ca.dlModName ?: "-", modifier = Modifier.weight(1f))
+                            MetricTile("UL Mod", ca.ulModName ?: "-", modifier = Modifier.weight(1f))
+                            MetricTile("Rank / CQI", "R${ca.ri ?: "-"} / ${ca.cqi ?: "-"}", modifier = Modifier.weight(1f))
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricTile("DL/UL MCS", "${ca.dlMcs ?: "-"}/${ca.ulMcs ?: "-"}", modifier = Modifier.weight(1f))
+                            MetricTile("TX Pwr", ca.txPwr?.toString() ?: "-", unit = "dBm", modifier = Modifier.weight(1f))
+                            MetricTile("SCS / PRB", "${ca.scsKhz ?: "-"}k / ${ca.dlPrb ?: "-"}", modifier = Modifier.weight(1f))
+                        }
                     }
                     ca.carriers.forEachIndexed { idx, c ->
                         if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "${c.role} ${c.band} ${c.dlBwMhz?.let { "${it.toInt()}M" } ?: ""} · PCI ${c.pci ?: "-"}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                            Text(
-                                text = "${c.rsrp?.let { "%.0f".format(Locale.US, it) } ?: "-"} dBm",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontFamily = FontFamily.Monospace,
-                                color = rsrpColor(c.rsrp),
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append("${c.tech} ${c.role} ${c.band}")
+                                        c.dlBwMhz?.let { append(" ${it.toInt()}M") }
+                                        c.scsKhz?.let { append(" · ${it}kHz") }
+                                        c.pci?.let { append(" · PCI $it") }
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = if (c.isPcc) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                                Text(
+                                    text = "${c.rsrp?.let { "%.0f".format(Locale.US, it) } ?: "-"} dBm",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = rsrpColor(c.rsrp),
+                                )
+                            }
+                            val subParts = buildList {
+                                c.arfcn?.let { add("CH $it") }
+                                c.freqMhz?.let { add(String.format(Locale.US, "%.1f MHz", it)) }
+                                c.sinr?.let { add(String.format(Locale.US, "SINR %.1f", it)) }
+                                c.ri?.let { add("RI $it") }
+                                c.dlModName?.let { add("DL $it${c.dlMcs?.let { m -> "($m)" }.orEmpty()}") }
+                                c.cqi?.let { add("CQI $it") }
+                                c.dlPrb?.let { add("PRB $it") }
+                            }
+                            if (subParts.isNotEmpty()) {
+                                Text(
+                                    text = subParts.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Rolling 60s Rank Index & Modulation Distribution (Efira/NSG style)
+        // Rolling 60s Rank Index & Modulation Distribution
         if (state.rankDistribution.samples > 0 || state.dlModDistribution.samples > 0) {
             item {
                 val rd = state.rankDistribution
@@ -213,8 +323,11 @@ fun OverviewScreen(
                     title = "Rank Index & Modulation (60s)",
                     icon = Icons.Filled.GraphicEq,
                     trailing = {
-                        if (rd.avgRank != null) {
-                            StatusPill("Avg RI ${String.format(Locale.US, "%.2f", rd.avgRank)}", SignalGood)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ca.rfBand?.let { b -> StatusPill(b, MaterialTheme.colorScheme.primary) }
+                            if (rd.avgRank != null) {
+                                StatusPill("RI ${String.format(Locale.US, "%.2f", rd.avgRank)}", SignalGood)
+                            }
                         }
                     },
                 ) {
@@ -381,6 +494,19 @@ fun OverviewScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                if (t.ethPorts.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        t.ethPorts.forEach { ep ->
+                            StatusPill(
+                                text = "${ep.name}: ${if (ep.linkUp) ep.speed ?: "UP" else "DOWN"}",
+                                color = if (ep.linkUp) SignalGood else MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -451,6 +577,11 @@ fun OverviewScreen(
                         onClick = { onNavigate(Destination.SPEEDTEST) },
                         label = { Text("Speedtest") },
                         leadingIcon = { Icon(Icons.Filled.Speed, null) },
+                    )
+                    AssistChip(
+                        onClick = { onNavigate(Destination.STARLINK) },
+                        label = { Text("Starlink D2D") },
+                        leadingIcon = { Icon(Icons.Filled.SatelliteAlt, null) },
                     )
                     AssistChip(
                         onClick = { onNavigate(Destination.ESIM) },

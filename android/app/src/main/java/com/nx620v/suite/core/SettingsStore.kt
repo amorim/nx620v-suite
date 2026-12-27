@@ -4,6 +4,16 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.nx620v.suite.data.SpeedtestHistoryItem
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.net.Inet4Address
 
 data class RouterConfig(
@@ -25,6 +35,7 @@ data class RouterConfig(
 class SettingsStore(private val context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("nx620v_suite_prefs", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     fun detectWifiGateway(): String? {
         return runCatching {
@@ -83,6 +94,48 @@ class SettingsStore(private val context: Context) {
             .apply()
     }
 
+    fun loadSpeedtestHistory(): List<SpeedtestHistoryItem> {
+        val raw = prefs.getString(KEY_SPEEDTEST_HIST, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            json.parseToJsonElement(raw).jsonArray.mapNotNull { el ->
+                val o = el.jsonObject
+                SpeedtestHistoryItem(
+                    timestampMs = o["ts"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    mode = o["mode"]?.jsonPrimitive?.content.orEmpty(),
+                    downloadMbps = o["dl"]?.jsonPrimitive?.doubleOrNull,
+                    uploadMbps = o["ul"]?.jsonPrimitive?.doubleOrNull,
+                    pingMs = o["ping"]?.jsonPrimitive?.doubleOrNull,
+                    jitterMs = o["jitter"]?.jsonPrimitive?.doubleOrNull,
+                    serverLabel = o["server"]?.jsonPrimitive?.content.orEmpty(),
+                    resultUrl = o["url"]?.jsonPrimitive?.content.orEmpty(),
+                    rfSummary = o["rf"]?.jsonPrimitive?.content.orEmpty(),
+                    peakTempC = o["temp"]?.jsonPrimitive?.doubleOrNull,
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveSpeedtestHistory(items: List<SpeedtestHistoryItem>) {
+        val arr = JsonArray(
+            items.take(50).map { it ->
+                buildJsonObject {
+                    put("ts", JsonPrimitive(it.timestampMs))
+                    put("mode", JsonPrimitive(it.mode))
+                    it.downloadMbps?.let { v -> put("dl", JsonPrimitive(v)) }
+                    it.uploadMbps?.let { v -> put("ul", JsonPrimitive(v)) }
+                    it.pingMs?.let { v -> put("ping", JsonPrimitive(v)) }
+                    it.jitterMs?.let { v -> put("jitter", JsonPrimitive(v)) }
+                    put("server", JsonPrimitive(it.serverLabel))
+                    put("url", JsonPrimitive(it.resultUrl))
+                    put("rf", JsonPrimitive(it.rfSummary))
+                    it.peakTempC?.let { v -> put("temp", JsonPrimitive(v)) }
+                }
+            }
+        )
+        prefs.edit().putString(KEY_SPEEDTEST_HIST, arr.toString()).apply()
+    }
+
     companion object {
         private const val KEY_HOST = "host"
         private const val KEY_SSH_PORT = "ssh_port"
@@ -97,5 +150,6 @@ class SettingsStore(private val context: Context) {
         private const val KEY_FAN_T2 = "fan_t2"
         private const val KEY_FAN_T3 = "fan_t3"
         private const val KEY_FAN_HYST = "fan_hyst"
+        private const val KEY_SPEEDTEST_HIST = "speedtest_history_v1"
     }
 }

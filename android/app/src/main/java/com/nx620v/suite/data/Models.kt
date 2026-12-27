@@ -70,6 +70,16 @@ data class CaInfo(
     val dlPrb: Int? = null,
     val txPwr: Int? = null,
     val scsKhz: Int? = null,
+    val rfBand: String? = null,
+    val rfTech: String? = null,
+    val rfRsrp: Double? = null,
+    val rfRsrq: Double? = null,
+    val rfSinr: Double? = null,
+    val anchorBand: String? = null,
+    val anchorBwMhz: Double? = null,
+    val anchorPci: Int? = null,
+    val anchorRsrp: Double? = null,
+    val anchorSinr: Double? = null,
     val carriers: List<CaCarrierInfo> = emptyList(),
 )
 
@@ -154,13 +164,17 @@ data class SignalSample(
 
 data class TelemetrySnapshot(
     val timestampMs: Long = 0L,
+    val atUpdatedAtMs: Long = 0L,
+    val atStale: Boolean = false,
     val connectedSsh: Boolean = false,
     val ratActive: Int? = null,
     val ratActiveName: String = "-",
+    val techBadge: String = "-",
     val ratPref: Int? = null,
     val ratPrefName: String = "-",
     val e5gOpt: Int? = null,
     val e5gOptName: String = "-",
+    val e5gSaEnabled: Boolean? = null,
     val reg4g: Int? = null,
     val reg5g: Int? = null,
     val lock: LockState = LockState(),
@@ -175,6 +189,7 @@ data class TelemetrySnapshot(
     val thermals: Map<String, Double> = emptyMap(),
     val throttling: ThrottlingInfo = ThrottlingInfo(),
     val system: SystemMetrics = SystemMetrics(),
+    val ethPorts: List<EthPortInfo> = emptyList(),
     val fanGear: Int? = null,
     val fanRpm: Int? = null,
     val antennaType: String? = null, // "0"=internal, "1"=external
@@ -192,10 +207,37 @@ data class CpuFreqInfo(
 )
 
 data class EthPortInfo(
+    val id: String = "",
     val name: String,
     val linkUp: Boolean,
     val speed: String?,
     val duplex: String?,
+    val speedMbps: Int = 0,
+)
+
+data class LanClientInfo(
+    val ip: String,
+    val mac: String,
+    val hostname: String = "",
+    val iface: String = "",
+)
+
+data class BandScanEntry(
+    val band: Int,
+    val rsrp: Double?,
+    val sinr: Double?,
+    val pci: Int?,
+    val earfcn: Int?,
+    val cellCount: Int,
+)
+
+data class StarlinkStatus(
+    val active: Boolean = false,
+    val satelliteDetected: Boolean = false,
+    val earfcn: Int = 3425,
+    val plmn: String = "72435",
+    val apn: String = "zap.vivo.com.br",
+    val detail: String = "",
 )
 
 data class StorageMount(
@@ -386,7 +428,7 @@ data class OoklaServer(
 data class SpeedtestLiveState(
     val running: Boolean = false,
     val mode: String = "", // "wan" or "lan"
-    val phase: String = "", // "init", "ping", "download", "upload", "done"
+    val phase: String = "", // "init", "ping", "download", "upload", "done", "error"
     val progress: Float = 0f,
     val liveMbps: Double? = null,
     val pingMs: Double? = null,
@@ -399,4 +441,20 @@ data class SpeedtestLiveState(
     val detail: String = "",
     val dlCurve: List<Double> = emptyList(),
     val ulCurve: List<Double> = emptyList(),
+    val rfSummary: String = "",
+    val peakTempC: Double? = null,
+    val cpuPct: Double? = null,
+)
+
+data class SpeedtestHistoryItem(
+    val timestampMs: Long,
+    val mode: String,
+    val downloadMbps: Double?,
+    val uploadMbps: Double?,
+    val pingMs: Double?,
+    val jitterMs: Double?,
+    val serverLabel: String = "",
+    val resultUrl: String = "",
+    val rfSummary: String = "",
+    val peakTempC: Double? = null,
 )

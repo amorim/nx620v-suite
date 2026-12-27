@@ -34,8 +34,8 @@ class WifiRepository(
             _u0=0; if [ ${'$'}(( ${'$'}{_f0:-0} & 1 )) -eq 1 ] && [ "${'$'}_o0" != "down" ] && { [ "${'$'}_o0" = "up" ] || [ "${'$'}_c0" = "1" ]; }; then _u0=1; fi
             _u1=0; if [ ${'$'}(( ${'$'}{_f1:-0} & 1 )) -eq 1 ] && [ "${'$'}_o1" != "down" ] && { [ "${'$'}_o1" = "up" ] || [ "${'$'}_c1" = "1" ]; }; then _u1=1; fi
             echo "__W_UP__"; echo "ra0=${'$'}_u0"; echo "rai0=${'$'}_u1"
-            echo "__W_DAT0__"; grep -E "^(Channel|AutoChannelSelect|HT_BW|VHT_BW|TxPower|SSID1|HideSSID)=" /var/Wireless/RT2860AP/mt7915.dbdc.b0.dat 2>/dev/null || true
-            echo "__W_DAT1__"; grep -E "^(Channel|AutoChannelSelect|HT_BW|VHT_BW|TxPower|SSID1|HideSSID)=" /var/Wireless/RT2860AP/mt7915.dbdc.b1.dat 2>/dev/null || true
+            echo "__W_DAT0__"; grep -E "^(Channel|AutoChannelSelect|HT_BW|VHT_BW|TxPower|SSID1|HideSSID|AuthMode|EncrypType)=" /var/Wireless/RT2860AP/mt7915.dbdc.b0.dat 2>/dev/null || true
+            echo "__W_DAT1__"; grep -E "^(Channel|AutoChannelSelect|HT_BW|VHT_BW|TxPower|SSID1|HideSSID|AuthMode|EncrypType)=" /var/Wireless/RT2860AP/mt7915.dbdc.b1.dat 2>/dev/null || true
             echo "__W_RA0__"; if [ "${'$'}_u0" = "1" ]; then /usr/sbin/iwpriv ra0 stat 2>&1; fi
             echo "__W_RAI0__"; if [ "${'$'}_u1" = "1" ]; then /usr/sbin/iwpriv rai0 stat 2>&1; fi
             echo "__W_DEV5__"; if [ "${'$'}_u1" = "1" ]; then echo "$mark" > /dev/kmsg 2>/dev/null || true; /usr/sbin/iwpriv rai0 show devinfo >/dev/null 2>&1; dmesg | tail -n 500; fi
@@ -103,12 +103,17 @@ class WifiRepository(
         }
 
         val clients = clientObjs.map { c ->
+            fun fmtRate(rawRate: String?): String {
+                val v = rawRate?.trim()?.toLongOrNull() ?: return rawRate.orEmpty()
+                if (v <= 0L) return "-"
+                return if (v >= 10_000L) "${(v / 1000.0).roundToInt()} Mbps" else "$v Mbps"
+            }
             WifiClientInfo(
                 mac = c["MACAddress"].orEmpty(),
                 band = c["X_TP_Band"].orEmpty().ifBlank { c["operatingStandard"].orEmpty() },
                 signalDbm = c["signalStrength"]?.toIntOrNull(),
-                txRateMbps = c["lastDataDownlinkRate"].orEmpty(),
-                rxRateMbps = c["lastDataUplinkRate"].orEmpty(),
+                txRateMbps = fmtRate(c["lastDataDownlinkRate"]),
+                rxRateMbps = fmtRate(c["lastDataUplinkRate"]),
                 standard = c["operatingStandard"].orEmpty(),
             )
         }
@@ -378,7 +383,16 @@ class WifiRepository(
         }
     }
 
-    fun updateSsid(iface: String, ssid: String, password: String?, hidden: Boolean): String {
+    fun updateSsid(
+        iface: String,
+        ssid: String,
+        password: String?,
+        hidden: Boolean,
+        channel: Int? = null,
+        autoChannel: Boolean? = null,
+        bandwidth: String? = null,
+        securityMode: String? = null,
+    ): String {
         val stack = if (iface == "rai0") "2,0,0,0,0,0" else "1,0,0,0,0,0"
         val payload = linkedMapOf(
             "stack" to stack,
@@ -389,8 +403,20 @@ class WifiRepository(
             require(password.length in 8..63) { "Wi-Fi password must be 8-63 characters" }
             payload["primaryPSK"] = password
         }
+        if (autoChannel != null) {
+            payload["autoChannel"] = if (autoChannel) "1" else "0"
+        }
+        if (channel != null && autoChannel != true) {
+            payload["channel"] = channel.toString()
+        }
+        if (!bandwidth.isNullOrBlank()) {
+            payload["bandwidth"] = bandwidth
+        }
+        if (!securityMode.isNullOrBlank()) {
+            payload["primaryModeEnabled"] = securityMode
+        }
         val res = api.dm("DEV2_ADT_WIFI_COMMON", "so", payload)
-        return "Wi-Fi SSID updated (err=${res.errorCode ?: 0})"
+        return "Wi-Fi config updated (err=${res.errorCode ?: 0})"
     }
 
     fun siteSurvey(iface: String): String {
@@ -445,10 +471,10 @@ class WifiRepository(
                 channel = drv5?.channel ?: kv["Channel"]?.substringBefore(";")?.trim()?.toIntOrNull(),
                 autoChannel = kv["AutoChannelSelect"]?.substringBefore(";")?.trim() != "0",
                 bandwidth = bw,
-                transmitPower = kv["TxPower"]?.substringBefore(";")?.trim().orEmpty().ifBlank { "100" },
+                transmitPower = kv["TxPower"]?.substringBefore(";")?.trim().orEmpty(),
                 standard = if (iface == "rai0") "a,n,ac,ax" else "b,g,n,ax",
                 ssid = kv["SSID1"].orEmpty(),
-                securityMode = "",
+                securityMode = kv["AuthMode"]?.substringBefore(";")?.trim().orEmpty(),
                 hidden = kv["HideSSID"]?.substringBefore(";")?.trim() == "1",
             )
         }

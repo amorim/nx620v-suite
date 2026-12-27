@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .config import SSH_STRICT_HOST_KEY
 from .db import AppDatabase
+from .modem_service import parse_physical_ethernet_ports
 from .ssh_session import PersistentSSHBridge, clear_known_host
 from .tplink_api import TPLinkGDPRClient
 
@@ -100,6 +101,7 @@ class SystemSuitesService:
         self.on_restart_ubus = on_restart_ubus
         self._lock = threading.RLock()
         self._last_uptime: Optional[int] = self._load_persisted_uptime()
+        self._last_uptime_persist_ts: float = 0.0
         self._last_reapply_ts: float = 0.0
         self.reapply_count: int = 0
         self.last_reapply_actions: List[str] = []
@@ -143,9 +145,15 @@ class SystemSuitesService:
                 'echo "__S_ANT__"; '
                 'cat /proc/tp_lte_ant_switch 2>/dev/null; '
                 'cat /proc/tp_led_switch 2>/dev/null; '
+                'echo "__S_ETHPHY__"; '
+                'cat /proc/rtl8367s/phy_status 2>/dev/null; '
+                'echo "__S_ETHBR__"; '
+                'cat /proc/rtl8367s/hw_bridge 2>/dev/null; '
+                'echo "__S_ETH1__"; '
+                'cat /proc/mtketh/eth1_state 2>/dev/null; '
                 'echo "__S_ETH__"; '
                 'export PATH=/sbin:/usr/sbin:/bin:/usr/bin; '
-                'for i in eth0 eth1; do echo "IF=$i"; ethtool $i 2>/dev/null | grep -iE "Speed:|Duplex:|Link detected:"; done; '
+                'ethtool eth1 2>/dev/null | grep -iE "Speed:|Duplex:|Link detected:"; '
                 'echo "__S_SW__"; '
                 'cat /proc/rtl8367s/hw_led /proc/rtl8367s/port_mirror 2>/dev/null; '
                 'echo "__S_HNAT__"; '
@@ -191,26 +199,28 @@ class SystemSuitesService:
             div_gpio = re.search(r"DIV ANT GPIO\(\d+\)=(\d)", ant_raw)
             led_sw = re.search(r"led_switch=(\d)", ant_raw)
 
-            # Parse Ethernet ethtool (limpa speed/duplex quando link está down)
-            eth_info: Dict[str, Dict[str, Any]] = {}
-            cur_if = None
-            for ln in sec("ETH").splitlines():
-                if ln.startswith("IF="):
-                    cur_if = ln.split("=", 1)[1].strip()
-                    eth_info[cur_if] = {"speed": None, "duplex": None, "link": False}
-                elif cur_if:
-                    if "Speed:" in ln:
-                        val = ln.split(":", 1)[1].strip()
-                        eth_info[cur_if]["speed"] = None if "unknown" in val.lower() else val
-                    elif "Duplex:" in ln:
-                        val = ln.split(":", 1)[1].strip()
-                        eth_info[cur_if]["duplex"] = None if "unknown" in val.lower() else val
-                    elif "Link detected:" in ln:
-                        eth_info[cur_if]["link"] = "yes" in ln.lower()
-            for info in eth_info.values():
-                if not info["link"]:
-                    info["speed"] = None
-                    info["duplex"] = None
+            # Parse portas físicas reais (RTL8367S LAN 1/LAN 2 + RTL8221B eth1 2.5G)
+            eth_ports = parse_physical_ethernet_ports(
+                sec("ETHPHY"),
+                sec("ETHBR"),
+                sec("ETH1"),
+                sec("ETH"),
+            )
+            lan_up_ports = [p for p in eth_ports if p["id"].startswith("lan") and p["up"]]
+            best_lan = max(lan_up_ports, key=lambda p: p.get("speed_mbps") or 0) if lan_up_ports else None
+            e1_port = next((p for p in eth_ports if p["id"] == "eth1"), None)
+            eth_info: Dict[str, Dict[str, Any]] = {
+                "eth0": {
+                    "speed": best_lan["speed"] if best_lan else None,
+                    "duplex": best_lan["duplex"] if best_lan else None,
+                    "link": bool(best_lan),
+                },
+                "eth1": {
+                    "speed": e1_port["speed"] if (e1_port and e1_port["up"]) else None,
+                    "duplex": e1_port["duplex"] if (e1_port and e1_port["up"]) else None,
+                    "link": bool(e1_port and e1_port["up"]),
+                },
+            }
 
             # Parse Switch RTL8367S
             sw_raw = sec("SW")
@@ -302,6 +312,7 @@ class SystemSuitesService:
                 },
                 "easymesh": easymesh,
                 "ethernet": eth_info,
+                "ethernet_ports": eth_ports,
                 "switch_rtl8367s": {
                     "hw_led": int(hw_led_m.group(1)) if hw_led_m else None,
                     "port_mirror": int(mirror_m.group(1)) if mirror_m else None,
@@ -764,8 +775,10 @@ class SystemSuitesService:
                 if self._last_uptime is not None and router_uptime < self._last_uptime:
                     rebooted = True
                 self._last_uptime = router_uptime
-                if self.db:
+                now_ts = time.time()
+                if self.db and (rebooted or (now_ts - self._last_uptime_persist_ts) >= 60.0):
                     self.db.set_settings({"last_router_uptime": str(router_uptime)})
+                    self._last_uptime_persist_ts = now_ts
 
             if s.get("boot_reapply_enabled") == "1" and rebooted:
                 if time.time() - self._last_reapply_ts > 30.0:
@@ -828,7 +841,7 @@ class SystemSuitesService:
                     formatted = "\n".join(rows[-n:])
             except (ValueError, TypeError):
                 if compiled is not None:
-                    formatted = "\n".join(ln for ln in raw.splitlines() if compiled.search(ln))[-n:]
+                    formatted = "\n".join([ln for ln in raw.splitlines() if compiled.search(ln)][-n:])
             return {"source": source, "output": formatted}
 
         if source == "dmesg":
@@ -924,20 +937,27 @@ class SystemSuitesService:
         for ln in sec("NET").splitlines():
             m = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3}):(\d+)\b", ln)
             if m:
-                listen_ip = m.group(1)
+                listen_ip = lan_ip if m.group(1) == "0.0.0.0" else m.group(1)
                 listen_port = int(m.group(2))
                 break
+            m6 = re.search(r":::(\d+)\b", ln)
+            if m6:
+                listen_ip = lan_ip
+                listen_port = int(m6.group(1))
+                break
 
-        eff_ip = listen_ip or lan_ip
-        eff_port = listen_port or 10001
+        running = bool(listen_port is not None or emd_pid is not None)
+        listening = bool(listen_port is not None)
+        eff_ip = (listen_ip or lan_ip) if running else ""
+        eff_port = listen_port
         return {
-            "running": bool(listen_port is not None or emd_pid is not None),
-            "listening": bool(listen_port is not None),
+            "running": running,
+            "listening": listening,
             "ip": eff_ip,
             "port": eff_port,
             "pid": emd_pid,
             "log_controld": lc_running,
-            "endpoint": f"{eff_ip}:{eff_port}",
+            "endpoint": f"{eff_ip}:{eff_port}" if (listening and eff_ip and eff_port) else "",
         }
 
     def set_diag_stream(self, enabled: bool, port: int = 10001) -> Dict[str, Any]:

@@ -185,7 +185,7 @@ class FanService:
     def restore_thermal_engine_on_shutdown(self) -> None:
         """Retoma `thermal_engine` no encerramento do servidor para nunca deixar a ventoinha congelada sem watchdog."""
         with self._lock:
-            if self.config.get("mode") in ("manual", "curve") and self.ssh.connected:
+            if (self.config.get("mode") in ("manual", "curve") or self._boost_depth > 0) and self.ssh.connected:
                 try:
                     self.ssh.run_shell("killall -CONT thermal_engine 2>/dev/null || true", timeout=4.0)
                     logger.info("thermal_engine retomado (SIGCONT) no encerramento do servidor.")
@@ -232,7 +232,9 @@ class FanService:
                 raise ValueError("Histerese deve estar entre 0.5 e 15.0 °C.")
 
             # Aplica no hardware ANTES de persistir no SQLite (evita divergência DB vs roteador em erro SSH)
-            self.ensure_tachometer()
+            # Só carrega fan_speed.ko quando sai do modo factory (preserva boot limpo da TP-Link).
+            if mode in ("manual", "curve"):
+                self.ensure_tachometer()
             if mode == "factory":
                 out = self.ssh.run_shell(
                     "killall -CONT thermal_engine 2>/dev/null || true; pidof thermal_engine || true",
@@ -275,6 +277,26 @@ class FanService:
 
     def _compute_curve_gear(self, temp: float, current_gear: int) -> int:
         return self._compute_curve_gear_cfg(self.config, temp, current_gear)
+
+    def check_reboot_only(self, router_uptime: Optional[int] = None) -> Dict[str, Any]:
+        """Verifica reboot no modo ocioso sem apagar last_peak_temp/last_rpm em cache."""
+        with self._lock:
+            rebooted = False
+            if router_uptime is not None:
+                if self._last_uptime is not None and router_uptime < self._last_uptime:
+                    rebooted = True
+                    self._tach_inited = False
+                self._last_uptime = router_uptime
+
+            if rebooted and not self.config.get("boot_reapply", False) and self.config.get("mode") != "factory":
+                self.config["mode"] = "factory"
+                self.emergency_override = False
+                self._save_cfg()
+                try:
+                    self.ssh.run_shell("killall -CONT thermal_engine 2>/dev/null || true", timeout=8.0)
+                except Exception as exc:
+                    logger.debug("Erro ao retomar thermal_engine pós-reboot: %s", exc)
+            return self.get_status()
 
     def evaluate_telemetry(
         self,

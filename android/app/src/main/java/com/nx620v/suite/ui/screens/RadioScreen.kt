@@ -1,6 +1,7 @@
 package com.nx620v.suite.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,19 +11,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NetworkCell
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,7 +35,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.nx620v.suite.core.RfCalc
@@ -39,6 +46,10 @@ import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.DangerConfirmDialog
 import com.nx620v.suite.ui.components.SectionCard
 import com.nx620v.suite.ui.components.StatusPill
+import com.nx620v.suite.ui.theme.SignalFair
+import com.nx620v.suite.ui.theme.SignalGood
+import com.nx620v.suite.ui.theme.rsrpColor
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -67,6 +78,8 @@ fun RadioScreen(
     var nrScs by remember { mutableStateOf(30) }
     var apnText by remember { mutableStateOf("") }
     var pdpType by remember { mutableStateOf(1) }
+    var calcChannelText by remember { mutableStateOf("") }
+    var calcTech by remember { mutableStateOf("4G") }
     var confirmUnlock by remember { mutableStateOf(false) }
 
     if (confirmUnlock) {
@@ -87,8 +100,9 @@ fun RadioScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // RAT & 5G Options
+        // RAT & 5G SA Toggle
         item {
+            val saOn = t.e5gSaEnabled ?: true
             SectionCard(
                 title = "RAT & 5G Mode",
                 icon = Icons.Filled.NetworkCell,
@@ -99,11 +113,29 @@ fun RadioScreen(
                         FilledTonalButton(onClick = { vm.setRat(key) }, enabled = !state.busy) { Text(label) }
                     }
                 }
-                Text("5G SA / NSA (${t.e5gOptName})", style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("both" to "SA + NSA", "sa" to "SA Only", "nsa" to "NSA Only", "off" to "5G Off").forEach { (key, label) ->
-                        OutlinedButton(onClick = { vm.set5gOpt(key) }, enabled = !state.busy) { Text(label) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("5G SA (Standalone)", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = if (saOn) {
+                                "Active (${t.e5gOptName})"
+                            } else {
+                                "Disabled — 5G operates in NSA (EN-DC) mode"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
+                    Switch(
+                        checked = saOn,
+                        onCheckedChange = { vm.set5gSaEnabled(it) },
+                        enabled = !state.busy,
+                    )
                 }
             }
         }
@@ -256,10 +288,10 @@ fun RadioScreen(
             }
         }
 
-        // MIMO & APN IA & Unlock All
+        // MIMO & APN IA
         item {
             SectionCard(title = "MIMO & APN IA", icon = Icons.Filled.SettingsEthernet) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilledTonalButton(onClick = { vm.setMimo("4g", "4x4") }, enabled = !state.busy) { Text("4G 4×4") }
                     OutlinedButton(onClick = { vm.setMimo("4g", "2x2") }, enabled = !state.busy) { Text("4G 2×2") }
                     FilledTonalButton(onClick = { vm.setMimo("5g", "4x4") }, enabled = !state.busy) { Text("5G 4×4") }
@@ -272,7 +304,7 @@ fun RadioScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(1 to "IPv4", 2 to "IPv6", 3 to "IPv4v6").forEach { (id, lbl) ->
                         FilterChip(selected = pdpType == id, onClick = { pdpType = id }, label = { Text(lbl) })
                     }
@@ -280,6 +312,104 @@ fun RadioScreen(
                         onClick = { vm.setApnIa(apnText, pdpType) },
                         enabled = !state.busy && apnText.isNotBlank(),
                     ) { Text("Set APN") }
+                }
+            }
+        }
+
+        // ARFCN / EARFCN / UARFCN Calculator
+        item {
+            val chVal = calcChannelText.toIntOrNull()
+            val calcSummary = remember(chVal, calcTech) {
+                if (chVal == null) "" else when (calcTech) {
+                    "5G" -> {
+                        val (freq, bands) = RfCalc.nrarfcnToBands(chVal)
+                        if (freq != null) {
+                            "${String.format(Locale.US, "%.2f", freq)} MHz · ${bands.ifEmpty { listOf("NR") }.joinToString("/")}"
+                        } else "Invalid NR-ARFCN"
+                    }
+                    "3G" -> {
+                        val info = RfCalc.uarfcnToInfo(chVal)
+                        if (info != null) {
+                            "${info.first.name} · ${String.format(Locale.US, "%.1f", info.second)} MHz"
+                        } else "Invalid UARFCN"
+                    }
+                    else -> {
+                        val info = RfCalc.earfcnToInfo(chVal)
+                        if (info != null) {
+                            "${info.first.name} (${info.first.duplex}) · ${String.format(Locale.US, "%.1f", info.second)} MHz"
+                        } else "Invalid EARFCN"
+                    }
+                }
+            }
+            SectionCard(title = "RF Channel Calculator", icon = Icons.Filled.Calculate) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("5G" to "NR-ARFCN", "4G" to "EARFCN", "3G" to "UARFCN").forEach { (k, lbl) ->
+                        FilterChip(selected = calcTech == k, onClick = { calcTech = k }, label = { Text(lbl) })
+                    }
+                }
+                OutlinedTextField(
+                    value = calcChannelText,
+                    onValueChange = { calcChannelText = it.filter(Char::isDigit) },
+                    label = { Text("Channel Number") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (calcSummary.isNotBlank()) {
+                    Text(
+                        text = calcSummary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace,
+                        color = SignalGood,
+                    )
+                }
+            }
+        }
+
+        // LTE Band Scanner
+        item {
+            SectionCard(
+                title = "LTE Band Scanner",
+                icon = Icons.Filled.Radar,
+                trailing = {
+                    if (state.bandScanProgress.isNotBlank()) {
+                        StatusPill(state.bandScanProgress.take(18), SignalFair)
+                    }
+                },
+            ) {
+                Text(
+                    text = "Scans selected LTE bands sequentially and restores your original band mask automatically.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FilledTonalButton(
+                    onClick = { vm.scanLteBands(selectedLte.sorted()) },
+                    enabled = !state.busy && selectedLte.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Scan Selected LTE Bands (${selectedLte.size})")
+                }
+                if (state.bandScanResults.isNotEmpty()) {
+                    state.bandScanResults.forEachIndexed { idx, r ->
+                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "B${r.band} · PCI ${r.pci ?: "-"} · CH ${r.earfcn ?: "-"} (${r.cellCount})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            Text(
+                                text = r.rsrp?.let { String.format(Locale.US, "%.0f dBm", it) } ?: "No signal",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = rsrpColor(r.rsrp),
+                            )
+                        }
+                    }
                 }
             }
         }

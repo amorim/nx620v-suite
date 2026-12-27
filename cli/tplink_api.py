@@ -323,7 +323,7 @@ class TPLinkGDPRClient:
             _, _, _, page_html = self._http(page, method="GET")
             if "user account has logged in" in page_html.lower():
                 raise TPLinkAPIError(
-                    "Conflito de sessão web: há um navegador logado em 192.168.1.1 (conta user). "
+                    f"Conflito de sessão web: há um navegador logado em {self.host} (conta user). "
                     "Faça logout na página do roteador antes de executar esta ação TR-181."
                 )
 
@@ -379,7 +379,7 @@ class TPLinkGDPRClient:
                 self.cookie = ""
                 self.token = ""
                 raise TPLinkAPIError(
-                    "Conflito de sessão web: há um navegador logado em 192.168.1.1 (conta user). "
+                    f"Conflito de sessão web: há um navegador logado em {self.host} (conta user). "
                     "Faça logout na página do roteador antes de executar esta ação TR-181."
                 )
             m_tok = re.search(r'var\s+token\s*=\s*"([^"]+)"', home_html)

@@ -90,19 +90,50 @@ export interface CaCarrier {
   tx_pwr?: number | null;
 }
 
+export interface PhysicalEthPort {
+  id: string;
+  label: string;
+  dev: string;
+  utp?: number | null;
+  max_speed?: string;
+  up: boolean;
+  speed?: string | null;
+  speed_short?: string | null;
+  speed_mbps?: number | null;
+  duplex?: string | null;
+}
+
 export interface CaInfo {
   active?: boolean;
   is_ca?: boolean;
   carrier_count?: number;
   lte_count?: number;
   nr_count?: number;
+  umts_count?: number;
   is_endc?: boolean;
   combo?: string;
   lte_combo?: string;
   nr_combo?: string;
+  umts_combo?: string;
   total_dl_bw_mhz?: number | null;
   total_ul_bw_mhz?: number | null;
   summary?: string;
+  rf_band?: string | null;
+  rf_tech?: string | null;
+  rf_role?: string | null;
+  rf_pci?: number | null;
+  rf_arfcn?: number | null;
+  rf_freq_mhz?: number | null;
+  rf_rsrp?: number | null;
+  rf_rsrq?: number | null;
+  rf_sinr?: number | null;
+  anchor_band?: string | null;
+  anchor_bw_mhz?: number | null;
+  anchor_pci?: number | null;
+  anchor_arfcn?: number | null;
+  anchor_rsrp?: number | null;
+  anchor_rsrq?: number | null;
+  anchor_sinr?: number | null;
   cqi?: number | null;
   ri?: number | null;
   ul_ri?: number | null;
@@ -231,6 +262,7 @@ export interface ThrottlingDevice {
 
 export interface ThrottlingStatus {
   state?: 'normal' | 'warning' | 'throttling' | 'unknown';
+  active?: boolean;
   active_count?: number;
   total_devices?: number;
   active_labels?: string[];
@@ -238,6 +270,7 @@ export interface ThrottlingStatus {
   cpu_scaling_max_mhz?: number | null;
   cpu_hw_max_mhz?: number | null;
   cpu_capped?: boolean;
+  trips?: Record<string, Array<{ type: string; temp_c: number }>>;
   devices?: ThrottlingDevice[];
 }
 
@@ -256,20 +289,25 @@ export interface EstimatedTower {
 export interface TelemetryData {
   ts: number;
   connected_ssh?: boolean;
+  at_updated_at?: number | null;
   at_stale?: boolean;
+  tech_badge?: string;
   ubus_running?: boolean;
   mobiledog_running?: boolean;
   mobiledog_state?: 'running' | 'paused' | 'stopped' | string;
+  mobiledog_pid?: string;
   wan_iface?: string;
   ipv4?: string;
+  ipv6?: string;
   reg_4g?: number | null;
   reg_5g?: number | null;
   rat_active?: number;
   rat_active_name?: string;
   rat_pref?: number;
   rat_pref_name?: string;
-  e5g_opt?: number;
+  e5g_opt?: number | null;
   e5g_opt_name?: string;
+  e5g_sa_enabled?: boolean | null;
   cereg_raw?: string;
   c5greg_raw?: string;
   lock?: {
@@ -297,6 +335,7 @@ export interface TelemetryData {
     cpu_mhz?: number | null;
     cpu_gov?: string;
     conntrack_count?: number | null;
+    conntrack_max?: number | null;
     mem_pct?: number | null;
     mem_used_mb?: number | null;
     mem_total_mb?: number | null;
@@ -304,7 +343,8 @@ export interface TelemetryData {
     ul_mbps?: number;
     rx_bytes?: number;
     tx_bytes?: number;
-    ports?: Record<string, { up?: boolean }>;
+    ports?: Record<string, { up?: boolean; state?: string }>;
+    eth_ports?: PhysicalEthPort[];
   };
   wifi_live?: {
     ra0?: { temp_c?: number | null; util_pct?: number | null; tx_per?: number | null; rx_per?: number | null };

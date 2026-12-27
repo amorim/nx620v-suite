@@ -651,6 +651,7 @@ export const SpeedtestPage: React.FC = () => {
   const [noteDialog, setNoteDialog] = useState<{ id: number; note: string } | null>(null);
 
   const searchTimerRef = useRef<number | null>(null);
+  const loadHistoryRef = useRef<() => Promise<void>>(async () => {});
 
   // Keep Automático ALWAYS as the 1st option in the Autocomplete list
   const serverOptions = useMemo(() => {
@@ -681,6 +682,7 @@ export const SpeedtestPage: React.FC = () => {
     },
     [historyFilter, notify]
   );
+  loadHistoryRef.current = () => loadHistory(historyFilter);
 
   const loadStatus = useCallback(async () => {
     try {
@@ -930,7 +932,7 @@ export const SpeedtestPage: React.FC = () => {
           error: '',
         }));
         notify(t('speedtest.runCompleted'), 'success');
-        loadHistory();
+        void loadHistoryRef.current();
       } else if (ev.type === 'cancelled') {
         setRunningKind(null);
         setter((prev) => ({ ...prev, phase: 'cancelled', error: '' }));
@@ -945,7 +947,7 @@ export const SpeedtestPage: React.FC = () => {
     return () => {
       es.close();
     };
-  }, [applySnapshot, loadHistory, notify, t]);
+  }, [applySnapshot, notify, t]);
 
   const handleToggleEula = async (checked: boolean) => {
     try {
@@ -1169,7 +1171,7 @@ export const SpeedtestPage: React.FC = () => {
                     size="small"
                     color="warning"
                     icon={<BoltRoundedIcon />}
-                    label={`CPU 2 GHz + Fan TURBO (${runningKind.toUpperCase()})`}
+                    label={`Performance${sysM?.cpu_mhz ? ` (${Math.round(sysM.cpu_mhz)} MHz)` : ''} + Fan TURBO (${runningKind.toUpperCase()})`}
                   />
                 )}
               </Stack>
@@ -1178,7 +1180,9 @@ export const SpeedtestPage: React.FC = () => {
               </Typography>
             </Box>
             <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
-              {serving?.rat_name && <Chip size="small" color="primary" variant="outlined" label={serving.rat_name} />}
+              {(telemetry?.tech_badge || serving?.rat_name) && (
+                <Chip size="small" color="primary" variant="outlined" label={telemetry?.tech_badge || serving?.rat_name} />
+              )}
               {(ca?.combo || serving?.band) && (
                 <Chip
                   size="small"
@@ -1191,11 +1195,15 @@ export const SpeedtestPage: React.FC = () => {
                   size="small"
                   color={(ca?.ri ?? serving?.ri ?? 0) >= 3 ? 'success' : 'default'}
                   variant="outlined"
-                  label={`RI ${ca?.ri ?? serving?.ri}${ca?.dl_mod_name ? ` · ${ca.dl_mod_name}` : ''}`}
+                  label={`${ca?.rf_band ? `${ca.rf_band} · ` : ''}RI ${ca?.ri ?? serving?.ri}${ca?.dl_mod_name ? ` · ${ca.dl_mod_name}` : ''}`}
                 />
               )}
-              {serving?.rsrp != null && (
-                <Chip size="small" variant="outlined" label={`RSRP ${serving.rsrp} · SINR ${serving.sinr ?? '—'}`} />
+              {(ca?.rf_rsrp ?? serving?.rsrp) != null && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`RSRP ${ca?.rf_rsrp ?? serving?.rsrp} · SINR ${ca?.rf_sinr ?? serving?.sinr ?? '—'}`}
+                />
               )}
               {(status?.wan_iface || telemetry?.wan_iface) && (
                 <Chip size="small" variant="outlined" label={`WAN ${status?.wan_iface || telemetry?.wan_iface}`} />
@@ -1656,7 +1664,7 @@ export const SpeedtestPage: React.FC = () => {
                       />
                     </Tooltip>
                   )}
-                  <Chip size="small" variant="outlined" label="nx_speedd v3.2" />
+                  <Chip size="small" variant="outlined" label="LAN TCP" />
                 </Stack>
               }
             />
@@ -2029,7 +2037,7 @@ export const SpeedtestPage: React.FC = () => {
                                 size="small"
                                 variant="outlined"
                                 color={rDist.avg_rank >= 3 ? 'success' : 'primary'}
-                                label={`RI ${rDist.avg_rank.toFixed(1)} (R4 ${rDist['4'].toFixed(0)}%)`}
+                                label={`RI ${rDist.avg_rank.toFixed(1)}${rDist['4'] != null ? ` (R4 ${Number(rDist['4']).toFixed(0)}%)` : ''}`}
                                 sx={{ height: 18, fontSize: '0.66rem', fontFamily: theme.m3.monoFont }}
                               />
                             )}

@@ -313,17 +313,29 @@ class StarlinkHunterService:
             reg_4g = telemetry.get("reg_4g")
             ipv4 = telemetry.get("ipv4") or ""
 
-            # Detecta satélite apenas em células LTE/EN-DC (evita falso positivo com NR-ARFCN coincidente)
-            sat_cells = [
-                c
-                for c in cells
-                if (c.get("rat") in (7, 13, None))
-                and ((c.get("arfcn") == target_earfcn) or (c.get("plmn") == target_plmn))
-            ]
+            # Quando o modo Starlink D2D está desligado, evita falsos positivos em vizinhas terrestres B7 (EARFCN 3425):
+            # fora do modo ativo, só sinaliza se a célula SERVIDORA tiver explicitamente o PLMN Starlink (ex.: 72435).
+            if not self.active:
+                sat_cells = [
+                    c
+                    for c in cells
+                    if c.get("is_serving")
+                    and (c.get("rat") in (7, 13, None))
+                    and bool(target_plmn)
+                    and (c.get("plmn") == target_plmn)
+                ]
+            else:
+                sat_cells = [
+                    c
+                    for c in cells
+                    if c.get("is_serving")
+                    and (c.get("rat") in (7, 13, None))
+                    and ((c.get("arfcn") == target_earfcn) or (bool(target_plmn) and c.get("plmn") == target_plmn))
+                ]
             sat_cells.sort(key=lambda c: 0 if c.get("is_serving") else 1)
 
             lock_info = telemetry.get("lock") or {}
-            lock_is_target = bool(lock_info.get("enabled")) and lock_info.get("earfcn") == target_earfcn
+            lock_is_target = self.active and bool(lock_info.get("enabled")) and lock_info.get("earfcn") == target_earfcn
             registered = reg_4g in (1, 5)
 
             detected = bool(sat_cells) or (lock_is_target and registered)

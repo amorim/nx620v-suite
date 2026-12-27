@@ -16,6 +16,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableRow,
   TextField,
@@ -175,6 +176,7 @@ export const EsimPage: React.FC = () => {
                   {t('esim.empty')}
                 </Typography>
               ) : (
+                <TableContainer>
                 <Table size="small">
                   <TableHead>
                     <TableRow>
@@ -237,6 +239,7 @@ export const EsimPage: React.FC = () => {
                     ))}
                   </TableBody>
                 </Table>
+                </TableContainer>
               ))}
 
             {log && <ConsoleBox maxHeight={200}>{log}</ConsoleBox>}

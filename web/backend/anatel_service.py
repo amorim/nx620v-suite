@@ -446,13 +446,17 @@ class AnatelService:
         op_key = _normalize_operator_key(operator)
         band_nums = set(re.findall(r"\d+", band or ""))
         tu = (tech or "").upper()
-        if "5G" in tu or "NR" in tu:
+        band_u = (band or "").upper()
+        if ("EN-DC" in tu or "NSA" in tu) and band_u.startswith("B") and not band_u.startswith("N"):
+            # Em EN-DC, se a banda passada for a âncora LTE (B3/B28), casa contra LTE; se for n78, contra NR
+            tech_norm = "LTE"
+        elif "5G" in tu or "NR" in tu:
             tech_norm = "NR"
         elif "4G" in tu or "LTE" in tu:
             tech_norm = "LTE"
-        elif "3G" in tu or "WCDMA" in tu or "UMTS" in tu:
+        elif "3G" in tu or "WCDMA" in tu or "UMTS" in tu or "HSPA" in tu:
             tech_norm = "WCDMA"
-        elif "2G" in tu or "GSM" in tu:
+        elif "2G" in tu or "GSM" in tu or "EDGE" in tu:
             tech_norm = "GSM"
         else:
             tech_norm = ""
@@ -484,18 +488,27 @@ class AnatelService:
             best_sector = None
             best_az_diff = 180.0
 
+            best_sector_any = None
+            best_az_diff_any = 180.0
             for t in s["techs"]:
+                tech_matches = (not tech_norm) or (t["tech"] == tech_norm)
                 if tech_norm and t["tech"] == tech_norm:
                     matched_tech = True
                 for b in t.get("bands", []):
                     site_bnums = set(re.findall(r"\d+", b.get("band") or ""))
-                    if band_nums and (band_nums & site_bnums) and (not tech_norm or t["tech"] == tech_norm):
+                    if band_nums and (band_nums & site_bnums) and tech_matches:
                         matched_band = True
                 for sec in t.get("sectors", []):
                     diff = angular_diff_deg(sec["azimuth"], tower_to_user)
-                    if diff < best_az_diff:
+                    if tech_matches and diff < best_az_diff:
                         best_az_diff = diff
                         best_sector = sec
+                    if diff < best_az_diff_any:
+                        best_az_diff_any = diff
+                        best_sector_any = sec
+            if best_sector is None and best_sector_any is not None:
+                best_sector = best_sector_any
+                best_az_diff = best_az_diff_any
 
             if matched_tech:
                 score += 20.0

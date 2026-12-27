@@ -109,6 +109,25 @@ def format_plmn(mcc: str, mnc: str) -> str:
     return f"{c}{n}"
 
 
+# Bandas 3G UMTS / WCDMA (3GPP TS 25.101)
+UMTS_BANDS: List[Tuple[int, str, float, int, int]] = [
+    (1, "W1 (2100 MHz)", 2112.4, 10562, 10838),
+    (2, "W2 (1900 MHz)", 1932.4, 9662, 9938),
+    (4, "W4 (1700/2100 AWS)", 2112.4, 1537, 1738),
+    (5, "W5 (850 MHz)", 871.4, 4357, 4458),
+    (8, "W8 (900 MHz)", 927.4, 2937, 3088),
+]
+
+
+def uarfcn_to_info(uarfcn: int) -> Optional[Tuple[int, str, float]]:
+    """Converte UARFCN 3G DL em (band_num, band_name, freq_mhz)."""
+    for band, name, low_mhz, ch_lo, ch_hi in UMTS_BANDS:
+        if ch_lo <= uarfcn <= ch_hi:
+            freq = round(low_mhz + 0.2 * (uarfcn - ch_lo), 1)
+            return band, name, freq
+    return None
+
+
 def earfcn_to_info(earfcn: int) -> Optional[Tuple[LteBandInfo, float]]:
     """Converte um EARFCN 4G LTE em (LteBandInfo, freq_dl_mhz)."""
     for b in LTE_BANDS:
@@ -218,8 +237,11 @@ def decode_epbseh_response(raw: str) -> dict:
 
 
 def format_arfcn_summary(value: int) -> str:
-    """Retorna resumo legível de um número de canal (EARFCN 4G e/ou NR-ARFCN 5G)."""
+    """Retorna resumo legível de um número de canal (UARFCN 3G, EARFCN 4G e/ou NR-ARFCN 5G)."""
     lines = [f"Canal: {value}"]
+    umts = uarfcn_to_info(value)
+    if umts:
+        lines.append(f"  3G UMTS: {umts[1]} -> DL {umts[2]:.1f} MHz")
     lte = earfcn_to_info(value)
     if lte:
         band, freq = lte

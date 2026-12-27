@@ -223,6 +223,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const wsStatusRef = useRef<WsStatus>('connecting');
   const bootstrapRef = useRef<BootstrapData | null>(null);
   const wasSatRef = useRef(false);
+  const lastTelTsRef = useRef<number | null>(null);
+  const lastRfAtTsRef = useRef<number | null>(null);
   const satAudioRef = useRef(satAudio);
   satAudioRef.current = satAudio;
   const engModeRef = useRef(engMode);
@@ -325,7 +327,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const sys = tel.system || {};
       const wl2 = tel.wifi_live?.ra0 || {};
       const wl5 = tel.wifi_live?.rai0 || {};
-      const lbl = new Date((tel.ts || Date.now() / 1000) * 1000).toLocaleTimeString(undefined, { hour12: false });
+      const telTs = typeof tel.ts === 'number' && Number.isFinite(tel.ts) ? tel.ts : Date.now() / 1000;
+      const isDuplicateTick = lastTelTsRef.current !== null && telTs === lastTelTsRef.current;
+      lastTelTsRef.current = telTs;
+
+      const lbl = new Date(telTs * 1000).toLocaleTimeString(undefined, { hour12: false });
 
       const riRaw = ca?.ri ?? srv?.ri ?? null;
       const riVal = typeof riRaw === 'number' && riRaw >= 1 && riRaw <= 4 ? riRaw : null;
@@ -337,36 +343,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const ulMcsVal = ca?.ul_mcs ?? srv?.ul_mcs ?? null;
       const cqiVal = ca?.cqi ?? srv?.cqi ?? null;
 
-      setHistory((prev) => {
-        const push = <T,>(arr: T[], val: T) => {
-          const next = [...arr, val];
-          return next.length > HIST_MAX ? next.slice(-HIST_MAX) : next;
-        };
-        const rsrpVal = srv?.rsrp != null && srv.rsrp < 0 ? srv.rsrp : null;
-        return {
-          labels: push(prev.labels, lbl),
-          rsrp: push(prev.rsrp, rsrpVal),
-          sinr: push(prev.sinr, srv?.sinr ?? null),
-          soc: push(prev.soc, th.soc_max ?? null),
-          pa5: push(prev.pa5, th.nrpa_ntc ?? null),
-          pa4: push(prev.pa4, th.ltepa_ntc ?? null),
-          w5: push(prev.w5, th.wifi_5g ?? null),
-          w2Util: push(prev.w2Util, wl2.util_pct ?? null),
-          w5Util: push(prev.w5Util, wl5.util_pct ?? null),
-          mbps: push(prev.mbps, Number(((sys.dl_mbps || 0) + (sys.ul_mbps || 0)).toFixed(2))),
-          ri: push(prev.ri, riVal),
-          dlMod: push(prev.dlMod, dlModVal),
-          ulMod: push(prev.ulMod, ulModVal),
-          dlMcs: push(prev.dlMcs, dlMcsVal),
-          ulMcs: push(prev.ulMcs, ulMcsVal),
-          cqi: push(prev.cqi, cqiVal),
-        };
-      });
+      // Em EN-DC (5G NSA), prioriza RSRP/SINR da portadora NR PCC (ca.rf_rsrp/ca.rf_sinr) para os gráficos RF
+      const primaryRsrp = ca?.rf_rsrp != null && ca.rf_rsrp < 0 ? ca.rf_rsrp : (srv?.rsrp != null && srv.rsrp < 0 ? srv.rsrp : null);
+      const primarySinr = ca?.rf_sinr != null ? ca.rf_sinr : (srv?.sinr ?? null);
+
+      if (!isDuplicateTick) {
+        setHistory((prev) => {
+          const push = <T,>(arr: T[], val: T) => {
+            const next = [...arr, val];
+            return next.length > HIST_MAX ? next.slice(-HIST_MAX) : next;
+          };
+          return {
+            labels: push(prev.labels, lbl),
+            rsrp: push(prev.rsrp, primaryRsrp),
+            sinr: push(prev.sinr, primarySinr),
+            soc: push(prev.soc, th.soc_max ?? null),
+            pa5: push(prev.pa5, th.nrpa_ntc ?? null),
+            pa4: push(prev.pa4, th.ltepa_ntc ?? null),
+            w5: push(prev.w5, th.wifi_5g ?? null),
+            w2Util: push(prev.w2Util, wl2.util_pct ?? null),
+            w5Util: push(prev.w5Util, wl5.util_pct ?? null),
+            mbps: push(prev.mbps, Number(((sys.dl_mbps || 0) + (sys.ul_mbps || 0)).toFixed(2))),
+            ri: push(prev.ri, riVal),
+            dlMod: push(prev.dlMod, dlModVal),
+            ulMod: push(prev.ulMod, ulModVal),
+            dlMcs: push(prev.dlMcs, dlMcsVal),
+            ulMcs: push(prev.ulMcs, ulMcsVal),
+            cqi: push(prev.cqi, cqiVal),
+          };
+        });
+      }
+
+      // Deduplica amostras da janela móvel de 60s usando at_updated_at (não conta ticks cacheados sem nova leitura AT)
+      const atTs = typeof tel.at_updated_at === 'number' && Number.isFinite(tel.at_updated_at) ? tel.at_updated_at : null;
+      const isFreshAt = atTs != null ? atTs !== lastRfAtTsRef.current : !isDuplicateTick;
+      if (atTs != null && isFreshAt) {
+        lastRfAtTsRef.current = atTs;
+      }
 
       const hasDlMod = Boolean(dlModName && VALID_MOD_KEYS.has(dlModName));
       const hasUlMod = Boolean(ulModName && VALID_MOD_KEYS.has(ulModName));
-      if (riVal != null || hasDlMod || hasUlMod) {
-        const sampleTs = typeof tel.ts === 'number' && Number.isFinite(tel.ts) ? tel.ts : Date.now() / 1000;
+      if (isFreshAt && (riVal != null || hasDlMod || hasUlMod)) {
+        const sampleTs = atTs ?? telTs;
         const entry: RfWindowSample = {
           ts: sampleTs,
           ri: riVal != null ? (riVal as 1 | 2 | 3 | 4) : null,
@@ -476,6 +494,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch (e) {
         if (!(e instanceof PinRequiredError)) {
           notify(`Bootstrap: ${(e as Error).message}`, 'error');
+          if (reconnectSocket) {
+            connectWs();
+          }
         }
       }
     },
@@ -564,7 +585,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (r.boot_reapply) setBootReapply(r.boot_reapply);
       if (r.wifi_160_guard) setWifi160Guard(r.wifi_160_guard);
       if (r.boot_all) setBootAll(r.boot_all);
-      notify(`Boot reapply: ${target ? 'ON (3/3)' : 'OFF (0/3)'}`, 'success');
+      const actCnt = r.boot_all?.active_count ?? (target ? bootAll.total : 0);
+      const totCnt = r.boot_all?.total ?? bootAll.total;
+      notify(`Boot reapply: ${target ? 'ON' : 'OFF'} (${actCnt}/${totCnt})`, 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     }
@@ -624,7 +647,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const clearUbusEvents = useCallback(() => setUbusEvents([]), []);
-  const resetRfStats = useCallback(() => setRfWindow([]), []);
+  const resetRfStats = useCallback(() => {
+    setRfWindow([]);
+    lastRfAtTsRef.current = null;
+    setHistory((prev) => ({
+      ...prev,
+      ri: prev.ri.map(() => null),
+      dlMod: prev.dlMod.map(() => null),
+      ulMod: prev.ulMod.map(() => null),
+      dlMcs: prev.dlMcs.map(() => null),
+      ulMcs: prev.ulMcs.map(() => null),
+      cqi: prev.cqi.map(() => null),
+    }));
+  }, []);
 
   return (
     <AppContext.Provider

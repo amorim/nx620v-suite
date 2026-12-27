@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -25,6 +26,13 @@ val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
+val resolvedVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() }
+    ?: System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() }
+    ?: "1.1.0"
+val resolvedVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull()
+    ?: System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()
+    ?: 10100
+
 android {
     namespace = "com.nx620v.suite"
     compileSdk = 37
@@ -33,15 +41,16 @@ android {
         applicationId = "com.nx620v.suite"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                storeFile = rootProject.file(releaseStoreFilePath!!)
+                val p = releaseStoreFilePath!!
+                storeFile = if (File(p).isAbsolute) File(p) else rootProject.file(p)
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword

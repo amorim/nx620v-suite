@@ -68,9 +68,13 @@ fun WifiScreen(
         var ssid by remember(radio.iface) { mutableStateOf(radio.ssid) }
         var password by remember(radio.iface) { mutableStateOf("") }
         var hidden by remember(radio.iface) { mutableStateOf(radio.hidden) }
+        var autoCh by remember(radio.iface) { mutableStateOf(radio.autoChannel) }
+        var chText by remember(radio.iface) { mutableStateOf(radio.channel?.toString().orEmpty()) }
+        var bw by remember(radio.iface) { mutableStateOf(radio.bandwidth.ifBlank { if (radio.iface == "rai0") "80MHz" else "40MHz" }) }
+        val bwChoices = if (radio.iface == "rai0") listOf("20MHz", "40MHz", "80MHz") else listOf("20MHz", "40MHz")
         AlertDialog(
             onDismissRequest = { editingRadio = null },
-            title = { Text("Edit ${radio.band} SSID") },
+            title = { Text("Edit ${radio.band} Radio") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(value = ssid, onValueChange = { ssid = it }, label = { Text("SSID") }, singleLine = true)
@@ -85,6 +89,27 @@ fun WifiScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Text("Auto Channel")
+                        Switch(checked = autoCh, onCheckedChange = { autoCh = it })
+                    }
+                    if (!autoCh) {
+                        OutlinedTextField(
+                            value = chText,
+                            onValueChange = { chText = it.filter(Char::isDigit) },
+                            label = { Text("Channel") },
+                            singleLine = true,
+                        )
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        bwChoices.forEach { opt ->
+                            FilterChip(selected = bw == opt, onClick = { bw = opt }, label = { Text(opt) })
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text("Hidden SSID")
                         Switch(checked = hidden, onCheckedChange = { hidden = it })
                     }
@@ -93,7 +118,15 @@ fun WifiScreen(
             dismissButton = { TextButton(onClick = { editingRadio = null }) { Text("Cancel") } },
             confirmButton = {
                 Button(onClick = {
-                    vm.updateWifiSsid(radio.iface, ssid, password.ifBlank { null }, hidden)
+                    vm.updateWifiSsid(
+                        iface = radio.iface,
+                        ssid = ssid,
+                        password = password.ifBlank { null },
+                        hidden = hidden,
+                        channel = if (!autoCh) chText.toIntOrNull() else null,
+                        autoChannel = autoCh,
+                        bandwidth = bw,
+                    )
                     editingRadio = null
                 }) { Text("Save") }
             },
@@ -190,7 +223,7 @@ fun WifiScreen(
                                 Text("${radio.band} • ${radio.ssid.ifBlank { radio.iface }}", style = MaterialTheme.typography.titleSmall)
                                 Text(
                                     if (radio.enabled) {
-                                        "Ch ${radio.channel ?: "Auto"} · ${radio.bandwidth} · TxP ${radio.transmitPower}% · Util ${st.utilPct ?: "-"}% · ${st.tempC ?: "-"}°C"
+                                        "Ch ${radio.channel ?: "Auto"} · ${radio.bandwidth.ifBlank { "-" }} · TxP ${radio.transmitPower.ifBlank { "-" }}% · Util ${st.utilPct ?: "-"}% · ${st.tempC ?: "-"}°C"
                                     } else {
                                         "Radio Disabled (IFF_DOWN)"
                                     },
@@ -213,14 +246,14 @@ fun WifiScreen(
             }
         }
 
-        // TxP Live Control (separated cleanly from Save, matching upstream cb7d28e)
+        // TxP Live Control
         item {
             SectionCard(title = "TxP Live (Instant)", icon = Icons.Filled.Bolt) {
                 Text("5 GHz (rai0)", style = MaterialTheme.typography.labelMedium)
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     listOf(25, 50, 75, 100).forEach { pct ->
                         FilterChip(selected = txp5g == pct, onClick = { txp5g = pct }, label = { Text("$pct%") })
@@ -232,10 +265,10 @@ fun WifiScreen(
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 Text("2.4 GHz (ra0)", style = MaterialTheme.typography.labelMedium)
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     listOf(25, 50, 75, 100).forEach { pct ->
                         FilterChip(selected = txp2g == pct, onClick = { txp2g = pct }, label = { Text("$pct%") })

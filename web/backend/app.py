@@ -51,6 +51,7 @@ from .rf_calc import (
     SUPPORTED_UMTS_BANDS,
     earfcn_to_info,
     nrarfcn_to_bands,
+    uarfcn_to_info,
 )
 from .ssh_session import PersistentSSHBridge, SSHError, UbusListenerThread
 from . import speedtest_service
@@ -106,6 +107,7 @@ class RuntimeState:
         self._ubus_idle_since: Optional[float] = None
         self._last_tower_key: Optional[tuple] = None
         self._cached_towers: List[Dict[str, Any]] = []
+        self._last_recorded_at_ts: float = 0.0
 
     def visible_tabs(self) -> Set[str]:
         return {
@@ -301,7 +303,7 @@ async def _telemetry_loop() -> None:
                     # Apenas 1 `read` em `/proc/uptime` a cada 15s (0 forks, 0 AT, 0 iwpriv) para detectar reboot
                     up_int = await asyncio.to_thread(modem_svc.read_uptime_only)
                     if up_int is not None:
-                        await asyncio.to_thread(fan_svc.evaluate_telemetry, {}, "", "", up_int)
+                        await asyncio.to_thread(fan_svc.check_reboot_only, up_int)
                         await asyncio.to_thread(wifi_svc.check_and_enforce_160mhz, up_int)
                         await asyncio.to_thread(sys_svc.check_and_reapply_on_boot, up_int)
                 # Sem guards ativos: repouso absoluto (ZERO comandos ao roteador até o usuário abrir/voltar à aba!)
@@ -421,8 +423,12 @@ async def _telemetry_loop() -> None:
             )
             state.last_telemetry = tel
 
-            # Gravação de sessão no SQLite (inclui dl_kbps / ul_kbps e bandas CA agregadas)
+            # Gravação de sessão no SQLite (inclui dl_kbps / ul_kbps e bandas CA agregadas; evita duplicar RF cacheado)
             if state.recording_session_id is not None:
+                at_ts_cur = float(tel.get("at_updated_at") or 0.0)
+                is_fresh_rf = (at_ts_cur == 0.0) or (at_ts_cur != state._last_recorded_at_ts)
+                if is_fresh_rf and at_ts_cur > 0.0:
+                    state._last_recorded_at_ts = at_ts_cur
                 serving = tel.get("serving")
                 ca_data = tel.get("ca") or {}
                 therms = tel.get("thermals") or {}
@@ -434,20 +440,23 @@ async def _telemetry_loop() -> None:
                 dl_mbps = sys_m.get("dl_mbps")
                 ul_mbps = sys_m.get("ul_mbps")
                 band_recorded = (ca_data.get("combo") or None) or (serving.get("band") if serving else None)
+                rf_rsrp = ca_data.get("rf_rsrp") if ca_data.get("rf_rsrp") is not None else (serving.get("rsrp") if serving else None)
+                rf_rsrq = ca_data.get("rf_rsrq") if ca_data.get("rf_rsrq") is not None else (serving.get("rsrq") if serving else None)
+                rf_sinr = ca_data.get("rf_sinr") if ca_data.get("rf_sinr") is not None else (serving.get("sinr") if serving else None)
                 await asyncio.to_thread(
                     db.add_sample,
                     state.recording_session_id,
                     {
                         "ts": tel["ts"],
-                        "rat": serving.get("rat_name") if serving else tel.get("rat_active_name"),
+                        "rat": tel.get("tech_badge") or (serving.get("rat_name") if serving else tel.get("rat_active_name")),
                         "band": band_recorded,
                         "arfcn": serving.get("arfcn") if serving else None,
                         "pci": serving.get("pci") if serving else None,
                         "plmn": serving.get("plmn") if serving else None,
                         "cell_id": serving.get("cell_id") if serving else None,
-                        "rsrp": serving.get("rsrp") if serving else None,
-                        "rsrq": serving.get("rsrq") if serving else None,
-                        "sinr": serving.get("sinr") if serving else None,
+                        "rsrp": rf_rsrp if is_fresh_rf else None,
+                        "rsrq": rf_rsrq if is_fresh_rf else None,
+                        "sinr": rf_sinr if is_fresh_rf else None,
                         "dl_kbps": round(float(dl_mbps) * 1000.0, 1) if dl_mbps is not None else None,
                         "ul_kbps": round(float(ul_mbps) * 1000.0, 1) if ul_mbps is not None else None,
                         "temp_soc": therms.get("soc_max"),
@@ -458,6 +467,7 @@ async def _telemetry_loop() -> None:
                             "reg_4g": tel.get("reg_4g"),
                             "ca": ca_data.get("combo") or "",
                             "ca_bw_mhz": ca_data.get("total_dl_bw_mhz"),
+                            "rf_fresh": is_fresh_rf,
                         },
                     },
                 )
@@ -595,6 +605,11 @@ class BandLockReq(BaseModel):
 class RatReq(BaseModel):
     mode: str
     persist_web: bool = False
+    cycle: bool = True
+
+
+class Nr5gSaToggleReq(BaseModel):
+    enabled: bool
     cycle: bool = True
 
 
@@ -1060,8 +1075,17 @@ async def set_rat(req: RatReq):
 
 
 @app.post("/api/radio/5g-opt", dependencies=[Depends(check_pin)])
-async def set_5g_opt(opt: str = Query(...)):
-    return {"resp": await asyncio.to_thread(modem_svc.set_5g_opt, opt)}
+async def set_5g_opt(opt: str = Query(...), cycle: bool = Query(default=False)):
+    res = await asyncio.to_thread(modem_svc.set_5g_opt, opt, cycle)
+    state.wake()
+    return res
+
+
+@app.post("/api/radio/5g-sa", dependencies=[Depends(check_pin)])
+async def set_5g_sa(req: Nr5gSaToggleReq):
+    res = await asyncio.to_thread(modem_svc.set_5g_sa_enabled, req.enabled, req.cycle)
+    state.wake()
+    return res
 
 
 @app.post("/api/radio/epratl", dependencies=[Depends(check_pin)])
@@ -1092,8 +1116,8 @@ async def cycle_radio():
 @app.post("/api/radio/scan-bands", dependencies=[Depends(check_pin)])
 async def scan_bands(bands: str = Query(default="1,3,7,28"), dwell: float = Query(default=4.5)):
     b_list = [int(x) for x in re.findall(r"\d+", bands)]
-    if not b_list or any(b < 1 or b > 96 for b in b_list):
-        raise HTTPException(400, "Informe ao menos uma banda LTE válida (1-96).")
+    if not b_list or any(b < 1 or b > 64 for b in b_list):
+        raise HTTPException(400, "Informe ao menos uma banda LTE válida (1-64).")
     if not math.isfinite(dwell):
         raise HTTPException(400, "Parâmetro dwell inválido.")
     res = await asyncio.to_thread(modem_svc.scan_lte_bands, b_list, max(2.0, min(12.0, dwell)))
@@ -1118,9 +1142,11 @@ async def set_apn_ia(req: ApnIaReq):
 @app.get("/api/rf/calc", dependencies=[Depends(check_pin)])
 async def rf_calc(channel: int = Query(...)):
     lte = earfcn_to_info(channel)
+    umts = uarfcn_to_info(channel)
     nr_freq, nr_bands = nrarfcn_to_bands(channel)
     return {
         "channel": channel,
+        "umts": {"band": umts[0], "name": umts[1], "freq_mhz": umts[2]} if umts else None,
         "lte": {"band": lte[0].band, "name": lte[0].name, "duplex": lte[0].duplex, "freq_mhz": lte[1]} if lte else None,
         "nr": {"freq_mhz": nr_freq, "bands": nr_bands} if nr_freq is not None else None,
     }
@@ -1298,8 +1324,14 @@ async def wifi_diagnostic(req: WifiDiagReq):
 
 
 @app.post("/api/wifi/speedtest", dependencies=[Depends(check_pin)])
-async def wifi_lan_speedtest(req: WifiSpeedtestReq):
+async def wifi_lan_speedtest(req: WifiSpeedtestReq, request: Request):
     try:
+        eff_iface = (req.iface or "").strip()
+        if not eff_iface or eff_iface == "auto":
+            client_ip = request.client.host if request.client else ""
+            det = await asyncio.to_thread(speedtest_service.detect_lan_client_interface, ssh_bridge, client_ip)
+            eff_iface = det.get("iface") or "rai0"
+
         def _exec():
             return speedtest_service.run_lan_speedtest(
                 host=ssh_bridge.host,
@@ -1307,7 +1339,7 @@ async def wifi_lan_speedtest(req: WifiSpeedtestReq):
                 duration_secs=req.duration_secs,
                 streams=req.streams,
                 mode=req.mode,
-                iface=req.iface,
+                iface=eff_iface,
                 fan_svc=fan_svc,
                 use_boost=True,
             )
@@ -1321,7 +1353,7 @@ async def wifi_lan_speedtest(req: WifiSpeedtestReq):
 
 @app.get("/api/speedtest/status", dependencies=[Depends(check_pin)])
 async def speedtest_status(request: Request):
-    settings = db.get_settings()
+    settings = await asyncio.to_thread(db.get_settings)
     eula_ok = settings.get("ookla_eula_accepted") == "1"
     raw_srv = settings.get("speedtest_last_server_json", "")
     last_server: Optional[Dict[str, Any]] = None
@@ -1352,15 +1384,15 @@ async def speedtest_set_server_pref(req: SpeedtestServerPrefReq):
             "country": str(req.server.get("country") or ""),
             "host": str(req.server.get("host") or ""),
         }
-        db.set_settings({"speedtest_last_server_json": json.dumps(clean, ensure_ascii=False)})
+        await asyncio.to_thread(db.set_settings, {"speedtest_last_server_json": json.dumps(clean, ensure_ascii=False)})
         return {"ok": True, "last_server": clean}
-    db.set_settings({"speedtest_last_server_json": ""})
+    await asyncio.to_thread(db.set_settings, {"speedtest_last_server_json": ""})
     return {"ok": True, "last_server": None}
 
 
 @app.post("/api/speedtest/eula", dependencies=[Depends(check_pin)])
 async def speedtest_set_eula(req: SpeedtestEulaReq):
-    db.set_settings({"ookla_eula_accepted": "1" if req.accepted else "0"})
+    await asyncio.to_thread(db.set_settings, {"ookla_eula_accepted": "1" if req.accepted else "0"})
     return {"ok": True, "eula_accepted": bool(req.accepted)}
 
 
@@ -1368,7 +1400,8 @@ async def speedtest_set_eula(req: SpeedtestEulaReq):
 async def speedtest_install(req: SpeedtestInstallReq):
     try:
         st = await asyncio.to_thread(speedtest_service.install_ookla_on_router, ssh_bridge, req.force)
-        st["eula_accepted"] = db.get_settings().get("ookla_eula_accepted") == "1"
+        s = await asyncio.to_thread(db.get_settings)
+        st["eula_accepted"] = s.get("ookla_eula_accepted") == "1"
         return st
     except speedtest_service.SpeedtestError as exc:
         raise HTTPException(502, str(exc))
@@ -1401,22 +1434,21 @@ async def speedtest_servers_sync(req: SpeedtestInstallReq):
 @app.post("/api/speedtest/wan/start", dependencies=[Depends(check_pin)])
 async def speedtest_wan_start(req: SpeedtestWanStartReq):
     try:
-        # Persiste o último servidor usado (ou limpa para Automático se server_id=None)
-        if req.server_id is None or int(req.server_id) <= 0:
-            db.set_settings({"speedtest_last_server_json": ""})
-            eff_server_id = None
-        else:
-            eff_server_id = int(req.server_id)
-            if req.server and req.server.get("id"):
-                clean = {
-                    "id": eff_server_id,
-                    "name": str(req.server.get("name") or ""),
-                    "location": str(req.server.get("location") or ""),
-                    "country": str(req.server.get("country") or ""),
-                    "host": str(req.server.get("host") or ""),
-                }
-                db.set_settings({"speedtest_last_server_json": json.dumps(clean, ensure_ascii=False)})
-        return speedtest_mgr.start_wan(server_id=eff_server_id, iface=req.iface, note=req.note)
+        eff_server_id = None if (req.server_id is None or int(req.server_id) <= 0) else int(req.server_id)
+        res = speedtest_mgr.start_wan(server_id=eff_server_id, iface=req.iface, note=req.note)
+        # Só persiste preferência de servidor após start_wan confirmar execução
+        if eff_server_id is None:
+            await asyncio.to_thread(db.set_settings, {"speedtest_last_server_json": ""})
+        elif req.server and req.server.get("id"):
+            clean = {
+                "id": eff_server_id,
+                "name": str(req.server.get("name") or ""),
+                "location": str(req.server.get("location") or ""),
+                "country": str(req.server.get("country") or ""),
+                "host": str(req.server.get("host") or ""),
+            }
+            await asyncio.to_thread(db.set_settings, {"speedtest_last_server_json": json.dumps(clean, ensure_ascii=False)})
+        return res
     except speedtest_service.SpeedtestError as exc:
         msg = str(exc)
         code = 409 if "em execução" in msg else 400
@@ -1748,6 +1780,7 @@ def _revert_all_mods() -> Dict[str, Any]:
     steps: Dict[str, Any] = {}
 
     # 1. Desativar todos os guards pós-boot e modo Starlink
+    starlink_was_active = bool(starlink_svc.active)
     try:
         starlink_svc.deactivate_for_revert()
         sys_svc.set_boot_reapply(False)
@@ -1793,11 +1826,13 @@ def _revert_all_mods() -> Dict[str, Any]:
                 rf_warnings.append(f"DEV2_LTE_WAN_CFG: {wan_res.get('error')}")
         except Exception as exc:
             rf_warnings.append(f"DEV2_LTE_WAN_CFG: {exc}")
-        try:
-            apn = db.get_settings().get("starlink_apn") or "zap.vivo.com.br"
-            modem_svc.set_apn_ia(apn, pdp_type=3, roaming_type=3)
-        except Exception as exc:
-            rf_warnings.append(f"set_apn_ia: {exc}")
+        if starlink_was_active:
+            try:
+                saved_apn = (db.get_settings().get("starlink_apn") or "").strip()
+                if saved_apn:
+                    modem_svc.set_apn_ia(saved_apn, pdp_type=3, roaming_type=3)
+            except Exception as exc:
+                rf_warnings.append(f"set_apn_ia: {exc}")
         steps["rf_modem"] = {
             "ok": len(rf_warnings) == 0,
             "detail": "Locks removidos, bandas/MIMO 4x4/5G Preferred/RF restaurados",
@@ -1865,10 +1900,15 @@ def _revert_all_mods() -> Dict[str, Any]:
     try:
         r_priv = sys_svc.revert_external_telemetry()
         sys_svc.set_diag_stream(False)
+        tr_errs = [
+            f"{k}: {v.get('error')}"
+            for k, v in (r_priv.get("tr181_results") or {}).items()
+            if isinstance(v, dict) and not v.get("ok", True)
+        ]
         steps["privacy"] = {
-            "ok": bool(r_priv.get("ok", True)),
+            "ok": bool(r_priv.get("ok", True)) and not tr_errs,
             "detail": "Telemetria e daemons originais restaurados",
-            **({"errors": r_priv.get("errors")} if r_priv.get("errors") else {}),
+            **({"errors": tr_errs} if tr_errs else {}),
         }
     except Exception as exc:
         steps["privacy"] = {"ok": False, "error": str(exc)}

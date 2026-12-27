@@ -174,8 +174,8 @@ export const HardwarePage: React.FC = () => {
     const mid = parseFloat(fanMid);
     const turbo = parseFloat(fanTurbo);
     const hyst = parseFloat(fanHyst);
-    if (![low, mid, turbo, hyst].every(Number.isFinite) || low < 20 || turbo > 105 || !(low < mid && mid < turbo) || hyst < 0 || hyst > 15) {
-      notify('Curva térmica inválida (exige 20 ≤ LOW < MID < TURBO ≤ 105 °C e histerese 0–15 °C)', 'warning');
+    if (![low, mid, turbo, hyst].every(Number.isFinite) || low < 20 || turbo > 105 || !(low < mid && mid < turbo) || hyst < 0.5 || hyst > 15) {
+      notify('Curva térmica inválida (exige 20 ≤ LOW < MID < TURBO ≤ 105 °C e histerese 0.5–15 °C)', 'warning');
       return;
     }
     try {
@@ -207,13 +207,25 @@ export const HardwarePage: React.FC = () => {
     }
   };
 
+  const extractPrivErrors = (r: any): string => {
+    const errs: string[] = [];
+    if (Array.isArray(r?.errors)) errs.push(...r.errors.map(String));
+    if (r?.tr181_results && typeof r.tr181_results === 'object') {
+      for (const [k, v] of Object.entries<any>(r.tr181_results)) {
+        if (v && v.ok === false) errs.push(`${k}: ${v.error || 'err'}`);
+      }
+    }
+    return errs.join(', ');
+  };
+
   const disablePrivacy = async () => {
     try {
       const r = await apiFetch('/api/suites/privacy/disable', { method: 'POST' });
       setPrivacy(r.status);
-      const ok = isApiSuccess(r);
+      const errTxt = extractPrivErrors(r);
+      const ok = isApiSuccess(r) && !errTxt;
       notify(
-        ok ? 'External telemetry & auto-updates disabled' : `Partial privacy lock (${(r.errors || []).join(', ') || 'error'})`,
+        ok ? 'External telemetry & auto-updates disabled' : `Partial privacy lock (${errTxt || 'error'})`,
         ok ? 'success' : 'warning'
       );
     } catch (e) {
@@ -225,9 +237,10 @@ export const HardwarePage: React.FC = () => {
     try {
       const r = await apiFetch('/api/suites/privacy/revert', { method: 'POST' });
       setPrivacy(r.status);
-      const ok = isApiSuccess(r);
+      const errTxt = extractPrivErrors(r);
+      const ok = isApiSuccess(r) && !errTxt;
       notify(
-        ok ? 'Telemetry & daemons reverted' : `Partial revert (${(r.errors || []).join(', ') || 'error'})`,
+        ok ? 'Telemetry & daemons reverted' : `Partial revert (${errTxt || 'error'})`,
         ok ? 'success' : 'warning'
       );
     } catch (e) {
@@ -406,8 +419,7 @@ export const HardwarePage: React.FC = () => {
   ];
 
   const cpu = overview?.cpufreq || {};
-  const e0 = overview?.ethernet?.eth0 || {};
-  const e1 = overview?.ethernet?.eth1 || {};
+  const ethPorts: Array<any> = overview?.ethernet_ports || telemetry?.system?.eth_ports || [];
   const ct = overview?.conntrack || {};
   const sw = overview?.switch_rtl8367s || {};
 
@@ -457,8 +469,24 @@ export const HardwarePage: React.FC = () => {
         />
         <CardContent>
           <Stack spacing={2}>
-            <Box sx={{ overflowX: 'auto', maxWidth: '100%' }}>
-              <ToggleButtonGroup size="small" exclusive value={fanToggleVal} onChange={(_e, v) => setFanMode(v)}>
+            <Box sx={{ maxWidth: '100%' }}>
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={fanToggleVal}
+                onChange={(_e, v) => setFanMode(v)}
+                sx={{
+                  flexWrap: 'wrap',
+                  gap: 0.75,
+                  '& .MuiToggleButtonGroup-grouped': {
+                    border: '1px solid',
+                    borderColor: 'divider',
+                    borderRadius: '8px !important',
+                    px: 1.25,
+                    whiteSpace: 'nowrap',
+                  },
+                }}
+              >
                 <ToggleButton value="0">{t('hardware.gearOff')} (0%)</ToggleButton>
                 <ToggleButton value="1">{t('hardware.gearLow')} (35%)</ToggleButton>
                 <ToggleButton value="2">{t('hardware.gearMid')} (70%)</ToggleButton>
@@ -557,7 +585,18 @@ export const HardwarePage: React.FC = () => {
           title={t('hardware.throttlingTitle')}
           subheader={
             throt
-              ? `CPU Cap: ${throt.cpu_scaling_max_mhz ?? '--'}/${throt.cpu_hw_max_mhz ?? '--'} MHz${throt.cpu_capped ? ' [CAPPED]' : ''} · Trips: CPU 95°C · PA 97°C · MD 110°C`
+              ? (() => {
+                  const tr = throt.trips || {};
+                  const pickTrip = (k: string, fb: string) => {
+                    const list = tr[k];
+                    if (Array.isArray(list) && list.length) {
+                      const t0 = Math.min(...list.map((x) => x.temp_c));
+                      return `${Math.round(t0)}°C`;
+                    }
+                    return fb;
+                  };
+                  return `CPU Cap: ${throt.cpu_scaling_max_mhz ?? '--'}/${throt.cpu_hw_max_mhz ?? '--'} MHz${throt.cpu_capped ? ' [CAPPED]' : ''} · Trips: SoC ${pickTrip('soc_max', '95°C')} · PA ${pickTrip('nrpa_ntc', '97°C')} · MD ${pickTrip('md_5g', '110°C')}`;
+                })()
               : undefined
           }
           action={
@@ -743,8 +782,27 @@ export const HardwarePage: React.FC = () => {
                   </Stack>
                 </Stack>
 
+                <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+                  {ethPorts.length > 0 ? (
+                    ethPorts.map((ep: any) => (
+                      <Chip
+                        key={ep.id}
+                        size="small"
+                        label={`${ep.label}: ${ep.up ? `${ep.speed || ep.speed_short || 'UP'} ${ep.duplex || ''}`.trim() : 'DOWN'}`}
+                        sx={{
+                          fontFamily: theme.m3.monoFont,
+                          bgcolor: ep.up ? theme.m3.successContainer : theme.m3.surfaceContainerHigh,
+                          color: ep.up ? theme.m3.onSuccessContainer : theme.m3.onSurfaceVariant,
+                        }}
+                      />
+                    ))
+                  ) : (
+                    <Chip size="small" label="LAN 1 / LAN 2 / 2.5G: --" sx={{ fontFamily: theme.m3.monoFont }} />
+                  )}
+                </Stack>
+
                 <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
-                  eth0: {e0.speed || '--'} {e0.duplex || ''} · eth1: {e1.speed || '--'} {e1.duplex || ''} · Conntrack: {ct.count ?? '--'}/{ct.max ?? '--'} ({ct.pct ?? '--'}%) · ETH LED: {sw.hw_led ?? '-'} · Mirror: {sw.port_mirror ?? '-'}
+                  Conntrack: {ct.count ?? '--'}/{ct.max ?? '--'} ({ct.pct ?? '--'}%) · ETH LED: {sw.hw_led ?? '-'} · Mirror: {sw.port_mirror ?? '-'}
                 </Typography>
 
                 <Divider />

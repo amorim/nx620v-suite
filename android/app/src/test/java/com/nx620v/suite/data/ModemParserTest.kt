@@ -35,12 +35,13 @@ class ModemParserTest {
 
     @Test
     fun parseEdmfappCaExtractsComboRankAndModulation() {
+        // Real Vivo 5G SA n78 100 MHz + NR SCC 1 n40 80 MHz capture (SCS numerology at vals[21]=1 -> 30 kHz)
         val caRaw = """
-            +EDMFAPP: 6,4,"NR PCC",78,350,636666,11,11,4,2,3,4,0,1,24,27,18,0,0,15,0,273
+            +EDMFAPP: 6,4,"NR PCC",78,350,636666,11,11,4,2,3,4,0,4,24,27,18,0,0,15,0,285,0,0,1
             +EDMFAPP: 6,4,"NR SCC 1",2,0,40,497,472850,9,9
         """.trimIndent()
         val measRaw = """
-            +EDMFAPP: 6,10,"NR PCC",1,0,-72,62,24,4,0,-90,15,0,74,18
+            +EDMFAPP: 6,10,"NR PCC",1,0,-72,62,24,4,0,-90,15,0,74,-70
         """.trimIndent()
         val ca = ModemRepository.parseEdmfappCa(caRaw, measRaw)
         assertTrue(ca.active)
@@ -53,7 +54,70 @@ class ModemParserTest {
         assertEquals("64QAM", ca.ulModName)
         assertEquals(27, ca.dlMcs)
         assertEquals(15, ca.cqi)
+        assertEquals(285, ca.dlPrb)
+        assertEquals(18, ca.txPwr)
         assertEquals(30, ca.scsKhz)
+    }
+
+    @Test
+    fun parseEdmfappCaEndcPrioritizesNrPccAndFixesScs120Bug() {
+        // Real EN-DC capture (LTE B3+B1+B7 + NR n78 100 MHz, vals[10]=4 MUST NOT become 120 kHz!)
+        val caRaw = """
+            +EDMFAPP: 6,4,"LTE PCC",3,47,1450,5,5,2,1,1,3,0,0,14,19,12,0,0,11,0,65
+            +EDMFAPP: 6,4,"LTE SCC 1",2,0,1,47,300,4,4
+            +EDMFAPP: 6,4,"LTE SCC 2",2,0,7,47,3150,4,4
+            +EDMFAPP: 6,4,"NR PCC",78,447,636666,11,11,4,1,2,4,0,4,18,24,15,0,0,14,0,285,0,0,1
+        """.trimIndent()
+        val measRaw = """
+            +EDMFAPP: 6,10,"LTE PCC",0,2,58,20,76,-65
+            +EDMFAPP: 6,10,"NR PCC",1,0,-70,66,22,4,0,-85,14,0,72,-68
+        """.trimIndent()
+        val ca = ModemRepository.parseEdmfappCa(caRaw, measRaw)
+        assertTrue(ca.active)
+        assertTrue(ca.isEndc)
+        assertEquals(4, ca.carrierCount)
+        assertEquals(150.0, ca.totalDlBwMhz!!, 0.1)
+        assertEquals("n78", ca.rfBand)
+        assertEquals(4, ca.ri)
+        assertEquals(30, ca.scsKhz)
+        assertEquals(285, ca.dlPrb)
+        assertEquals("B3", ca.anchorBand)
+        assertEquals(20.0, ca.anchorBwMhz!!, 0.1)
+        assertEquals(18.0, ca.anchorSinr!!, 0.1)
+        assertEquals("5G NSA", ModemRepository.resolveTechBadge(13, ca))
+    }
+
+    @Test
+    fun parseEdmfappCaAndEcellSupport3gUmts() {
+        val ca = ModemRepository.parseEdmfappCa("+EDMFAPP: 6,4,5,224,4379,0,0")
+        assertTrue(ca.active)
+        assertEquals("W5", ca.combo)
+        assertEquals(5.0, ca.totalDlBwMhz!!, 0.1)
+        assertEquals("3G+ (HSPA+)", ModemRepository.resolveTechBadge(6, ca))
+
+        val ecell = ModemRepository.parseEcell("""+ECELL: 1,6,"0123ABCD","1A2B","724","10",224,35,28,-320,-24,0,0,0,0,4379""")
+        assertEquals(1, ecell.size)
+        assertEquals("W5", ecell[0].band)
+        assertEquals(875.8, ecell[0].freqMhz!!, 0.1)
+        assertEquals(-80.0, ecell[0].rsrp!!, 0.1)
+        assertEquals(-6.0, ecell[0].rsrq!!, 0.1)
+    }
+
+    @Test
+    fun parsePhysicalEthernetPortsDecodesRtl8367sAndEth1State() {
+        val phy = "0 1 0 0 0\n0 2 0 0 0\n0 1 0 0 0\n"
+        val br = "port=1 dev=eth0.3\nport=2 dev=eth0.4\n"
+        val eth1 = "link:1\nspeed:2500\nduplex:1\n"
+        val ports = ModemRepository.parsePhysicalEthernetPorts(phy, br, eth1)
+        assertEquals(3, ports.size)
+        assertEquals("LAN 1", ports[0].name)
+        assertTrue(ports[0].linkUp)
+        assertEquals("1000Mb/s", ports[0].speed)
+        assertEquals("LAN 2", ports[1].name)
+        assertFalse(ports[1].linkUp)
+        assertEquals("2.5G", ports[2].name)
+        assertTrue(ports[2].linkUp)
+        assertEquals("2500Mb/s", ports[2].speed)
     }
 
     @Test

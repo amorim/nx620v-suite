@@ -217,8 +217,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   const dev = telemetry?.web?.device;
   const modelText = dev?.X_TP_DeviceModel
-    ? `${dev.X_TP_DeviceModel} · FW ${dev.softwareVersion || ''}`
-    : 'NX620v · RG500L-EU';
+    ? dev.softwareVersion
+      ? `${dev.X_TP_DeviceModel} · FW ${dev.softwareVersion}`
+      : dev.X_TP_DeviceModel
+    : 'NX620v';
 
   const lock = telemetry?.lock;
   const lockText = lock?.enabled
@@ -226,10 +228,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     : t('topbar.lockFree');
 
   const throt = telemetry?.throttling;
-  const throtState = !throt || throt.state === 'unknown' || !throt.total_devices ? 'unknown' : throt.state || 'normal';
+  const throtState =
+    !throt || (throt.state === 'unknown' && !throt.active && !throt.cpu_capped)
+      ? 'unknown'
+      : throt.state || 'normal';
   const throtLabel =
     throtState === 'throttling'
-      ? `${t('topbar.throtActive')} ${throt?.active_count}/${throt?.total_devices}`
+      ? throt?.total_devices
+        ? `${t('topbar.throtActive')} ${throt.active_count}/${throt.total_devices}`
+        : t('topbar.throtActive')
       : throtState === 'warning'
         ? t('topbar.throtWarn')
         : throtState === 'unknown'
@@ -499,8 +506,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                         wsStatus === 'live'
                           ? 'success.main'
                           : wsStatus === 'error'
-                            ? 'warning.main'
-                            : 'error.main',
+                            ? 'error.main'
+                            : 'warning.main',
                     }}
                   />
                 }

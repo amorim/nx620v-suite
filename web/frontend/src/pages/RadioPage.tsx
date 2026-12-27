@@ -51,9 +51,10 @@ export const RadioPage: React.FC = () => {
   const [nrPci, setNrPci] = useState('100');
   const [nrBand, setNrBand] = useState('78');
   const [nrScs, setNrScs] = useState('30');
-  const [selRat, setSelRat] = useState('5g');
+  const [selRat, setSelRat] = useState('auto');
   const [persistWeb, setPersistWeb] = useState(false);
-  const [sel5gOpt, setSel5gOpt] = useState('both');
+  const [saToggleBusy, setSaToggleBusy] = useState(false);
+  const ratSyncedRef = useRef(false);
 
   // Band chips
   const [selLte, setSelLte] = useState<number[]>([]);
@@ -84,12 +85,31 @@ export const RadioPage: React.FC = () => {
   }, [telemetry?.bands]);
 
   useEffect(() => {
+    if (ratSyncedRef.current || telemetry?.rat_pref == null) return;
+    ratSyncedRef.current = true;
+    const map: Record<number, string> = {
+      0: '2g',
+      1: '3g',
+      3: '4g',
+      5: '4g3g',
+      15: '5g',
+      19: '4g5g',
+      21: 'auto',
+      22: 'auto',
+    };
+    if (map[telemetry.rat_pref]) {
+      setSelRat(map[telemetry.rat_pref]);
+    }
+  }, [telemetry?.rat_pref]);
+
+  useEffect(() => {
     const ch = parseInt(lckEarfcn, 10);
     if (Number.isNaN(ch)) return;
     const id = window.setTimeout(async () => {
       try {
         const r = await apiFetch<any>(`/api/rf/calc?channel=${ch}`);
         const parts: string[] = [];
+        if (r.umts) parts.push(`3G: ${r.umts.name} (${r.umts.freq_mhz} MHz)`);
         if (r.lte) parts.push(`4G: ${r.lte.name} (${r.lte.freq_mhz} MHz)`);
         if (r.nr?.bands?.length) parts.push(`5G: ${r.nr.freq_mhz} MHz (${r.nr.bands.join(', ')})`);
         setCalcOut(parts.join(' | ') || '--');
@@ -194,17 +214,33 @@ export const RadioPage: React.FC = () => {
     }
   };
 
-  const apply5gOpt = async () => {
+  const saEnabled = telemetry?.e5g_sa_enabled ?? (telemetry?.e5g_opt != null ? (telemetry.e5g_opt === 3 || telemetry.e5g_opt === 7) : true);
+
+  const toggle5gSa = async (enabled: boolean) => {
+    setSaToggleBusy(true);
     try {
-      const r = await apiFetch(`/api/radio/5g-opt?opt=${sel5gOpt}`, { method: 'POST' });
-      const failed = isModemError(r.resp);
-      notify(`E5GOPT → ${r.resp}`, failed ? 'error' : 'success');
+      const r = await apiFetch<{
+        ok?: boolean;
+        e5g_opt_name?: string;
+        switched_rat_to_5g4g?: boolean;
+      }>('/api/radio/5g-sa', {
+        method: 'POST',
+        body: JSON.stringify({ enabled, cycle: true }),
+      });
+      const extra = r.switched_rat_to_5g4g ? ' · RAT → 5G+4G' : '';
+      notify(`5G SA → ${enabled ? 'ON' : 'OFF'} (${r.e5g_opt_name || ''}${extra})`, 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
+    } finally {
+      setSaToggleBusy(false);
     }
   };
 
   const applyBands = async () => {
+    if (!selLte.length && !selNr.length && !selUmts.length) {
+      notify('Selecione ao menos uma banda antes de aplicar.', 'warning');
+      return;
+    }
     try {
       const r = await apiFetch('/api/radio/lock-bands', {
         method: 'POST',
@@ -489,19 +525,37 @@ export const RadioPage: React.FC = () => {
                 <Button size="small" variant="contained" onClick={applyRat}>
                   {t('common.apply')}
                 </Button>
+              </Stack>
 
-                <FormControl size="small" sx={{ minWidth: 130 }}>
-                  <InputLabel>{t('radio.opt5g')}</InputLabel>
-                  <Select label={t('radio.opt5g')} value={sel5gOpt} onChange={(e) => setSel5gOpt(e.target.value)}>
-                    <MenuItem value="both">SA + NSA (7)</MenuItem>
-                    <MenuItem value="sa">SA (3)</MenuItem>
-                    <MenuItem value="nsa">NSA (5)</MenuItem>
-                    <MenuItem value="off">Off (1)</MenuItem>
-                  </Select>
-                </FormControl>
-                <Button size="small" variant="outlined" onClick={apply5gOpt}>
-                  {t('common.apply')}
-                </Button>
+              <Divider sx={{ my: 1.5 }} />
+
+              <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                <Box>
+                  <Stack direction="row" spacing={0.75} alignItems="center">
+                    <Typography variant="body2" fontWeight={600}>
+                      {t('radio.toggle5gSa')}
+                    </Typography>
+                    <Chip
+                      size="small"
+                      label={telemetry?.e5g_opt_name || (saEnabled ? 'SA + NSA' : 'NSA')}
+                      sx={{
+                        height: 20,
+                        fontSize: '0.68rem',
+                        fontFamily: theme.m3.monoFont,
+                        bgcolor: saEnabled ? theme.m3.successContainer : theme.m3.tertiaryContainer,
+                        color: saEnabled ? theme.m3.onSuccessContainer : theme.m3.onTertiaryContainer,
+                      }}
+                    />
+                  </Stack>
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    {t('radio.toggle5gSaHint')}
+                  </Typography>
+                </Box>
+                <Switch
+                  checked={saEnabled}
+                  disabled={saToggleBusy}
+                  onChange={(e) => toggle5gSa(e.target.checked)}
+                />
               </Stack>
             </CardContent>
           </Card>

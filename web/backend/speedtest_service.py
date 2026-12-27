@@ -676,16 +676,18 @@ def _parse_cpu_line(raw: str) -> List[int]:
     for ln in (raw or "").splitlines():
         parts = ln.split()
         if parts and parts[0] == "cpu":
-            return [int(x) for x in parts[1:8] if x.isdigit()]
+            # Soma apenas os 8 primeiros campos (user..softirq), excluindo guest/guest_nice (já contidos em user/nice)
+            return [int(x) for x in parts[1:9] if x.isdigit()]
     return []
 
 
 def _calc_cpu_pct(pre: List[int], post: List[int]) -> Optional[float]:
     if len(pre) < 4 or len(post) < 4:
         return None
-    dt = sum(post) - sum(pre)
-    di = post[3] - pre[3]
-    return round(100.0 * (dt - di) / dt, 1) if dt > 0 else None
+    n = min(len(pre), len(post), 8)
+    dt = sum(post[:n]) - sum(pre[:n])
+    di = (post[3] - pre[3]) + ((post[4] - pre[4]) if n > 4 else 0)
+    return round(max(0.0, min(100.0, 100.0 * (dt - di) / dt)), 1) if dt > 0 else None
 
 
 def _parse_stainfo_lines(raw: str) -> List[Dict[str, Any]]:
@@ -881,7 +883,7 @@ def _read_thermal_snapshot_shell(run_shell_fn: Callable[[str, float], str]) -> D
         'for _z in /sys/class/thermal/thermal_zone*; do '
         '[ -d "$_z" ] || continue; _t=""; _v=""; '
         'read -r _t < "$_z/type" 2>/dev/null; read -r _v < "$_z/temp" 2>/dev/null; '
-        'echo "$_t:$_v"; done',
+        'echo "${_z##*/}:$_t:$_v"; done',
         6.0,
     )
     return _parse_thermal_lines(raw)
@@ -892,15 +894,19 @@ def _parse_thermal_lines(raw: str) -> Dict[str, Optional[float]]:
     for ln in (raw or "").splitlines():
         if ":" not in ln:
             continue
-        k, v = ln.split(":", 1)
-        k = k.strip()
-        v = v.strip()
+        parts = ln.split(":")
+        if len(parts) >= 3:
+            zname, k, v = parts[0].strip(), parts[1].strip() or parts[0].strip(), parts[2].strip()
+        else:
+            zname, k, v = "", parts[0].strip(), parts[1].strip()
         if not k or not re.fullmatch(r"-?\d+", v):
             continue
         iv = int(v)
-        c = round(iv / 1000.0, 1) if abs(iv) >= 1000 else round(float(iv), 1)
+        # Sysfs thermal_zone*/temp é sempre em miligraus Celsius (m°C)
+        c = round(iv / 1000.0, 1)
         if -20.0 <= c <= 140.0:
-            temps[k] = c
+            key = k if k not in temps else (f"{k}_{zname}" if zname else k)
+            temps[key] = c
     pa_vals = [temps[k] for k in ("nrpa_ntc", "ltepa_ntc", "md_5g", "md_4g") if k in temps]
     peak_vals = [v for v in temps.values()]
     return {
@@ -1660,25 +1666,41 @@ def _build_wan_rf_snapshot(tel: Optional[Dict[str, Any]], cpu_busy_pct: Optional
     therms = tel.get("thermals") or {}
     fan = tel.get("fan") or {}
 
-    rat = serving.get("rat_name") or tel.get("rat_active_name") or ""
+    is_endc = bool(ca.get("is_endc"))
+    carriers = ca.get("carriers") or []
+    nr_pcc = next((c for c in carriers if c.get("tech") == "NR" and c.get("is_pcc")), None)
+    lte_pcc = next((c for c in carriers if c.get("tech") == "LTE" and c.get("is_pcc")), None)
+    rf_ref = nr_pcc if (is_endc and nr_pcc is not None) else (nr_pcc or lte_pcc or {})
+
+    rat = tel.get("tech_badge") or serving.get("rat_name") or tel.get("rat_active_name") or ""
     combo = ca.get("combo") or serving.get("ca_combo") or serving.get("band") or ""
-    total_bw = ca.get("total_dl_bw_mhz") or serving.get("total_dl_bw_mhz") or serving.get("dl_bw_mhz")
-    rsrp = serving.get("rsrp")
-    rsrq = serving.get("rsrq")
-    sinr = serving.get("sinr")
-    pci = serving.get("pci")
-    arfcn = serving.get("arfcn")
+    total_bw = ca.get("total_dl_bw_mhz") if ca.get("total_dl_bw_mhz") is not None else (
+        serving.get("total_dl_bw_mhz") if serving.get("total_dl_bw_mhz") is not None else serving.get("dl_bw_mhz")
+    )
+    rf_band = ca.get("rf_band") or rf_ref.get("band") or serving.get("band") or ""
+    rsrp = rf_ref.get("rsrp") if rf_ref.get("rsrp") is not None else serving.get("rsrp")
+    rsrq = rf_ref.get("rsrq") if rf_ref.get("rsrq") is not None else serving.get("rsrq")
+    sinr = rf_ref.get("sinr") if rf_ref.get("sinr") is not None else serving.get("sinr")
+    pci = rf_ref.get("pci") if rf_ref.get("pci") is not None else serving.get("pci")
+    arfcn = rf_ref.get("arfcn") if rf_ref.get("arfcn") is not None else serving.get("arfcn")
     operator = serving.get("operator") or ""
+    cqi_val = ca.get("cqi") if ca.get("cqi") is not None else serving.get("cqi")
+    ri_val = ca.get("ri") if ca.get("ri") is not None else serving.get("ri")
 
     pa_temps = [v for k, v in therms.items() if k in ("nrpa_ntc", "ltepa_ntc", "md_5g", "md_4g") and v is not None]
     pa_temp = max(pa_temps) if pa_temps else None
     soc_temp = therms.get("soc_max")
-    peak_temp = fan.get("peak_temp") or (max([v for v in therms.values() if isinstance(v, (int, float))], default=None))
+    peak_temp = fan.get("peak_temp") if fan.get("peak_temp") is not None else (
+        max([v for v in therms.values() if isinstance(v, (int, float))], default=None)
+    )
 
     snap = {
         "rat": rat,
+        "is_endc": is_endc,
         "operator": operator,
         "band": serving.get("band") or "",
+        "rf_band": rf_band,
+        "anchor_band": ca.get("anchor_band") or (lte_pcc.get("band") if is_endc and lte_pcc else None),
         "ca_combo": combo,
         "total_dl_bw_mhz": total_bw,
         "pci": pci,
@@ -1686,8 +1708,8 @@ def _build_wan_rf_snapshot(tel: Optional[Dict[str, Any]], cpu_busy_pct: Optional
         "rsrp": rsrp,
         "rsrq": rsrq,
         "sinr": sinr,
-        "cqi": ca.get("cqi") or serving.get("cqi"),
-        "ri": ca.get("ri") or serving.get("ri"),
+        "cqi": cqi_val,
+        "ri": ri_val,
         "soc_temp": soc_temp,
         "pa_temp": pa_temp,
         "peak_temp": peak_temp,
@@ -1795,13 +1817,21 @@ def run_wan_speedtest(
                     if cancel_event is not None and cancel_event.is_set():
                         break
                     try:
+                        if parse_edmfapp_ca is not None:
+                            at_part = (
+                                'echo "__CA__"; /usr/sbin/mobile_cli send_at_cmd "AT+EDMFAPP=6,4"; '
+                                'echo "__MS__"; /usr/sbin/mobile_cli send_at_cmd "AT+EDMFAPP=6,10"; '
+                            )
+                        else:
+                            at_part = ""
+                        cleanup_part = f"; {MP_CLNT_CLEANUP_SH}" if (at_part and MP_CLNT_CLEANUP_SH) else ""
                         raw_s = _run_shell(
-                            'echo "__CA__"; /usr/sbin/mobile_cli send_at_cmd "AT+EDMFAPP=6,4"; '
-                            'echo "__MS__"; /usr/sbin/mobile_cli send_at_cmd "AT+EDMFAPP=6,10"; '
-                            'echo "__TH__"; for _z in /sys/class/thermal/thermal_zone*; do '
+                            at_part
+                            + 'echo "__TH__"; for _z in /sys/class/thermal/thermal_zone*; do '
                             '[ -d "$_z" ] || continue; _t=""; _v=""; '
                             'read -r _t < "$_z/type" 2>/dev/null; read -r _v < "$_z/temp" 2>/dev/null; '
-                            'echo "$_t:$_v"; done',
+                            'echo "${_z##*/}:$_t:$_v"; done'
+                            + cleanup_part,
                             8.0,
                         )
                         m_ca = re.search(r"__CA__\s*\n(.*?)(?=\n__MS__|\Z)", raw_s, re.S)
@@ -1809,10 +1839,16 @@ def run_wan_speedtest(
                         m_th = re.search(r"__TH__\s*\n(.*)", raw_s, re.S)
                         ca_p = parse_edmfapp_ca(m_ca.group(1) if m_ca else "", m_ms.group(1) if m_ms else "") if parse_edmfapp_ca else {}
                         th_p = _parse_thermal_lines(m_th.group(1) if m_th else "")
-                        pcc = next((c for c in (ca_p.get("carriers") or []) if c.get("is_pcc")), (ca_p.get("carriers") or [{}])[0] if ca_p.get("carriers") else {})
+                        carriers_p = ca_p.get("carriers") or []
+                        nr_pcc_p = next((c for c in carriers_p if c.get("tech") == "NR" and c.get("is_pcc")), None)
+                        pcc = nr_pcc_p if (ca_p.get("is_endc") and nr_pcc_p is not None) else next(
+                            (c for c in carriers_p if c.get("is_pcc")),
+                            carriers_p[0] if carriers_p else {},
+                        )
                         sample = {
                             "t_s": round(time.perf_counter() - wan_t0, 1),
                             "phase": phase_box[0],
+                            "rf_band": ca_p.get("rf_band") or pcc.get("band"),
                             "ri": ca_p.get("ri"),
                             "ul_ri": ca_p.get("ul_ri"),
                             "dl_mod": ca_p.get("dl_mod"),
@@ -1879,7 +1915,7 @@ def run_wan_speedtest(
                     _ssh_cmd(host, user, port),
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
                     env=env,
                     bufsize=0,
                 )
@@ -2381,7 +2417,11 @@ class SpeedtestRunManager:
                     "server_id": None,
                     "server_name": f"NX620v LAN ({res.get('iface') or iface})",
                     "server_location": f"{res.get('streams', streams)} fluxos · {res.get('duration_secs', duration_secs)}s",
-                    "isp": "LAN Wi-Fi / Local",
+                    "isp": (
+                        "LAN Ethernet"
+                        if (res.get("iface") or iface).startswith("eth")
+                        else ("LAN Wi-Fi 5 GHz" if (res.get("iface") or iface) == "rai0" else "LAN Wi-Fi 2.4 GHz")
+                    ),
                     "result_url": "",
                     "note": (note or "").strip()[:300],
                     "rf_summary": _build_lan_rf_summary(res),

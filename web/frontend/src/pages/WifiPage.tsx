@@ -779,12 +779,6 @@ export const WifiPage: React.FC = () => {
                 </Grid>
               </Grid>
 
-              {r5.operatingChannelBandwidth === '160MHz' && (
-                <Alert severity="info" sx={{ mb: 1.5, py: 0.5 }}>
-                  <Typography variant="caption">{t('wifi.positioning160Notice')}</Typography>
-                </Alert>
-              )}
-
               <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <Button size="small" variant="contained" disabled={!wifiLoaded || savingRadio} onClick={() => saveRadio('ra0')}>
                   {savingRadio ? t('wifi.savingRadio') : t('wifi.saveRadio')}
@@ -822,13 +816,13 @@ export const WifiPage: React.FC = () => {
                       label={t('wifi.calibrating160')}
                       sx={{ bgcolor: theme.m3.primaryContainer, color: theme.m3.onPrimaryContainer }}
                     />
-                  ) : r5.enable === '1' && driver5.is_160mhz ? (
+                  ) : r5.enable === '1' && (driver5.is_160mhz || wifi160Guard?.driver_5g?.is_160mhz) ? (
                     <Chip
                       size="small"
-                      label={`160 MHz · CH ${driver5.channel || 36}`}
+                      label={`160 MHz · CH ${driver5.channel || wifi160Guard?.driver_5g?.channel || '--'}`}
                       title={
                         (base2.active || wifi160Guard?.base2?.active)
-                          ? `160 MHz calibrado em RAM (${base2.calibration_mode || 'E0'} · e2p 0x197=${base2.e2p_197 || wifi160Guard?.base2?.e2p_197 || '0x0D00'} · CalFree fábrica)`
+                          ? `160 MHz calibrado em RAM (${base2.calibration_mode || wifi160Guard?.base2?.calibration_mode || '--'} · e2p 0x197=${base2.e2p_197 || wifi160Guard?.base2?.e2p_197 || '--'})`
                           : '160 MHz ativo no driver'
                       }
                       sx={{ bgcolor: theme.m3.tertiaryContainer, color: theme.m3.onTertiaryContainer }}
@@ -1163,7 +1157,9 @@ export const WifiPage: React.FC = () => {
                           <TableCell>{n.mode}</TableCell>
                           <TableCell>{n.ext_ch}</TableCell>
                           <TableCell>{n.security}</TableCell>
-                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{n.signal}%</TableCell>
+                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>
+                            {typeof n.signal === 'number' && n.signal < 0 ? `${n.signal} dBm` : `${n.signal}%`}
+                          </TableCell>
                         </TableRow>
                       ))
                     )}

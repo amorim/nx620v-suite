@@ -525,7 +525,7 @@ def _build_ssh_radio_fallback(
     is_up: bool,
 ) -> Dict[str, Any]:
     kv = _parse_dat_kv(dat_raw)
-    chan = kv.get("Channel", "36" if iface == "rai0" else "1").split(";", 1)[0].strip()
+    chan = kv.get("Channel", "").split(";", 1)[0].strip()
     m_ch = re.search(r"Channel=(\d+)", iwcfg_raw or "")
     if m_ch and m_ch.group(1) != "0":
         chan = m_ch.group(1)
@@ -538,10 +538,12 @@ def _build_ssh_radio_fallback(
             bw = "80MHz"
         elif ht_bw == "1":
             bw = "40MHz"
-        else:
+        elif ht_bw == "0":
             bw = "20MHz"
+        else:
+            bw = ""
     else:
-        bw = "40MHz" if ht_bw == "1" else "20MHz"
+        bw = "40MHz" if ht_bw == "1" else ("20MHz" if ht_bw == "0" else "")
     auto_ch = "1" if kv.get("AutoChannelSelect", "0").split(";", 1)[0].strip() != "0" else "0"
     return {
         "stack": "2,0,0,0,0,0" if iface == "rai0" else "1,0,0,0,0,0",
@@ -551,17 +553,17 @@ def _build_ssh_radio_fallback(
         "status": "Up" if is_up else "Down",
         "kernel_up": is_up,
         "autoChannelEnable": auto_ch,
-        "channel": chan or ("36" if iface == "rai0" else "1"),
-        "operatingChannelBandwidth": bw,
-        "currentOperatingChannelBandwidth": bw,
-        "transmitPower": kv.get("TxPower", "100").split(";", 1)[0].strip() or "100",
+        "channel": chan or "--",
+        "operatingChannelBandwidth": bw or "--",
+        "currentOperatingChannelBandwidth": bw or "--",
+        "transmitPower": kv.get("TxPower", "").split(";", 1)[0].strip(),
         "operatingStandards": "a,n,ac,ax" if iface == "rai0" else "b,g,n,ax",
-        "regulatoryDomain": (kv.get("CountryCode", "BR") or "BR").strip(),
-        "beaconPeriod": kv.get("BeaconPeriod", "100").split(";", 1)[0].strip() or "100",
-        "DTIMPeriod": kv.get("DtimPeriod", "1").split(";", 1)[0].strip() or "1",
-        "RTSThreshold": kv.get("RTSThreshold", "2347").split(";", 1)[0].strip() or "2347",
+        "regulatoryDomain": kv.get("CountryCode", "").strip(),
+        "beaconPeriod": kv.get("BeaconPeriod", "").split(";", 1)[0].strip(),
+        "DTIMPeriod": kv.get("DtimPeriod", "").split(";", 1)[0].strip(),
+        "RTSThreshold": kv.get("RTSThreshold", "").split(";", 1)[0].strip(),
         "IEEE80211hEnabled": "1" if kv.get("IEEE80211H", "0").split(";", 1)[0].strip() == "1" else "0",
-        "ATFEnable": "1",
+        "ATFEnable": kv.get("AirtimeFairness", "").split(";", 1)[0].strip(),
         "source": "ssh_fallback",
     }
 
@@ -926,6 +928,10 @@ class WifiEngineeringService:
                     f"sed -i 's/^DisableCalFree=.*/DisableCalFree=0/' {DAT_5G_PATH}; fi; "
                     f"sed -i 's/^HT_TxStream=.*/HT_TxStream=4/' {DAT_5G_PATH} 2>/dev/null || true; "
                     f"sed -i 's/^HT_RxStream=.*/HT_RxStream=4/' {DAT_5G_PATH} 2>/dev/null || true; "
+                    f"sed -i 's/^HT_MpduDensity=.*/HT_MpduDensity=5/' {DAT_5G_PATH} 2>/dev/null || true; "
+                    f"sed -i 's/^MuOfdmaDlEnable=.*/MuOfdmaDlEnable=1/' {DAT_5G_PATH} 2>/dev/null || true; "
+                    f"sed -i 's/^MuMimoDlEnable=.*/MuMimoDlEnable=1/' {DAT_5G_PATH} 2>/dev/null || true; "
+                    f"if grep -q '^VHT_BW=2' {DAT_5G_PATH} 2>/dev/null; then sed -i 's/^VHT_BW=.*/VHT_BW=1;1;1;1;1;1;1/' {DAT_5G_PATH}; fi; "
                     f'mount | grep "{MISC_RO_DIR}"'
                 )
                 out = self.ssh.run_shell(cleanup_cmd, timeout=12.0)
@@ -1060,14 +1066,15 @@ class WifiEngineeringService:
             self._last_enforce_ts = time.time()
             self._last_check_ts = self._last_enforce_ts
 
-            self.last_driver_5g = {
-                "bw": "160MHz",
-                "bw_raw": "20/40/80/160C",
-                "channel": ch,
-                "cen_ch": 114 if ch >= 100 else 50,
-                "vht_bw": 2,
-                "is_160mhz": True,
-            }
+            if dispatched:
+                # Script autônomo ainda está em execução (CAC DFS ~65s): não fabrica estado concluído
+                self.last_driver_5g = {
+                    **self.last_driver_5g,
+                    "target_channel": ch,
+                    "target_cen_ch": 114 if ch >= 100 else 50,
+                }
+            else:
+                self.last_driver_5g = self.read_driver_5g()
 
             if reason != "manual":
                 self.reapplied_count += 1
@@ -1198,8 +1205,8 @@ class WifiEngineeringService:
                 'echo "ra0:$_o0:$_c0:$_f0"; echo "rai0:$_o1:$_c1:$_f1"; '
                 '_u0=0; if [ $(( ${_f0:-0} & 1 )) -eq 1 ] && [ "$_o0" != "down" ] && { [ "$_o0" = "up" ] || [ "$_c0" = "1" ]; }; then _u0=1; fi; '
                 '_u1=0; if [ $(( ${_f1:-0} & 1 )) -eq 1 ] && [ "$_o1" != "down" ] && { [ "$_o1" = "up" ] || [ "$_c1" = "1" ]; }; then _u1=1; fi; '
-                'echo "__W_DAT0__"; grep -E "^(Channel|AutoChannelSelect|HT_BW|VHT_BW|TxPower|CountryCode|BeaconPeriod|DtimPeriod|RTSThreshold|IEEE80211H|SSID1|HideSSID|NoForwarding)=" /var/Wireless/RT2860AP/mt7915.dbdc.b0.dat 2>/dev/null || true; '
-                'echo "__W_DAT1__"; grep -E "^(Channel|AutoChannelSelect|HT_BW|VHT_BW|TxPower|CountryCode|BeaconPeriod|DtimPeriod|RTSThreshold|IEEE80211H|SSID1|HideSSID|NoForwarding)=" /var/Wireless/RT2860AP/mt7915.dbdc.b1.dat 2>/dev/null || true; '
+                'echo "__W_DAT0__"; grep -E "^(Channel|AutoChannelSelect|HT_BW|VHT_BW|TxPower|CountryCode|BeaconPeriod|DtimPeriod|RTSThreshold|IEEE80211H|SSID1|HideSSID|NoForwarding|AuthMode|EncrypType)=" /var/Wireless/RT2860AP/mt7915.dbdc.b0.dat 2>/dev/null || true; grep -q "^WPAPSK1=." /var/Wireless/RT2860AP/mt7915.dbdc.b0.dat 2>/dev/null && echo "HAS_PSK1=1" || echo "HAS_PSK1=0"; '
+                'echo "__W_DAT1__"; grep -E "^(Channel|AutoChannelSelect|HT_BW|VHT_BW|TxPower|CountryCode|BeaconPeriod|DtimPeriod|RTSThreshold|IEEE80211H|SSID1|HideSSID|NoForwarding|AuthMode|EncrypType)=" /var/Wireless/RT2860AP/mt7915.dbdc.b1.dat 2>/dev/null || true; grep -q "^WPAPSK1=." /var/Wireless/RT2860AP/mt7915.dbdc.b1.dat 2>/dev/null && echo "HAS_PSK1=1" || echo "HAS_PSK1=0"; '
                 'echo "__W_IWCFG0__"; if [ "$_u0" = "1" ]; then /usr/sbin/iwconfig ra0 2>/dev/null | grep -E "ESSID:|Channel=" || true; fi; '
                 'echo "__W_IWCFG1__"; if [ "$_u1" = "1" ]; then /usr/sbin/iwconfig rai0 2>/dev/null | grep -E "ESSID:|Channel=" || true; fi; '
                 'echo "__W_RA0__"; if [ "$_u0" = "1" ]; then /usr/sbin/iwpriv ra0 stat 2>&1; fi; '
@@ -1314,6 +1321,20 @@ class WifiEngineeringService:
                     }
                 else:
                     kv = _parse_dat_kv(dat_by_iface[nm])
+                    auth_raw = kv.get("AuthMode", "").split(";", 1)[0].strip().upper()
+                    if auth_raw == "OPEN":
+                        mode_fb = "None"
+                    elif "WPA3" in auth_raw and "WPA2" in auth_raw:
+                        mode_fb = "WPA2-WPA3-Personal"
+                    elif "WPA3" in auth_raw:
+                        mode_fb = "WPA3-Personal"
+                    elif "WPA2" in auth_raw and "WPA1" in auth_raw:
+                        mode_fb = "WPA-WPA2-Personal"
+                    elif "WPA2" in auth_raw:
+                        mode_fb = "WPA2-Personal"
+                    else:
+                        mode_fb = ""
+                    enc_raw = kv.get("EncrypType", "").split(";", 1)[0].strip()
                     primary_networks[nm] = {
                         "iface": nm,
                         "stack": "2,0,0,0,0,0" if nm == "rai0" else "1,0,0,0,0,0",
@@ -1321,9 +1342,9 @@ class WifiEngineeringService:
                         "enable": "1" if k_up else "0",
                         "hidden": kv.get("HideSSID", "0").split(";", 1)[0].strip() == "1",
                         "isolation": kv.get("NoForwarding", "0").split(";", 1)[0].strip() == "1",
-                        "mode_enabled": "WPA2-WPA3-Personal",
-                        "encryption": "AES",
-                        "has_password": True,
+                        "mode_enabled": mode_fb,
+                        "encryption": enc_raw,
+                        "has_password": kv.get("HAS_PSK1", "0") == "1",
                         "password": "",
                     }
 
@@ -2213,9 +2234,10 @@ def parse_wtbl_summary(raw: str) -> Dict[str, Any]:
 def _calc_cpu_busy_pct(pre: List[int], post: List[int]) -> Optional[float]:
     if len(pre) < 4 or len(post) < 4:
         return None
-    dt = sum(post) - sum(pre)
-    di = post[3] - pre[3]
-    return round(100.0 * (dt - di) / dt, 1) if dt > 0 else None
+    n = min(len(pre), len(post), 8)
+    dt = sum(post[:n]) - sum(pre[:n])
+    di = (post[3] - pre[3]) + ((post[4] - pre[4]) if n > 4 else 0)
+    return round(max(0.0, min(100.0, 100.0 * (dt - di) / dt)), 1) if dt > 0 else None
 
 
 def _parse_router_perf_snap(raw: str) -> Dict[str, Any]:
@@ -2227,7 +2249,8 @@ def _parse_router_perf_snap(raw: str) -> Dict[str, Any]:
     for ln in _psec("STAT").splitlines():
         m = re.match(r"^(cpu\d+)\s+(.*)$", ln.strip())
         if m:
-            cpus[m.group(1)] = [int(x) for x in m.group(2).split() if x.isdigit()]
+            # Limita aos 8 primeiros campos para não somar guest/guest_nice duas vezes
+            cpus[m.group(1)] = [int(x) for x in m.group(2).split()[:8] if x.isdigit()]
     irq10 = [0, 0, 0, 0]
     for ln in _psec("IRQ").splitlines():
         if "0000:01:00.0" in ln:

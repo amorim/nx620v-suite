@@ -50,6 +50,15 @@ LTE_BANDS: List[LteBandInfo] = [
     LteBandInfo(71, "B71 (600 MHz)", "FDD", 617.0, 68586, 68935),
 ]
 
+UMTS_BANDS: List[Tuple[int, str, float, int, int, float]] = [
+    # (band, name, dl_offset_mhz, uarfcn_low, uarfcn_high, step_mhz)
+    (1, "W1 (2100 MHz)", 0.0, 10562, 10838, 0.2),
+    (2, "W2 (1900 MHz)", 0.0, 9662, 9938, 0.2),
+    (4, "W4 (1700/2100 AWS)", 1805.0, 1537, 1738, 0.2),
+    (5, "W5 (850 MHz)", 0.0, 4357, 4458, 0.2),
+    (8, "W8 (900 MHz)", 340.0, 2937, 3088, 0.2),
+]
+
 NR_BANDS: List[Tuple[int, str, float, float]] = [
     (1, "n1 (2100 MHz)", 2110.0, 2170.0),
     (2, "n2 (1900 MHz)", 1930.0, 1990.0),
@@ -120,6 +129,19 @@ def earfcn_to_info(earfcn: int) -> Optional[Tuple[LteBandInfo, float]]:
         if b.dl_earfcn_low <= earfcn <= b.dl_earfcn_high:
             freq = round(b.dl_low_mhz + 0.1 * (earfcn - b.dl_earfcn_low), 2)
             return b, freq
+    return None
+
+
+def uarfcn_to_info(uarfcn: int) -> Optional[Tuple[int, str, float]]:
+    """Converte UARFCN DL (3G WCDMA/HSPA+) para (band_num, band_name, freq_mhz)."""
+    if uarfcn <= 0:
+        return None
+    for band, name, offset, lo, hi, step in UMTS_BANDS:
+        if lo <= uarfcn <= hi:
+            return band, name, round(offset + uarfcn * step, 2)
+    # Canais adicionais 3GPP TS 25.101 Band V (850 MHz, 1007..1087)
+    if 1007 <= uarfcn <= 1087:
+        return 5, "W5 (850 MHz)", round(670.1 + uarfcn * 0.2, 2)
     return None
 
 
@@ -241,7 +263,7 @@ def parse_cell_id_to_enb(cell_id_hex: str, rat: int) -> Tuple[Optional[int], Opt
             return None, None
     if val <= 0:
         return None, None
-    if rat == 7:  # LTE 28-bit ECI = 20-bit eNB + 8-bit sector
+    if rat in (7, 9, 14):  # LTE 28-bit ECI = 20-bit eNB + 8-bit sector
         return val >> 8, val & 0xFF
     if rat == 13:  # EN-DC (pode carregar 28-bit LTE ECI ou 36-bit NR NCI)
         if val > 0xFFFFFFF:
@@ -249,4 +271,6 @@ def parse_cell_id_to_enb(cell_id_hex: str, rat: int) -> Tuple[Optional[int], Opt
         return val >> 8, val & 0xFF
     if rat in (8, 10, 11, 12):  # NR 36-bit NCI (tipicamente 22..24 bits gNB, 12..14 bits sector)
         return val >> 12, val & 0xFFF
+    if rat in (2, 4, 5, 6) and val > 0xFFFF:  # UMTS 28-bit UC-ID = 12-bit RNC + 16-bit Cell ID
+        return val >> 16, val & 0xFFFF
     return val, None

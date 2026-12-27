@@ -17,6 +17,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableRow,
   TextField,
@@ -93,7 +94,7 @@ export const EsimLpacCard: React.FC<Props> = ({ disabled, onActiveChange, onProf
       if (job.state === 'error') notify(job.error, 'error');
       else if (job.kind === 'download') notify(t('esim.installed'), 'success');
       else {
-        const failed = job.result?.notifications.some((n) => !n.ok);
+        const failed = job.result?.notifications?.some((n) => !n.ok);
         notify(t(failed ? 'esim.sendPartial' : 'esim.sendDone'), failed ? 'warning' : 'success');
       }
       if (job.kind === 'download') onProfilesChanged();
@@ -291,6 +292,7 @@ export const EsimLpacCard: React.FC<Props> = ({ disabled, onActiveChange, onProf
               (reading.notifications.length === 0 ? (
                 <Typography variant="body2">{t('esim.noNotifications')}</Typography>
               ) : (
+                <TableContainer>
                 <Table size="small">
                   <TableHead>
                     <TableRow>
@@ -317,6 +319,7 @@ export const EsimLpacCard: React.FC<Props> = ({ disabled, onActiveChange, onProf
                     ))}
                   </TableBody>
                 </Table>
+                </TableContainer>
               ))}
           </Stack>
         </CardContent>

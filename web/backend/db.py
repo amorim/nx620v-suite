@@ -212,6 +212,7 @@ class AppDatabase:
                 "boot_cpu_governor": "",
                 "boot_hwnat_enabled": "",
                 "boot_eth_led": "",
+                "boot_master_led": "",
                 "last_router_uptime": "",
             }
             for k, v in defaults.items():

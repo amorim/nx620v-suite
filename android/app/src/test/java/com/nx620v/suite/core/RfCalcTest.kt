@@ -30,6 +30,14 @@ class RfCalcTest {
     }
 
     @Test
+    fun uarfcnLookupResolvesW5() {
+        val w5 = RfCalc.uarfcnToInfo(4379)
+        assertNotNull(w5)
+        assertEquals(5, w5!!.first.band)
+        assertEquals(875.8, w5.second, 0.05)
+    }
+
+    @Test
     fun epbsehBitmaskEncodeDecodeRoundTrip() {
         val lteHex = RfCalc.encodeEpbsehWords(RfCalc.SUPPORTED_LTE_BANDS, 2)
         assertEquals(RfCalc.DEFAULT_EPBSEH_LTE, lteHex)

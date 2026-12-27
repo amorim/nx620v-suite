@@ -11,6 +11,15 @@ data class LteBandInfo(
     val dlEarfcnHigh: Int,
 )
 
+data class UmtsBandInfo(
+    val band: Int,
+    val name: String,
+    val dlOffsetMhz: Double,
+    val uarfcnLow: Int,
+    val uarfcnHigh: Int,
+    val stepMhz: Double = 0.2,
+)
+
 data class NrBandInfo(
     val band: Int,
     val name: String,
@@ -72,6 +81,14 @@ object RfCalc {
         LteBandInfo(71, "B71 (600 MHz)", "FDD", 617.0, 68586, 68935),
     )
 
+    val UMTS_BANDS: List<UmtsBandInfo> = listOf(
+        UmtsBandInfo(1, "W1 (2100 MHz)", 0.0, 10562, 10838, 0.2),
+        UmtsBandInfo(2, "W2 (1900 MHz)", 0.0, 9662, 9938, 0.2),
+        UmtsBandInfo(4, "W4 (1700/2100 AWS)", 1805.0, 1537, 1738, 0.2),
+        UmtsBandInfo(5, "W5 (850 MHz)", 0.0, 4357, 4458, 0.2),
+        UmtsBandInfo(8, "W8 (900 MHz)", 340.0, 2937, 3088, 0.2),
+    )
+
     val NR_BANDS: List<NrBandInfo> = listOf(
         NrBandInfo(1, "n1 (2100 MHz)", 2110.0, 2170.0),
         NrBandInfo(2, "n2 (1900 MHz)", 1930.0, 1990.0),
@@ -118,6 +135,17 @@ object RfCalc {
         for (b in LTE_BANDS) {
             if (earfcn in b.dlEarfcnLow..b.dlEarfcnHigh) {
                 val freq = ((b.dlLowMhz + 0.1 * (earfcn - b.dlEarfcnLow)) * 100.0).roundToInt() / 100.0
+                return b to freq
+            }
+        }
+        return null
+    }
+
+    fun uarfcnToInfo(uarfcn: Int): Pair<UmtsBandInfo, Double>? {
+        if (uarfcn < 0) return null
+        for (b in UMTS_BANDS) {
+            if (uarfcn in b.uarfcnLow..b.uarfcnHigh) {
+                val freq = ((b.dlOffsetMhz + b.stepMhz * uarfcn) * 100.0).roundToInt() / 100.0
                 return b to freq
             }
         }
@@ -197,9 +225,10 @@ object RfCalc {
         val value = s.toLongOrNull(16) ?: s.toLongOrNull() ?: return null to null
         if (value <= 0L) return null to null
         return when (rat) {
-            7 -> (value shr 8) to (value and 0xFFL).toInt()
+            7, 9, 14 -> (value shr 8) to (value and 0xFFL).toInt()
             13 -> if (value > 0xFFFFFFFL) (value shr 12) to (value and 0xFFFL).toInt() else (value shr 8) to (value and 0xFFL).toInt()
             8, 10, 11, 12 -> (value shr 12) to (value and 0xFFFL).toInt()
+            2, 4, 5, 6 -> if (value > 0xFFFFL) (value shr 16) to (value and 0xFFFFL).toInt() else value to null
             else -> value to null
         }
     }

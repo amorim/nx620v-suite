@@ -26,6 +26,7 @@ from .rf_calc import (
     nrarfcn_to_bands,
     parse_cell_id_to_enb,
     plmn_to_operator,
+    uarfcn_to_info,
 )
 from .ssh_session import MP_CLNT_CLEANUP_SH, PersistentSSHBridge
 from .tplink_api import TPLinkGDPRClient
@@ -130,7 +131,7 @@ EDMFAPP_MOD_NAMES: Dict[int, str] = {
 
 def _parse_int(tok: str) -> Optional[int]:
     s = (tok or "").strip()
-    if s.lstrip("-").isdigit():
+    if re.fullmatch(r"-?\d+", s):
         return int(s)
     return None
 
@@ -141,12 +142,133 @@ def _is_valid_raw_metric(val: Optional[int]) -> bool:
 
 def _parse_float_metric(raw: Any) -> Optional[float]:
     s = str(raw if raw is not None else "").strip()
-    if not s or not s.lstrip("-").replace(".", "", 1).isdigit():
+    if not s or not re.fullmatch(r"-?\d+(?:\.\d+)?", s):
         return None
     v = float(s)
     if v in (255.0, 32767.0, -32768.0):
         return None
     return v
+
+
+def parse_physical_ethernet_ports(
+    phy_status_raw: str,
+    hw_bridge_raw: str = "",
+    eth1_state_raw: str = "",
+    ethtool_eth1_raw: str = "",
+) -> List[Dict[str, Any]]:
+    """Decodifica o estado real das 3 portas físicas do NX620v:
+    - LAN 1 / LAN 2 (switch Realtek RTL8367S via /proc/rtl8367s/phy_status + hw_bridge)
+    - 2.5G (PHY RTL8221B via /proc/mtketh/eth1_state ou fallback ethtool eth1)
+    Ignora o link interno CPU↔Switch (`eth0` / `EXT0`) que fica sempre 1000Mb/s Full.
+    """
+    ports_out: List[Dict[str, Any]] = []
+
+    # 1. Descobre portas UTP mapeadas a LANs físicas (group >= 0 em hw_bridge; fallback UTP1=eth0.3, UTP2=eth0.4)
+    active_utps: List[tuple[int, str]] = []
+    for ln in (hw_bridge_raw or "").splitlines():
+        m = re.search(r"port=(\d+)\s+dev=(\S+)\s+group=(-?\d+)", ln)
+        if m and int(m.group(3)) >= 0:
+            active_utps.append((int(m.group(1)), m.group(2)))
+    if not active_utps:
+        active_utps = [(1, "eth0.3"), (2, "eth0.4")]
+
+    phy_lines = [ln.strip().split() for ln in (phy_status_raw or "").splitlines() if ln.strip()]
+    links = phy_lines[0] if len(phy_lines) >= 1 else []
+    speeds = phy_lines[1] if len(phy_lines) >= 2 else []
+    duplexes = phy_lines[2] if len(phy_lines) >= 3 else []
+
+    for idx, (utp_idx, dev_name) in enumerate(active_utps, start=1):
+        up = utp_idx < len(links) and links[utp_idx] == "1"
+        spd_raw = speeds[utp_idx] if (up and utp_idx < len(speeds)) else None
+        dup_raw = duplexes[utp_idx] if (up and utp_idx < len(duplexes)) else None
+        speed_label: Optional[str] = None
+        speed_mbps: Optional[int] = None
+        if spd_raw:
+            su = spd_raw.upper()
+            if su == "1000M":
+                speed_label, speed_mbps = "1G", 1000
+            elif su == "100M":
+                speed_label, speed_mbps = "100M", 100
+            elif su == "10M":
+                speed_label, speed_mbps = "10M", 10
+            elif su == "2500M":
+                speed_label, speed_mbps = "2.5G", 2500
+            else:
+                speed_label = spd_raw
+        duplex_label = "Full" if dup_raw == "FD" else ("Half" if dup_raw == "HD" else None)
+        ports_out.append(
+            {
+                "id": f"lan{idx}",
+                "label": f"LAN {idx}",
+                "dev": dev_name,
+                "utp": utp_idx,
+                "max_speed": "1G",
+                "up": up,
+                "speed": f"{speed_mbps}Mb/s" if speed_mbps else None,
+                "speed_short": speed_label,
+                "speed_mbps": speed_mbps,
+                "duplex": duplex_label,
+            }
+        )
+
+    # 2. Porta 2.5G (eth1 — RTL8221B)
+    e1_up = False
+    e1_mbps: Optional[int] = None
+    e1_duplex: Optional[str] = None
+    if eth1_state_raw:
+        kv1: Dict[str, str] = {}
+        for ln in eth1_state_raw.splitlines():
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                kv1[k.strip().lower()] = v.strip()
+        e1_up = kv1.get("link") == "1"
+        if e1_up:
+            sp_s = kv1.get("speed", "")
+            if sp_s.isdigit() and int(sp_s) > 0:
+                e1_mbps = int(sp_s)
+            dp_s = kv1.get("duplex", "")
+            if dp_s == "1":
+                e1_duplex = "Full"
+            elif dp_s == "0":
+                e1_duplex = "Half"
+    elif ethtool_eth1_raw:
+        for ln in ethtool_eth1_raw.splitlines():
+            if "Link detected:" in ln:
+                e1_up = "yes" in ln.lower()
+            elif "Speed:" in ln:
+                m_sp = re.search(r"(\d+)", ln)
+                if m_sp:
+                    e1_mbps = int(m_sp.group(1))
+            elif "Duplex:" in ln and "unknown" not in ln.lower():
+                e1_duplex = ln.split(":", 1)[1].strip()
+        if not e1_up:
+            e1_mbps = None
+            e1_duplex = None
+
+    e1_short: Optional[str] = None
+    if e1_up and e1_mbps:
+        if e1_mbps >= 2500:
+            e1_short = "2.5G"
+        elif e1_mbps >= 1000:
+            e1_short = "1G"
+        else:
+            e1_short = f"{e1_mbps}M"
+
+    ports_out.append(
+        {
+            "id": "eth1",
+            "label": "2.5G",
+            "dev": "eth1",
+            "utp": None,
+            "max_speed": "2.5G",
+            "up": e1_up,
+            "speed": f"{e1_mbps}Mb/s" if (e1_up and e1_mbps) else None,
+            "speed_short": e1_short,
+            "speed_mbps": e1_mbps if e1_up else None,
+            "duplex": e1_duplex if e1_up else None,
+        }
+    )
+    return ports_out
 
 
 def parse_ecell(raw: str) -> List[Dict[str, Any]]:
@@ -250,7 +372,7 @@ def parse_ecell(raw: str) -> List[Dict[str, Any]]:
                 cand_rsrq = round(-43.0 + v7 * 0.5, 1)
                 if -43.0 <= cand_rsrq <= 20.0:
                     rsrq = cand_rsrq
-            if _is_valid_raw_metric(v11) and (v11 > 0 or rsrp is not None):
+            if _is_valid_raw_metric(v11) and v11 > 0:
                 cand_sinr = round(-23.0 + v11 * 0.5, 1)
                 if -23.0 <= cand_sinr <= 45.0:
                     sinr = cand_sinr
@@ -258,9 +380,11 @@ def parse_ecell(raw: str) -> List[Dict[str, Any]]:
                 freq_mhz, bands = nrarfcn_to_bands(arfcn)
                 band = "/".join(b.split()[0] for b in bands) if bands else "NR"
         elif rat in (0, 1, 2, 3, 4, 5, 6):
-            # 2G GSM / 3G WCDMA: extrai RSCP/RSSI apenas quando estiver em faixa física negativa plausível
+            # 2G GSM / 3G WCDMA/HSPA+: extrai RSCP/RSSI e Ec/No (3G) em faixa física plausível
             v6 = _parse_int(ch[6])
+            v7 = _parse_int(ch[7])
             v8 = _parse_int(ch[8])
+            v9 = _parse_int(ch[9])
             if _is_valid_raw_metric(v8) and v8 < 0:
                 cand = round(v8 / 4.0, 1)
                 if -130.0 <= cand <= -25.0:
@@ -269,7 +393,27 @@ def parse_ecell(raw: str) -> List[Dict[str, Any]]:
                 cand = float(-116 + v6 if rat in (2, 4, 5, 6) else -111 + v6)
                 if -125.0 <= cand <= -25.0:
                     rsrp = cand
-            band = "3G" if rat in (2, 4, 5, 6) else "2G"
+            if rat in (2, 4, 5, 6):
+                # 3G Ec/No: ch[9] em passos de 0.25 dB (ex.: -22 -> -5.5 dB) ou ch[7] (-24.5 + idx*0.5)
+                if _is_valid_raw_metric(v9) and v9 <= 0:
+                    cand_ecno = round(v9 / 4.0, 1)
+                    if -30.0 <= cand_ecno <= 0.0:
+                        rsrq = cand_ecno
+                elif _is_valid_raw_metric(v7) and 0 < v7 <= 49:
+                    cand_ecno = round(-24.5 + v7 * 0.5, 1)
+                    if -30.0 <= cand_ecno <= 0.0:
+                        rsrq = cand_ecno
+                if arfcn is not None:
+                    uinfo = uarfcn_to_info(arfcn)
+                    if uinfo:
+                        band = f"W{uinfo[0]}"
+                        freq_mhz = uinfo[2]
+                    else:
+                        band = "3G"
+                else:
+                    band = "3G"
+            else:
+                band = "2G"
 
         enb_id, sector_id = parse_cell_id_to_enb(cid, rat)
         plmn = format_plmn(mcc, mnc)
@@ -334,19 +478,19 @@ def parse_edmfapp_meas(raw: str) -> Dict[str, Dict[str, Any]]:
                 entry["ri"] = vals[5]
             if len(vals) > 8 and vals[8] is not None and 0 <= vals[8] <= 15:
                 entry["cqi"] = vals[8]
-            if len(vals) > 10 and vals[10] is not None and 0 <= vals[10] <= 127:
-                if vals[10] > 0 or entry.get("rsrp") is not None:
-                    cand = round(-23.0 + vals[10] * 0.5, 1)
-                    if -23.0 <= cand <= 45.0:
-                        entry["sinr"] = cand
-            if len(vals) > 11 and vals[11] is not None and -100 <= vals[11] <= 40:
-                entry["tx_pwr"] = vals[11]
+            if len(vals) > 10 and vals[10] is not None and 0 < vals[10] <= 127:
+                cand = round(-23.0 + vals[10] * 0.5, 1)
+                if -23.0 <= cand <= 45.0:
+                    entry["sinr"] = cand
+            # Nota: vals[11] em AT+EDMFAPP=6,10 NÃO é TX Power (reporta ~-71 dBm de RX);
+            # o TX Power real vem exclusivamente em AT+EDMFAPP=6,4 (vals[13]).
         else:
-            # +EDMFAPP: 6,10,"LTE PCC",seq,ri,rsrp_idx,rsrq_idx,sinr_raw,rssi
+            # +EDMFAPP: 6,10,"LTE PCC",seq,ri,rsrp_idx,rsrq_idx,sinr_idx,rssi
             # SCCs desativadas reportam sentinelas (1, -1, 7, -140)
             rssi_v = vals[5] if len(vals) > 5 else None
             rsrp_idx = vals[2] if len(vals) > 2 else None
             rsrq_idx = vals[3] if len(vals) > 3 else None
+            sinr_idx = vals[4] if len(vals) > 4 else None
             ri_v = vals[1] if len(vals) > 1 else None
             if ri_v is not None and 1 <= ri_v <= 4:
                 entry["ri"] = ri_v
@@ -356,7 +500,7 @@ def parse_edmfapp_meas(raw: str) -> Dict[str, Dict[str, Any]]:
             if not is_deactivated_sentinel:
                 if rssi_v is not None and -139 <= rssi_v <= -20:
                     entry["rssi"] = float(rssi_v)
-                if rsrp_idx is not None and 1 < rsrp_idx < 120:
+                if rsrp_idx is not None and 1 <= rsrp_idx < 120:
                     cand = float(-140 + rsrp_idx)
                     if -140.0 < cand <= -25.0:
                         entry["rsrp"] = cand
@@ -364,18 +508,68 @@ def parse_edmfapp_meas(raw: str) -> Dict[str, Dict[str, Any]]:
                     cand = round(-20.0 + rsrq_idx * 0.5, 1)
                     if -25.0 <= cand <= 0.0:
                         entry["rsrq"] = cand
+                if sinr_idx is not None and 0 <= sinr_idx <= 127 and entry.get("rsrp") is not None:
+                    cand_s = round(-20.0 + sinr_idx * 0.5, 1)
+                    if -20.0 <= cand_s <= 45.0:
+                        entry["sinr"] = cand_s
         meas[label] = entry
     return meas
 
 
 def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
-    """Parseia `AT+EDMFAPP=6,4` (CA PCC + SCCs LTE/NR) enriquecido com `AT+EDMFAPP=6,10`."""
+    """Parseia `AT+EDMFAPP=6,4` (CA PCC + SCCs LTE/NR e portadora 3G UMTS) enriquecido com `AT+EDMFAPP=6,10`."""
     meas_map = parse_edmfapp_meas(raw_meas)
     carriers: List[Dict[str, Any]] = []
     if raw_ca:
         for line in raw_ca.replace("\r", "").splitlines():
-            m = re.match(r'^\+EDMFAPP:\s*6,4,\s*"([^"]+)"\s*,(.*)$', line.strip())
+            s_line = line.strip()
+            m = re.match(r'^\+EDMFAPP:\s*6,4,\s*"([^"]+)"\s*,(.*)$', s_line)
             if not m:
+                # 3G UMTS retorna sem rótulo: `+EDMFAPP: 6,4,<band>,<psc>,<uarfcn>,0,0` (header tem 3 ints: `6,4,2,0,0`)
+                m3 = re.match(r"^\+EDMFAPP:\s*6,4,(\d+),(\d+),(\d+),(\d+),(\d+)$", s_line)
+                if m3:
+                    b3, psc3, uarfcn3 = int(m3.group(1)), int(m3.group(2)), int(m3.group(3))
+                    if 1 <= b3 <= 32 and 0 <= psc3 <= 511 and uarfcn3 >= 400:
+                        uinfo = uarfcn_to_info(uarfcn3)
+                        freq3 = uinfo[2] if uinfo else None
+                        carriers.append(
+                            {
+                                "label": "UMTS PCC",
+                                "role": "PCC",
+                                "tech": "UMTS",
+                                "rat": 2,
+                                "rat_name": "3G (WCDMA)",
+                                "is_pcc": True,
+                                "is_scc": False,
+                                "dl_state": 2,
+                                "ul_state": 2,
+                                "band_num": b3,
+                                "band": f"W{b3}",
+                                "pci": psc3,
+                                "arfcn": uarfcn3,
+                                "freq_mhz": freq3,
+                                "dl_bw_khz": 5000,
+                                "ul_bw_khz": 5000,
+                                "dl_bw_mhz": 5,
+                                "ul_bw_mhz": 5,
+                                "scs_khz": None,
+                                "rsrp": None,
+                                "rsrq": None,
+                                "sinr": None,
+                                "rssi": None,
+                                "cqi": None,
+                                "ri": None,
+                                "ul_ri": None,
+                                "dl_mod": None,
+                                "dl_mod_name": None,
+                                "ul_mod": None,
+                                "ul_mod_name": None,
+                                "dl_mcs": None,
+                                "ul_mcs": None,
+                                "dl_prb": None,
+                                "tx_pwr": None,
+                            }
+                        )
                 continue
             label = m.group(1).strip()
             up_lbl = label.upper()
@@ -397,13 +591,14 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
             cqi_ca: Optional[int] = None
             tx_pwr_ca: Optional[int] = None
             dl_prb: Optional[int] = None
+            scs_khz: Optional[int] = None
             if is_pcc:
                 if len(vals) < 5:
                     continue
                 band_num, pci, arfcn, dl_bw_code, ul_bw_code = vals[0], vals[1], vals[2], vals[3], vals[4]
                 dl_state = 2
                 ul_state = 2 if (ul_bw_code is not None and ul_bw_code in bw_table) else 0
-                if is_nr and len(vals) >= 13:
+                if len(vals) >= 13:
                     if vals[5] is not None and 1 <= vals[5] <= 4:
                         dl_rank = vals[5]
                     if vals[6] is not None and 1 <= vals[6] <= 4:
@@ -416,40 +611,36 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
                         ul_mcs = vals[11]
                     if vals[12] is not None and 0 <= vals[12] <= 31:
                         dl_mcs = vals[12]
-                    if len(vals) > 13 and vals[13] is not None and -50 <= vals[13] <= 35:
-                        tx_pwr_ca = vals[13]
-                    if len(vals) > 16 and vals[16] is not None and 0 <= vals[16] <= 15:
-                        cqi_ca = vals[16]
-                    if len(vals) > 18 and vals[18] is not None and 0 <= vals[18] <= 275:
-                        dl_prb = vals[18]
-                    scs_map = {0: 15, 1: 30, 2: 30, 3: 60, 4: 120}
-                    if vals[10] in (15, 30, 60, 120, 240):
-                        scs_khz = vals[10]
-                    elif vals[10] in scs_map:
-                        scs_khz = scs_map[vals[10]]
-                    else:
-                        scs_khz = None
-                else:
-                    if len(vals) >= 13:
-                        if vals[5] is not None and 1 <= vals[5] <= 4:
-                            dl_rank = vals[5]
-                        if vals[6] is not None and 1 <= vals[6] <= 4:
-                            ul_rank = vals[6]
-                        if vals[7] is not None and 0 <= vals[7] <= 4:
-                            ul_mod = vals[7]
-                        if vals[8] is not None and 0 <= vals[8] <= 4:
-                            dl_mod = vals[8]
-                        if vals[11] is not None and 0 <= vals[11] <= 31:
-                            ul_mcs = vals[11]
-                        if vals[12] is not None and 0 <= vals[12] <= 31:
-                            dl_mcs = vals[12]
-                    scs_khz = None
+                # TX Power (vals[13]), CQI (vals[16]) e DL PRB (vals[18]) existem tanto em NR PCC quanto em LTE PCC!
+                if len(vals) > 13 and vals[13] is not None and -50 <= vals[13] <= 35:
+                    tx_pwr_ca = vals[13]
+                if len(vals) > 16 and vals[16] is not None and 0 <= vals[16] <= 15:
+                    cqi_ca = vals[16]
+                if len(vals) > 18 and vals[18] is not None and 0 <= vals[18] <= 512:
+                    dl_prb = vals[18]
+                if is_nr:
+                    # Em NR PCC, vals[21] carrega a numerologia SCS 3GPP (µ: 0=15, 1=30, 2=60, 3=120, 4=240 kHz)
+                    # e vals[10] NÃO é SCS (varia entre 2 e 4 na mesma banda n78).
+                    # Aceita vals[21] (numerologia µ) ou kHz explícito, sempre validando FR1 (<=60) vs FR2 (>=60).
+                    mu_map = {0: 15, 1: 30, 2: 60, 3: 120, 4: 240}
+                    cand_scs: Optional[int] = None
+                    if len(vals) > 21 and vals[21] is not None and vals[21] != 255:
+                        if vals[21] in (15, 30, 60, 120, 240):
+                            cand_scs = vals[21]
+                        elif vals[21] in mu_map:
+                            cand_scs = mu_map[vals[21]]
+                    elif len(vals) > 10 and vals[10] in (15, 30, 60, 120, 240):
+                        cand_scs = vals[10]
+                    if cand_scs is not None and band_num is not None:
+                        if band_num < 257 and cand_scs in (15, 30, 60):
+                            scs_khz = cand_scs
+                        elif band_num >= 257 and cand_scs in (60, 120, 240):
+                            scs_khz = cand_scs
             else:
                 if len(vals) < 7:
                     continue
                 dl_state, ul_state = vals[0], vals[1]
                 band_num, pci, arfcn, dl_bw_code, ul_bw_code = vals[2], vals[3], vals[4], vals[5], vals[6]
-                scs_khz = None
                 if (dl_state in (0, None)) and (ul_state in (0, None)):
                     continue
 
@@ -514,19 +705,21 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
                     "dl_mcs": dl_mcs,
                     "ul_mcs": ul_mcs,
                     "dl_prb": dl_prb,
-                    "tx_pwr": tx_pwr_ca if tx_pwr_ca is not None else m_info.get("tx_pwr"),
+                    "tx_pwr": tx_pwr_ca,
                 }
             )
 
     lte_c = [c for c in carriers if c["tech"] == "LTE"]
     nr_c = [c for c in carriers if c["tech"] == "NR"]
+    umts_c = [c for c in carriers if c["tech"] == "UMTS"]
     lte_combo = "+".join(c["band"] for c in lte_c)
     nr_combo = "+".join(c["band"] for c in nr_c)
+    umts_combo = "+".join(c["band"] for c in umts_c)
     is_endc = bool(lte_c and nr_c)
     if is_endc:
         combo = f"{lte_combo} + {nr_combo}"
     else:
-        combo = lte_combo or nr_combo
+        combo = lte_combo or nr_combo or umts_combo
 
     dl_sum = sum(float(c["dl_bw_mhz"]) for c in carriers if c.get("dl_bw_mhz") is not None)
     ul_sum = sum(float(c["ul_bw_mhz"]) for c in carriers if c.get("ul_bw_mhz") is not None)
@@ -534,6 +727,10 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
     total_ul_bw_mhz: Optional[float] = (int(ul_sum) if ul_sum.is_integer() else round(ul_sum, 1)) if ul_sum > 0 else None
 
     pcc_primary = next((c for c in carriers if c["is_pcc"]), carriers[0] if carriers else None)
+    # Em EN-DC (5G NSA), prioriza o NR PCC como referência de RF/Modulação/Rank no topo (em vez da âncora LTE)
+    rf_ref = next((c for c in carriers if c["is_pcc"] and c["tech"] == "NR"), pcc_primary)
+    lte_anchor = next((c for c in carriers if c["is_pcc"] and c["tech"] == "LTE"), None) if is_endc else None
+
     summary_parts = []
     for c in carriers:
         bw_txt = f"({c['dl_bw_mhz']}M)" if c.get("dl_bw_mhz") is not None else ""
@@ -557,18 +754,33 @@ def parse_edmfapp_ca(raw_ca: str, raw_meas: str = "") -> Dict[str, Any]:
         "total_dl_bw_mhz": total_dl_bw_mhz,
         "total_ul_bw_mhz": total_ul_bw_mhz,
         "summary": summary_text,
-        "cqi": pcc_primary.get("cqi") if pcc_primary else None,
-        "ri": pcc_primary.get("ri") if pcc_primary else None,
-        "ul_ri": pcc_primary.get("ul_ri") if pcc_primary else None,
-        "dl_mod": pcc_primary.get("dl_mod") if pcc_primary else None,
-        "dl_mod_name": pcc_primary.get("dl_mod_name") if pcc_primary else None,
-        "ul_mod": pcc_primary.get("ul_mod") if pcc_primary else None,
-        "ul_mod_name": pcc_primary.get("ul_mod_name") if pcc_primary else None,
-        "dl_mcs": pcc_primary.get("dl_mcs") if pcc_primary else None,
-        "ul_mcs": pcc_primary.get("ul_mcs") if pcc_primary else None,
-        "dl_prb": pcc_primary.get("dl_prb") if pcc_primary else None,
-        "tx_pwr": pcc_primary.get("tx_pwr") if pcc_primary else None,
-        "scs_khz": pcc_primary.get("scs_khz") if pcc_primary else None,
+        "rf_band": rf_ref.get("band") if rf_ref else None,
+        "rf_tech": rf_ref.get("tech") if rf_ref else None,
+        "rf_pci": rf_ref.get("pci") if rf_ref else None,
+        "rf_arfcn": rf_ref.get("arfcn") if rf_ref else None,
+        "rf_bw_mhz": rf_ref.get("dl_bw_mhz") if rf_ref else None,
+        "rf_rsrp": rf_ref.get("rsrp") if rf_ref else None,
+        "rf_rsrq": rf_ref.get("rsrq") if rf_ref else None,
+        "rf_sinr": rf_ref.get("sinr") if rf_ref else None,
+        "anchor_band": lte_anchor.get("band") if lte_anchor else None,
+        "anchor_bw_mhz": lte_anchor.get("dl_bw_mhz") if lte_anchor else None,
+        "anchor_pci": lte_anchor.get("pci") if lte_anchor else None,
+        "anchor_arfcn": lte_anchor.get("arfcn") if lte_anchor else None,
+        "anchor_rsrp": lte_anchor.get("rsrp") if lte_anchor else None,
+        "anchor_rsrq": lte_anchor.get("rsrq") if lte_anchor else None,
+        "anchor_sinr": lte_anchor.get("sinr") if lte_anchor else None,
+        "cqi": rf_ref.get("cqi") if rf_ref else None,
+        "ri": rf_ref.get("ri") if rf_ref else None,
+        "ul_ri": rf_ref.get("ul_ri") if rf_ref else None,
+        "dl_mod": rf_ref.get("dl_mod") if rf_ref else None,
+        "dl_mod_name": rf_ref.get("dl_mod_name") if rf_ref else None,
+        "ul_mod": rf_ref.get("ul_mod") if rf_ref else None,
+        "ul_mod_name": rf_ref.get("ul_mod_name") if rf_ref else None,
+        "dl_mcs": rf_ref.get("dl_mcs") if rf_ref else None,
+        "ul_mcs": rf_ref.get("ul_mcs") if rf_ref else None,
+        "dl_prb": rf_ref.get("dl_prb") if rf_ref else None,
+        "tx_pwr": rf_ref.get("tx_pwr") if rf_ref else None,
+        "scs_khz": rf_ref.get("scs_khz") if rf_ref else None,
         "carriers": carriers,
         "source": "edmfapp" if carriers else "none",
     }
@@ -765,6 +977,7 @@ class ModemService:
         }
         self._cached_extra_rf: Dict[str, Any] = {}
         self._cached_device_ssh: Dict[str, Any] = {}
+        self._cached_eth_ports: List[Dict[str, Any]] = []
         self._prev_cpu: Optional[tuple[int, int]] = None
         self._prev_net: Optional[tuple[float, int, int]] = None
 
@@ -824,6 +1037,9 @@ class ModemService:
                         'echo "__B_MDOG__"; _p=$(pidof mobiledog 2>/dev/null | awk \'{print $1}\'); if [ -n "$_p" ]; then _st=$(awk \'{print $3}\' /proc/$_p/stat 2>/dev/null || echo "?"); echo "$_p:$_st"; fi',
                         'echo "__B_SYS__"; _cpu=""; read -r _cpu < /proc/stat 2>/dev/null; echo "$_cpu"; grep -E "^(MemTotal|MemFree|MemAvailable|Buffers|Cached):" /proc/meminfo; grep -E "ccmni[0-9]+:" /proc/net/dev 2>/dev/null || true; _ck=""; _cg=""; read -r _ck < /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null; read -r _cg < /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null; echo "CPU_KHZ:$_ck"; echo "CPU_GOV:$_cg"; echo "CT_CNT:$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)"; echo "CT_MAX:$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null)"',
                         'echo "__B_PORTS__"; for _p in eth0 eth1 ra0 rai0 ccmni2 ccmni3; do _o=""; _c=""; _f=""; read -r _o < "/sys/class/net/$_p/operstate" 2>/dev/null; read -r _c < "/sys/class/net/$_p/carrier" 2>/dev/null; read -r _f < "/sys/class/net/$_p/flags" 2>/dev/null; echo "$_p:$_o:$_c:$_f"; done',
+                        'echo "__B_ETHPHY__"; cat /proc/rtl8367s/phy_status 2>/dev/null || true',
+                        'echo "__B_ETHBR__"; cat /proc/rtl8367s/hw_bridge 2>/dev/null || true',
+                        'echo "__B_ETH1__"; cat /proc/mtketh/eth1_state 2>/dev/null || true',
                     ]
                 )
             if include_thermals:
@@ -832,7 +1048,8 @@ class ModemService:
                 )
             if include_throttling:
                 shell_parts.append(
-                    'echo "__B_THROT__"; for _c in /sys/class/thermal/cooling_device*; do [ -d "$_c" ] || continue; _t=""; _cs=""; _ms=""; read -r _t < "$_c/type" 2>/dev/null; read -r _cs < "$_c/cur_state" 2>/dev/null; read -r _ms < "$_c/max_state" 2>/dev/null; echo "${_c##*/}:$_t:$_cs:$_ms"; done; _hw=""; _cm=""; read -r _hw < /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null; read -r _cm < /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null; echo "CPU_MAX_HW:$_hw"; echo "CPU_MAX_CUR:$_cm"'
+                    'echo "__B_THROT__"; for _c in /sys/class/thermal/cooling_device*; do [ -d "$_c" ] || continue; _t=""; _cs=""; _ms=""; read -r _t < "$_c/type" 2>/dev/null; read -r _cs < "$_c/cur_state" 2>/dev/null; read -r _ms < "$_c/max_state" 2>/dev/null; echo "${_c##*/}:$_t:$_cs:$_ms"; done; _hw=""; _cm=""; read -r _hw < /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null; read -r _cm < /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null; echo "CPU_MAX_HW:$_hw"; echo "CPU_MAX_CUR:$_cm"; '
+                    'echo "__B_TRIPS__"; for _z in /sys/class/thermal/thermal_zone*; do [ -d "$_z" ] || continue; _t=""; read -r _t < "$_z/type" 2>/dev/null; for _tp in "$_z"/trip_point_*_temp; do [ -r "$_tp" ] || continue; _v=""; _ty=""; read -r _v < "$_tp" 2>/dev/null; read -r _ty < "${_tp%_temp}_type" 2>/dev/null; echo "$_t:${_ty}:$_v"; done; done'
                 )
             if include_wifi:
                 # Só executa `iwpriv stat` / `iwconfig` nos rádios que estiverem efetivamente UP
@@ -860,6 +1077,7 @@ class ModemService:
                 shell_parts.extend(
                     [
                         'echo "__B_ERAT__"; /usr/sbin/mobile_cli send_at_cmd "AT+ERAT?"',
+                        'echo "__B_E5GOPT__"; /usr/sbin/mobile_cli send_at_cmd "AT+E5GOPT?"',
                         'echo "__B_LCK__"; /usr/sbin/mobile_cli send_at_cmd "AT+EMMCHLCK?"',
                         'echo "__B_CEREG__"; /usr/sbin/mobile_cli send_at_cmd "AT+CEREG?"',
                         'echo "__B_C5G__"; /usr/sbin/mobile_cli send_at_cmd "AT+C5GREG?"',
@@ -928,6 +1146,12 @@ class ModemService:
                     if m_rat.group(3) is not None:
                         self._cached_at["rat_pref"] = int(m_rat.group(3))
 
+                e5gopt_raw = sec("E5GOPT")
+                m_e5g = re.search(r"\+E5GOPT:\s*(\d+)", e5gopt_raw)
+                if m_e5g:
+                    at_got_any = True
+                    self._cached_at["e5g_opt"] = int(m_e5g.group(1))
+
                 cereg_raw = sec("CEREG")
                 c5g_raw = sec("C5G")
                 lck_raw = sec("LCK")
@@ -946,9 +1170,10 @@ class ModemService:
                     at_got_any = True
                     self._cached_at["reg_5g"] = int(m_r5.group(1))
 
-                if lck_raw:
+                if "+EMMCHLCK:" in lck_raw:
                     at_got_any = True
-                    lock_state: Dict[str, Any] = {"enabled": False, "raw": lck_raw.splitlines()[0]}
+                    lck_line = next((ln for ln in lck_raw.splitlines() if "+EMMCHLCK:" in ln), lck_raw.splitlines()[0])
+                    lock_state: Dict[str, Any] = {"enabled": False, "raw": lck_line}
                     m_lck = re.search(r"\+EMMCHLCK:\s*1,(\d+),(\d+),(\d+),(\d*)(?:,(\d+))?", lck_raw)
                     if m_lck:
                         lock_state = {
@@ -1046,7 +1271,7 @@ class ModemService:
             else:
                 wan_iface = next((k for k, v in if_ips.items() if v["ipv4"]), "")
                 if not wan_iface:
-                    wan_iface = next(iter(if_ips.keys()), "ccmni2")
+                    wan_iface = next(iter(if_ips.keys()), "")
 
             ipv4 = (if_ips.get(wan_iface) or {}).get("ipv4", "")
             ipv6 = (if_ips.get(wan_iface) or {}).get("ipv6", "")
@@ -1182,7 +1407,7 @@ class ModemService:
             else:
                 self._prev_net = None
 
-            # Parse portas físicas
+            # Parse portas físicas (incluindo estado real das 3 portas Ethernet via RTL8367S + mtketh)
             ports_raw = sec("PORTS", clean_at=False) if include_sys_net else ""
             ports: Dict[str, Dict[str, Any]] = {}
             for ln in ports_raw.splitlines():
@@ -1192,6 +1417,26 @@ class ModemService:
                     car_p = p[2].strip()
                     fl_p = p[3].strip() if len(p) >= 4 else ""
                     ports[p[0].strip()] = {"state": st_p, "up": _is_net_port_up(st_p, car_p, fl_p)}
+
+            if include_sys_net:
+                eth_ports = parse_physical_ethernet_ports(
+                    sec("ETHPHY", clean_at=False),
+                    sec("ETHBR", clean_at=False),
+                    sec("ETH1", clean_at=False),
+                )
+                self._cached_eth_ports = eth_ports
+            else:
+                eth_ports = [dict(ep) for ep in self._cached_eth_ports]
+
+            if eth_ports:
+                lan_ports = [ep for ep in eth_ports if ep.get("id") in ("lan1", "lan2")]
+                eth1_port = next((ep for ep in eth_ports if ep.get("id") == "eth1"), None)
+                if lan_ports:
+                    lan_up = any(bool(ep.get("up")) for ep in lan_ports)
+                    ports["eth0"] = {"state": "up" if lan_up else "down", "up": lan_up}
+                if eth1_port is not None:
+                    e1_up = bool(eth1_port.get("up"))
+                    ports["eth1"] = {"state": "up" if e1_up else "down", "up": e1_up}
 
             wports: Dict[str, Dict[str, Any]] = {}
             if include_wifi:
@@ -1279,9 +1524,17 @@ class ModemService:
                     m_bba = re.search(r"BBA Platform version:\s*(\S+)", dev_raw)
                     if m_bba:
                         bba_ver = f"BBA {m_bba.group(1)}"
+                    model_s = ""
+                    m_mod = re.search(r"(?:Product|Model|DeviceModel|Hardware)\s*[:=]\s*([^\r\n]+)", dev_raw, re.I)
+                    if m_mod:
+                        model_s = m_mod.group(1).strip()
+                    sw_s = ""
+                    m_sw = re.search(r"(?:SoftwareVersion|Firmware|SoftVer)\s*[:=]\s*([^\r\n]+)", dev_raw, re.I)
+                    if m_sw:
+                        sw_s = m_sw.group(1).strip()
                     self._cached_device_ssh = {
-                        "X_TP_DeviceModel": "NX620v",
-                        "softwareVersion": bba_ver or "RG500L-EU",
+                        "X_TP_DeviceModel": model_s or "NX620v",
+                        "softwareVersion": sw_s or bba_ver,
                     }
 
             fan_tpled_raw = sec("FAN", clean_at=False)
@@ -1348,16 +1601,30 @@ class ModemService:
                 if cpu_capped and not any(d["type"] == "thermal-cpufreq-0" and d["active"] for d in cdevs):
                     active_devs.append(f"CPU Cap ({cpu_scaling_max_mhz}/{cpu_hw_max_mhz} MHz)")
 
+                trips_raw = sec("TRIPS", clean_at=False)
+                sysfs_trips: Dict[str, List[Dict[str, Any]]] = {}
+                for tln in trips_raw.splitlines():
+                    tparts = tln.split(":")
+                    if len(tparts) >= 3:
+                        zt, tty, ttemp = tparts[0].strip(), tparts[1].strip(), tparts[2].strip()
+                        if zt and ttemp.lstrip("-").isdigit():
+                            c_trip = round(int(ttemp) / 1000.0, 1)
+                            if 30.0 <= c_trip <= 140.0:
+                                sysfs_trips.setdefault(zt, []).append({"type": tty, "temp_c": c_trip})
+
                 trm_warnings: List[str] = []
-                for sensor_key, label_txt, limit_c in (
+                for sensor_key, label_txt, fallback_limit_c in (
                     ("soc_dram_ntc", "soc_dram", 75.0),
                     ("ltepa_ntc", "ltepa", 77.0),
                     ("nrpa_ntc", "nrpa", 77.0),
                     ("soc_max", "soc_max", 85.0),
                 ):
+                    z_trips = [t["temp_c"] for t in sysfs_trips.get(sensor_key, []) if t.get("type") in ("passive", "active", "hot")]
+                    limit_c = min(z_trips) - 10.0 if z_trips else fallback_limit_c
+                    limit_c = max(65.0, min(fallback_limit_c, limit_c))
                     s_val = thermals.get(sensor_key)
                     if s_val is not None and s_val >= limit_c:
-                        trm_warnings.append(f"{label_txt} {s_val}°C >= {int(limit_c)}°C")
+                        trm_warnings.append(f"{label_txt} {s_val}°C >= {int(round(limit_c))}°C")
 
                 if not cdevs and not active_devs and not trm_warnings:
                     throt_state = "unknown"
@@ -1378,6 +1645,7 @@ class ModemService:
                     "cpu_hw_max_mhz": cpu_hw_max_mhz,
                     "cpu_scaling_max_mhz": cpu_scaling_max_mhz,
                     "cpu_capped": cpu_capped,
+                    "trips": sysfs_trips,
                     "devices": cdevs,
                 }
                 self._cached_throttling = throttling
@@ -1431,21 +1699,33 @@ class ModemService:
 
                 extra_ca_rows: List[Dict[str, Any]] = []
                 for car in ca_carriers:
-                    car_is_nr = car["tech"] == "NR"
+                    car_tech = car["tech"]
+                    car_is_nr = car_tech == "NR"
+                    car_is_umts = car_tech == "UMTS"
                     matched_ecell = None
                     if car["is_pcc"]:
+                        same_tech_serving: List[Dict[str, Any]] = []
                         for ec in cells:
-                            ec_is_nr = ec.get("rat") in (8, 10, 11, 12) or (
-                                ec.get("rat") == 13 and (ec.get("arfcn") or 0) >= 100000
+                            ec_rat = ec.get("rat")
+                            ec_is_nr = ec_rat in (8, 10, 11, 12) or (
+                                ec_rat == 13 and (ec.get("arfcn") or 0) >= 100000
                             )
-                            if ec.get("is_serving") and ec_is_nr == car_is_nr:
+                            ec_is_umts = ec_rat in (2, 4, 5, 6)
+                            tech_ok = (
+                                (car_is_nr and ec_is_nr)
+                                or (car_is_umts and ec_is_umts)
+                                or (not car_is_nr and not car_is_umts and not ec_is_nr and not ec_is_umts)
+                            )
+                            if ec.get("is_serving") and tech_ok:
+                                same_tech_serving.append(ec)
                                 if (
                                     (car.get("pci") is not None and ec.get("pci") == car.get("pci"))
                                     or (car.get("arfcn") is not None and ec.get("arfcn") == car.get("arfcn"))
-                                    or True
                                 ):
                                     matched_ecell = ec
                                     break
+                        if matched_ecell is None and same_tech_serving:
+                            matched_ecell = same_tech_serving[0]
                     if matched_ecell is not None:
                         matched_ecell["ca_role"] = "NR PCC" if (ca_info.get("is_endc") and car_is_nr) else "PCC"
                         matched_ecell["is_scc"] = False
@@ -1453,6 +1733,7 @@ class ModemService:
                         matched_ecell["ul_bw_mhz"] = car.get("ul_bw_mhz")
                         matched_ecell["cqi"] = car.get("cqi")
                         matched_ecell["ri"] = car.get("ri")
+                        matched_ecell["ul_ri"] = car.get("ul_ri")
                         matched_ecell["dl_mod"] = car.get("dl_mod")
                         matched_ecell["dl_mod_name"] = car.get("dl_mod_name")
                         matched_ecell["ul_mod"] = car.get("ul_mod")
@@ -1462,8 +1743,10 @@ class ModemService:
                         matched_ecell["dl_prb"] = car.get("dl_prb")
                         matched_ecell["tx_pwr"] = car.get("tx_pwr")
                         matched_ecell["scs_khz"] = car.get("scs_khz")
-                        if matched_ecell.get("band") in ("-", "", None, "NR") or "/" in str(matched_ecell.get("band") or ""):
+                        if matched_ecell.get("band") in ("-", "", None, "NR", "3G") or "/" in str(matched_ecell.get("band") or ""):
                             matched_ecell["band"] = car["band"]
+                        if matched_ecell.get("freq_mhz") is None and car.get("freq_mhz") is not None:
+                            matched_ecell["freq_mhz"] = car["freq_mhz"]
                         if matched_ecell.get("rsrp") is None and car.get("rsrp") is not None:
                             matched_ecell["rsrp"] = car["rsrp"]
                         if matched_ecell.get("rsrq") is None and car.get("rsrq") is not None:
@@ -1504,6 +1787,14 @@ class ModemService:
                                 "sinr": car.get("sinr"),
                                 "cqi": car.get("cqi"),
                                 "ri": car.get("ri"),
+                                "ul_ri": car.get("ul_ri"),
+                                "dl_mod": car.get("dl_mod"),
+                                "dl_mod_name": car.get("dl_mod_name"),
+                                "ul_mod": car.get("ul_mod"),
+                                "ul_mod_name": car.get("ul_mod_name"),
+                                "dl_mcs": car.get("dl_mcs"),
+                                "ul_mcs": car.get("ul_mcs"),
+                                "dl_prb": car.get("dl_prb"),
                                 "tx_pwr": car.get("tx_pwr"),
                                 "signal_source": "edmfapp",
                             }
@@ -1554,6 +1845,34 @@ class ModemService:
 
             at_stale = bool(self._at_updated_at > 0 and (ts - self._at_updated_at) > 45.0)
 
+            # Badge de tecnologia limpa e fiel ao estado real (5G SA / 5G NSA (EN-DC) / 4G+ CA / 4G LTE / 3G / 2G)
+            is_endc_now = bool(ca_info.get("is_endc")) or (rat_active == 13) or (serving is not None and serving.get("rat") == 13)
+            has_nr_now = bool(ca_info.get("nr_combo")) or (rat_active in (8, 10, 11, 12)) or (serving is not None and serving.get("rat") in (8, 10, 11, 12))
+            has_lte_now = bool(ca_info.get("lte_combo")) or (rat_active in (7, 9, 14)) or (serving is not None and serving.get("rat") in (7, 9, 14))
+            has_3g_now = bool(ca_info.get("umts_combo")) or (rat_active in (2, 4, 5, 6)) or (serving is not None and serving.get("rat") in (2, 4, 5, 6))
+            has_2g_now = (rat_active in (0, 1, 3)) or (serving is not None and serving.get("rat") in (0, 1, 3))
+            if is_endc_now:
+                tech_badge = "5G NSA (EN-DC)"
+            elif has_nr_now:
+                tech_badge = "5G SA"
+            elif has_lte_now:
+                tech_badge = "4G+ CA" if (ca_info.get("carrier_count") or 0) > 1 else "4G LTE"
+            elif has_3g_now:
+                if rat_active == 6:
+                    tech_badge = "3G HSPA+"
+                elif rat_active == 4:
+                    tech_badge = "3G HSDPA"
+                elif rat_active == 5:
+                    tech_badge = "3G HSUPA"
+                else:
+                    tech_badge = "3G WCDMA"
+            elif has_2g_now:
+                tech_badge = "2G EDGE" if rat_active == 3 else "2G GSM"
+            else:
+                tech_badge = ACTIVE_RAT_NAMES.get(rat_active, "Sem serviço") if rat_active is not None else "--"
+
+            e5g_sa_enabled: Optional[bool] = (e5g_opt in (3, 7)) if e5g_opt is not None else None
+
             # Monta payload `web` compatível usando dados SSH quando não há snapshot HTTP (zero login em 192.168.1.1!)
             web_compat: Dict[str, Any] = dict(self._cached_web)
             dev_compat = dict(web_compat.get("device") or self._cached_device_ssh or {})
@@ -1572,12 +1891,14 @@ class ModemService:
                 "connected_ssh": self.ssh.connected,
                 "at_updated_at": self._at_updated_at or None,
                 "at_stale": at_stale,
+                "tech_badge": tech_badge,
                 "rat_active": rat_active,
                 "rat_active_name": ACTIVE_RAT_NAMES.get(rat_active, f"RAT({rat_active})") if rat_active is not None else "?",
                 "rat_pref": rat_pref,
                 "rat_pref_name": ERAT_PREF_NAMES.get(rat_pref, str(rat_pref)) if rat_pref is not None else "?",
                 "e5g_opt": e5g_opt,
                 "e5g_opt_name": E5GOPT_NAMES.get(e5g_opt, str(e5g_opt)) if e5g_opt is not None else "?",
+                "e5g_sa_enabled": e5g_sa_enabled,
                 "reg_4g": reg_4g,
                 "reg_5g": reg_5g,
                 "cereg_raw": cereg_raw,
@@ -1612,6 +1933,7 @@ class ModemService:
                     "rx_bytes": rx_bytes,
                     "tx_bytes": tx_bytes,
                     "ports": ports,
+                    "eth_ports": eth_ports,
                 },
                 "wifi_live": {"ra0": w2, "rai0": w5},
                 "wifi_radios": ssh_wifi_radios,
@@ -1745,11 +2067,71 @@ class ModemService:
         self._last_at_ts = 0.0
         return {"at": outs, "web": web_out}
 
-    def set_5g_opt(self, opt: str) -> str:
+    def set_5g_opt(self, opt: str, cycle: bool = False) -> Dict[str, Any]:
         key = (opt or "").strip().lower()
         if key not in E5GOPT_CODES:
             raise ValueError(f"Opção 5G inválida: {opt}. Use: off, sa, nsa ou both.")
-        return self.ssh.at(f"AT+E5GOPT={E5GOPT_CODES[key]}")
+        code = E5GOPT_CODES[key]
+        cmds = [f"AT+E5GOPT={code}"]
+        sleeps: Dict[int, float] = {}
+        if cycle:
+            cmds.extend(["AT+CFUN=4", "AT+CFUN=1"])
+            sleeps[1] = 1.5
+        cmds.append("AT+E5GOPT?")
+        outs = self.ssh.at_batch(cmds, sleep_after=sleeps)
+        m_v = re.search(r"\+E5GOPT:\s*(\d+)", outs[-1] if outs else "")
+        e5g_val = int(m_v.group(1)) if m_v else code
+        with self._lock:
+            self._cached_at["e5g_opt"] = e5g_val
+            self._last_at_ts = 0.0
+        return {
+            "ok": True,
+            "e5g_opt": e5g_val,
+            "e5g_sa_enabled": e5g_val in (3, 7),
+            "resp": outs[0] if outs else "",
+            "verify": outs[-1] if outs else "",
+        }
+
+    def set_5g_sa_enabled(self, enabled: bool, cycle: bool = True) -> Dict[str, Any]:
+        """Ativa (AT+E5GOPT=7, SA+NSA) ou desativa (AT+E5GOPT=5, NSA) o 5G Standalone.
+        Ao desativar SA estando em RAT=15 (5G Only), ajusta automaticamente para ERAT=19 (5G+4G)
+        para permitir âncora LTE em EN-DC."""
+        target_opt = 7 if enabled else 5
+        cur_rat_raw = self.ssh.at("AT+ERAT?", retry=True)
+        m_rat = re.search(r"\+ERAT:\s*\d+,\s*\d+,\s*(\d+)", cur_rat_raw)
+        cur_pref = int(m_rat.group(1)) if m_rat else self._cached_at.get("rat_pref")
+        switched_rat_from_15 = False
+
+        cmds: List[str] = [f"AT+E5GOPT={target_opt}"]
+        sleeps: Dict[int, float] = {}
+        if not enabled and cur_pref == 15:
+            cmds.append("AT+ERAT=19")
+            switched_rat_from_15 = True
+        if cycle:
+            cfun4_idx = len(cmds)
+            cmds.extend(["AT+CFUN=4", "AT+CFUN=1"])
+            sleeps[cfun4_idx] = 1.5
+        cmds.extend(["AT+E5GOPT?", "AT+ERAT?"])
+
+        outs = self.ssh.at_batch(cmds, sleep_after=sleeps)
+        m_e5g = re.search(r"\+E5GOPT:\s*(\d+)", outs[-2] if len(outs) >= 2 else "")
+        m_new_rat = re.search(r"\+ERAT:\s*(\d+)(?:,\s*(\d+))?(?:,\s*(\d+))?", outs[-1] if outs else "")
+        e5g_val = int(m_e5g.group(1)) if m_e5g else target_opt
+        with self._lock:
+            self._cached_at["e5g_opt"] = e5g_val
+            if m_new_rat:
+                self._cached_at["rat_active"] = int(m_new_rat.group(1))
+                if m_new_rat.group(3) is not None:
+                    self._cached_at["rat_pref"] = int(m_new_rat.group(3))
+            self._last_at_ts = 0.0
+        return {
+            "ok": True,
+            "e5g_sa_enabled": e5g_val in (3, 7),
+            "e5g_opt": e5g_val,
+            "e5g_opt_name": E5GOPT_NAMES.get(e5g_val, str(e5g_val)),
+            "switched_rat_to_5g4g": switched_rat_from_15,
+            "at_outputs": outs,
+        }
 
     def set_epratl(self, enable: bool, rat: Optional[int] = None) -> str:
         if enable and rat is not None:

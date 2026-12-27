@@ -551,7 +551,10 @@ def _diag_parse_stat(raw: str) -> Dict[str, Any]:
         elif "Channel Utilization" in ln:
             m = re.search(r"=\s*(\d+)", ln)
             if m:
-                out["channel_util_pct"] = int(m.group(1))
+                # mt_wifi get_channel_utilization() usa escala IEEE 802.11 QBSS Load 0..255
+                raw_u = int(m.group(1))
+                out["channel_util_raw"] = raw_u
+                out["channel_util_pct"] = round(min(255, max(0, raw_u)) * 100.0 / 255.0)
     return out
 
 
@@ -783,7 +786,12 @@ class _ModemSSHBridgeAdapter:
         return None
 
     def get_credentials(self) -> tuple[str, str, str, int]:
-        return (self._modem.host, self._modem.user, self._modem.password, int(getattr(self._modem, "port", 22) or 22))
+        return (
+            self._modem.host,
+            self._modem.ssh_user,
+            self._modem.ssh_password,
+            int(getattr(self._modem, "ssh_port", 22) or 22),
+        )
 
     def run_shell(self, command: str, timeout: float = 20.0, retry: bool = False) -> str:
         return self._modem.run_shell([command], timeout=timeout)
@@ -1406,6 +1414,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_5g = sub.add_parser("set-5g-opt", help="Define opção 5G SA/NSA via AT+E5GOPT")
     p_5g.add_argument("opt", choices=sorted(E5GOPT_CODES.keys()), help="both(7), sa(3), nsa(5), off(1)")
 
+    p_5gsa = sub.add_parser("5g-sa", help="Liga ou desliga 5G Standalone (ON=SA+NSA, OFF=NSA)")
+    p_5gsa.add_argument("state", choices=["on", "off"], help="on (AT+E5GOPT=7) ou off (AT+E5GOPT=5)")
+    p_5gsa.add_argument("--no-cycle", action="store_true", help="Não ciclar CFUN 4->1 após aplicar")
+
     p_un = sub.add_parser("unlock", help="Remove todos os locks de célula/EARFCN e restaura bandas de fábrica")
     p_un.add_argument("--rat", choices=sorted(RAT_CODES.keys()), default=None, help="RAT opcional após destravar (ex.: 5g, auto)")
     p_un.add_argument("--keep-bands", action="store_true", help="Mantém o bitmask de bandas atual")
@@ -1447,7 +1459,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ws.add_argument("--secs", type=int, default=5, help="Duração por direção em segundos (2-15, padrão: 5)")
     p_ws.add_argument("--streams", type=int, default=4, help="Fluxos TCP paralelos (1-8, padrão: 4)")
     p_ws.add_argument("--mode", choices=["both", "dl", "ul"], default="both", help="Direção do teste (padrão: both)")
-    p_ws.add_argument("--iface", choices=["rai0", "ra0"], default="rai0", help="Interface Wi-Fi para métricas PER/MCS (padrão: rai0)")
+    p_ws.add_argument("--iface", choices=["rai0", "ra0", "eth0", "eth1"], default="rai0", help="Interface LAN para métricas (padrão: rai0)")
 
     p_wan = sub.add_parser("wan-speedtest", help="Executa Speedtest WAN (Ookla CLI aarch64 em /data/nx620v/) direto no modem Quectel")
     p_wan.add_argument("--install", action="store_true", help="Instala o binário oficial Ookla aarch64 + cacert.pem em /data/nx620v/")
@@ -1543,6 +1555,11 @@ def main() -> int:
         modem.cycle_radio(wait=1.5)
     elif args.command == "set-5g-opt":
         print("AT+E5GOPT ->", modem.set_5g_option(args.opt))
+    elif args.command == "5g-sa":
+        outs = modem.set_5g_sa(enabled=(args.state == "on"), cycle=not args.no_cycle)
+        for o in outs:
+            if o:
+                print(o)
     elif args.command == "unlock":
         cmd_unlock(api, modem, target_rat=args.rat, keep_bands=args.keep_bands)
     elif args.command == "scan-bands":
