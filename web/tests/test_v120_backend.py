@@ -101,6 +101,23 @@ class TestV120Backend(unittest.TestCase):
         with self.assertRaises(ValueError):
             svc.apply_rf_perf_profile({"invalid_block": True}, renegotiate=False)
 
+        # Readback mismatch must flip ok=False and report the mismatched flag
+        def fake_at_batch_mismatch(cmds, sleep_after=None, timeout=25.0, retry=False):
+            out = []
+            for c in cmds:
+                if 'AT+ESBP=7,"SBP_UE_CAP_SRS_TXPORTSWITCH"' in c:
+                    out.append("+ESBP: 0\nOK")
+                elif c.startswith("AT+ESBP=7,"):
+                    out.append("+ESBP: 1\nOK")
+                else:
+                    out.append("OK")
+            return out
+
+        ssh.at_batch.side_effect = fake_at_batch_mismatch
+        res_mm = svc.apply_rf_perf_profile({"srs": True}, renegotiate=False)
+        self.assertFalse(res_mm["ok"])
+        self.assertTrue(any("readback SBP_UE_CAP_SRS_TXPORTSWITCH" in e for e in res_mm["errors"]))
+
     def test_wifi_live_txpower_uses_power_drop_ctrl_and_reads_dbm(self):
         with tempfile.TemporaryDirectory() as td:
             db = AppDatabase(Path(td) / "test.db")

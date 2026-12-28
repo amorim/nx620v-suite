@@ -225,7 +225,7 @@ fun RadioScreen(
                 },
             ) {
                 Text(
-                    text = "Flags AT+ESBP=7 (NVRAM) no baseband T750, com renegociação RRC (CFUN 4→1).",
+                    text = "Flags AT+ESBP=7/8 (NVRAM) no baseband T750, com renegociação RRC (CFUN 4→1).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -256,7 +256,7 @@ fun RadioScreen(
                 } else {
                     if (needsReneg) {
                         Text(
-                            "Reboot detectado: as flags AT+ESBP=7 podem continuar salvas na NVRAM, mas o modem pode exigir reaplicação/renegociação (CFUN 4→1).",
+                            "Reboot detectado: as flags AT+ESBP=7/8 podem continuar salvas na NVRAM, mas o modem pode exigir reaplicação/renegociação (CFUN 4→1).",
                             style = MaterialTheme.typography.labelSmall,
                             color = SignalFair,
                         )

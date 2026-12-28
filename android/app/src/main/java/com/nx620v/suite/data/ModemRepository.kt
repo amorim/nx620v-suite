@@ -712,7 +712,7 @@ class ModemRepository(
             val rMode = RF_PERF_FLAG_MODES[flag]?.first ?: 7
             """AT+ESBP=$rMode,"$flag""""
         }
-        val nvramOuts = ssh.atBatch(nvramCmds, timeoutMs = 20_000L, retry = true)
+        val nvramOuts = ssh.atBatch(nvramCmds, timeoutMs = 30_000L, retry = true)
         return parseRfPerfProfile(allFlags, nvramOuts)
     }
 
@@ -732,7 +732,7 @@ class ModemRepository(
         // Safeguard: NEVER allow SBP_NR_CAP_DISABLE_PUSCH_LBRM=1 (breaks 5G SA UL)
         val guardWMode = RF_PERF_FLAG_MODES[RF_PERF_GUARD_FLAG]?.second ?: 5
         cmds.add("""AT+ESBP=$guardWMode,"$RF_PERF_GUARD_FLAG",0""")
-        val writeOuts = ssh.atBatch(cmds, timeoutMs = 25_000L)
+        val writeOuts = ssh.atBatch(cmds, timeoutMs = 40_000L)
         assertNoAtError(writeOuts, "RF 5G/4G profile")
         if (renegotiate) {
             val cfunOuts = ssh.atBatch(listOf("AT+CFUN=4", "AT+CFUN=1"), sleepAfterSec = mapOf(0 to 3.0), timeoutMs = 20_000L)

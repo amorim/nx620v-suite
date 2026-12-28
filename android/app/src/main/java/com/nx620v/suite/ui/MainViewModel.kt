@@ -726,7 +726,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val enabledKeys = p.blocks.filter { it.nvramActive }.map { it.key }.toSet()
                     updateBootProfile { it.copy(rfPerfBlocks = enabledKeys) }
                     val lbl = when (p.state) {
-                        "max" -> "Máximo (4/4)"
+                        "max" -> "Máximo (${p.activeBlocks}/${p.totalBlocks})"
                         "default" -> "Padrão de fábrica"
                         else -> "Parcial (${p.activeBlocks}/${p.totalBlocks})"
                     }

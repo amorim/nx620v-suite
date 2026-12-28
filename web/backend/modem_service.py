@@ -2700,6 +2700,15 @@ class ModemService:
             time.sleep(2.0)
 
         profile = self.get_rf_perf_profile()
+        resp_blocks = profile.get("blocks") or {}
+        for bid, want_on in blocks.items():
+            expected_on = bool(want_on)
+            blk = resp_blocks.get(bid) or {}
+            for fn, fv in (blk.get("flags") or {}).items():
+                expected_val = fv.get("target") if expected_on else fv.get("default")
+                actual_val = fv.get("nvram_value", fv.get("current"))
+                if actual_val != expected_val:
+                    errors.append(f"readback {fn}: esperado {expected_val}, lido {actual_val}")
         profile["ok"] = len(errors) == 0
         profile["renegotiated"] = renegotiate
         profile["errors"] = errors
