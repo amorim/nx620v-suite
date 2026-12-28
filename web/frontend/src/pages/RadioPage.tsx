@@ -83,8 +83,11 @@ export const RadioPage: React.FC = () => {
   const [rfDraft, setRfDraft] = useState<Record<string, boolean>>({
     srs: false,
     ca_endc: false,
+    ul_ca_4g: false,
+    lte_2d1u: false,
     qam: false,
     rohc: false,
+    plmn_ca_filters: false,
   });
   const [rfPerfLoading, setRfPerfLoading] = useState(false);
   const [rfPerfApplying, setRfPerfApplying] = useState(false);

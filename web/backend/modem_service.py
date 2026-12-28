@@ -2519,7 +2519,15 @@ class ModemService:
         },
         "ca_endc": {
             "label": "Combos CA / EN-DC / MR-DC",
-            "description": "Libera combos fallback NR/LTE CA, otimização MR-DC e RX/TX simultâneo inter-banda em EN-DC.",
+            "description": "Libera combos fallback NR/LTE CA, pula customização restritiva de CA, otimiza MR-DC e RX/TX simultâneo inter-banda em EN-DC.",
+        },
+        "ul_ca_4g": {
+            "label": "UL CA 4G (Inter/Intra-banda)",
+            "description": "Libera agregação de upload 2CC no 4G LTE (desativa bloqueio inter/intra-banda e pula filtro SKU de bandas CA).",
+        },
+        "lte_2d1u": {
+            "label": "Combos 4G 2DL+1UL Extras",
+            "description": "Remove a restrição Rel-13 que omite combinações adicionais 2DL+1UL em LTE.",
         },
         "qam": {
             "label": "Modulação DL 256-QAM & UL 64-QAM",
@@ -2529,6 +2537,15 @@ class ModemService:
             "label": "ROHC TCP 5G SA",
             "description": "Habilita compressão de cabeçalho TCP ROHC (bidirecional e uplink-only) em 5G SA.",
         },
+        "plmn_ca_filters": {
+            "label": "Remover Filtros PLMN & CA",
+            "description": "Desabilita filtros regionais de bandas/capacidades por PLMN, A-MPR de n41 por PLMN e seleção global de combos CA (mantém o filtro de tamanho RRC intacto).",
+        },
+    }
+
+    # Modo AT+ESBP por flag: (read_mode, write_mode). Padrão booleano = (7, 5); inteiros = (8, 6).
+    RF_PERF_FLAG_MODES: Dict[str, tuple[int, int]] = {
+        "SBP_CONFIG_INTER_INTRA_UL_CA_DISABLE": (8, 6),
     }
 
     RF_PERF_BLOCKS: Dict[str, List[tuple[str, int, int]]] = {
@@ -2544,6 +2561,14 @@ class ModemService:
             ("SBP_UTILIZE_MRDC_CAP_SIZE", 1, 0),
             ("SBP_SET_SIMULTANEOUSRXTXINTERBANDENDC_AS_SUPPORT", 1, 0),
             ("SBP_INTER_BAND_CONTIGUOUS_MRDC_SUPPORT", 1, 0),
+            ("SBP_SKIP_CA_CUSTOMIZATION", 1, 0),
+        ],
+        "ul_ca_4g": [
+            ("SBP_CONFIG_INTER_INTRA_UL_CA_DISABLE", 0, 255),
+            ("SBP_SKIP_GLOBAL_SKU_CA_BAND_CUSTOMIZATION", 1, 0),
+        ],
+        "lte_2d1u": [
+            ("SBP_R13_NO_OTHER_2D1U_CA", 0, 1),
         ],
         "qam": [
             ("SBP_CHECK_DL256QAM_PLMN_TABLE", 0, 1),
@@ -2553,6 +2578,14 @@ class ModemService:
             ("SBP_5G_SA_ROHC_TCP_PROFILE_SUPPORT", 1, 0),
             ("SBP_5G_SA_UPLINK_ONLY_ROHC_TCP_PROFILE_SUPPORT", 1, 0),
         ],
+        "plmn_ca_filters": [
+            ("SBP_DISABLE_LTE_BAND_BY_PLMN", 0, 1),
+            ("SBP_DISABLE_PARTIAL_BAND_BY_SIM_PLMN", 0, 1),
+            ("SBP_ERRC_CAPABILITY_OFF_BY_PLMN", 0, 1),
+            ("SBP_CA_SELECTION_TABLE_FILTER", 0, 1),
+            ("SBP_WW_SUPPORT_BAND_AND_CA_COMB_FILTER", 0, 1),
+            ("SBP_NR_PLMN_BASED_BAND_41_AMPR", 0, 1),
+        ],
     }
 
     RF_PERF_GUARD_FLAGS: Dict[str, int] = {
@@ -2561,11 +2594,7 @@ class ModemService:
     }
 
     def get_rf_perf_profile(self) -> Dict[str, Any]:
-        """Lê ao vivo as 12 flags AT+ESBP=7 (NVRAM) dos 4 blocos 5G/4G + salvaguarda LBRM.
-
-        No NX620v (T750) testado, AT+ESBP=8 retorna +CME ERROR: 100 para essas 13 flags
-        (enquanto responde em SBP_NR_SA_RX_DOWNGRADE).
-        """
+        """Lê ao vivo as flags AT+ESBP (NVRAM) dos 7 blocos 5G/4G + salvaguarda LBRM."""
         flag_names: List[str] = []
         for entries in self.RF_PERF_BLOCKS.values():
             for fname, _, _ in entries:
@@ -2573,7 +2602,10 @@ class ModemService:
         for fname in self.RF_PERF_GUARD_FLAGS:
             flag_names.append(fname)
 
-        nvram_cmds = [f'AT+ESBP=7,"{fn}"' for fn in flag_names]
+        nvram_cmds = [
+            f'AT+ESBP={self.RF_PERF_FLAG_MODES.get(fn, (7, 5))[0]},"{fn}"'
+            for fn in flag_names
+        ]
         nvram_outs = self.ssh.at_batch(nvram_cmds, retry=True)
 
         nvram_vals: Dict[str, Optional[int]] = {}
@@ -2628,7 +2660,7 @@ class ModemService:
         blocks: Dict[str, bool],
         renegotiate: bool = True,
     ) -> Dict[str, Any]:
-        """Aplica os blocos solicitados via AT+ESBP=5 e opcionalmente renegocia UE Capability (CFUN=4->1)."""
+        """Aplica os blocos solicitados via AT+ESBP=5/6 e opcionalmente renegocia UE Capability (CFUN=4->1)."""
         cmds: List[str] = []
         for bid, entries in self.RF_PERF_BLOCKS.items():
             if bid not in blocks:
@@ -2636,17 +2668,20 @@ class ModemService:
             want_on = bool(blocks[bid])
             for fn, opt_val, stock_val in entries:
                 val = opt_val if want_on else stock_val
-                cmds.append(f'AT+ESBP=5,"{fn}",{val}')
+                wmode = self.RF_PERF_FLAG_MODES.get(fn, (7, 5))[1]
+                cmds.append(f'AT+ESBP={wmode},"{fn}",{val}')
 
+        valid_keys = ", ".join(self.RF_PERF_BLOCKS)
         unknown = [bid for bid in blocks if bid not in self.RF_PERF_BLOCKS]
         if unknown:
-            raise ValueError(f"Bloco(s) RF inválido(s): {', '.join(unknown)} (use srs, ca_endc, qam, rohc).")
+            raise ValueError(f"Bloco(s) RF inválido(s): {', '.join(unknown)} (use {valid_keys}).")
         if not cmds:
-            raise ValueError("Nenhum bloco RF válido informado (use srs, ca_endc, qam, rohc).")
+            raise ValueError(f"Nenhum bloco RF válido informado (use {valid_keys}).")
 
         # Salvaguarda explícita: mantém PUSCH LBRM em 0
         for fn, safe_val in self.RF_PERF_GUARD_FLAGS.items():
-            cmds.append(f'AT+ESBP=5,"{fn}",{safe_val}')
+            wmode = self.RF_PERF_FLAG_MODES.get(fn, (7, 5))[1]
+            cmds.append(f'AT+ESBP={wmode},"{fn}",{safe_val}')
 
         sleep_after: Dict[int, float] = {}
         if renegotiate:

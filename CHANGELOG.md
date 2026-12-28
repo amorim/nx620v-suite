@@ -4,6 +4,20 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## v1.2.3 (2026-12-27) — Ampliação de Capacidades Avançadas 5G/4G (7 blocos / 22 flags `AT+ESBP`)
+
+### Adicionado & Melhorado (`web/`, `android/`)
+- **Ampliação de Capacidades Avançadas 5G/4G (`modem_service.py`, `ModemRepository.kt`, `RadioPage.tsx`, `Models.kt`):**
+  - Agora **7 blocos** (22 flags + salvaguarda silenciosa `PUSCH LBRM = 0`), com suporte misto a flags booleanas (`AT+ESBP=7/5`) e inteiras (`AT+ESBP=8/6`).
+  - Adicionado `SBP_SKIP_CA_CUSTOMIZATION = 1` ao bloco **Combos CA / EN-DC / MR-DC**.
+  - Novos toggles:
+    - **UL CA 4G (Inter/Intra-banda):** `SBP_CONFIG_INTER_INTRA_UL_CA_DISABLE = 0`, `SBP_SKIP_GLOBAL_SKU_CA_BAND_CUSTOMIZATION = 1` (ganho comprovado em A/B: **+61% UL** em `B3+B28` [`37,4 → 60,1 Mbps`] e **+91% UL** em `B7+B28` [`16,5 → 31,4 Mbps`]).
+    - **Combos 4G 2DL+1UL Extras:** `SBP_R13_NO_OTHER_2D1U_CA = 0`.
+    - **Remover Filtros PLMN & CA:** `SBP_DISABLE_LTE_BAND_BY_PLMN = 0`, `SBP_DISABLE_PARTIAL_BAND_BY_SIM_PLMN = 0`, `SBP_ERRC_CAPABILITY_OFF_BY_PLMN = 0`, `SBP_CA_SELECTION_TABLE_FILTER = 0`, `SBP_WW_SUPPORT_BAND_AND_CA_COMB_FILTER = 0`, `SBP_NR_PLMN_BASED_BAND_41_AMPR = 0` (mantém `SBP_CAPABILITY_SIZE_TABLE_FILTER = 1` intacta).
+  - Testes unitários atualizados (`test_v120_backend.py`, `V120FeaturesTest.kt`) cobrindo os 7 blocos, modos mistos `AT+ESBP=7/8` e ausência de toque em `SBP_CAPABILITY_SIZE_TABLE_FILTER`.
+
+---
+
 ## v1.2.1 (2026-12-27) — NetLoad em RAM no Speedtest (Web + Android), menu lateral reorganizado, aba Aplicativo & Atualizações, catálogo completo na Engenharia e correções Starlink D2D
 
 ### Adicionado & Melhorado (`tools/nx_netload/`, `web/`, `android/`)

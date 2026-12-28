@@ -67,7 +67,7 @@ from .wifi_service import WifiEngineeringService
 
 logger = logging.getLogger("nx620v.app")
 
-SUITE_VERSION = "1.2.2"
+SUITE_VERSION = "1.2.3"
 GITHUB_REPO = "londresarthur/nx620v-suite"
 _UPDATE_CACHE_TTL_SEC = 6 * 3600
 _UPDATE_ERR_CACHE_TTL_SEC = 300

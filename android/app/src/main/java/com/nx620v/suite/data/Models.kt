@@ -548,7 +548,7 @@ data class RfPerfBlockState(
 data class RfPerfProfile(
     val state: String = "default", // "max", "default", "partial"
     val activeBlocks: Int = 0,
-    val totalBlocks: Int = 4,
+    val totalBlocks: Int = 7,
     val puschLbrmDisabled: Int? = 0,
     val blocks: List<RfPerfBlockState> = emptyList(),
 )

@@ -331,9 +331,23 @@ class V120FeaturesTest {
             allFlags = allFlags,
             nvramOuts = allFlags.map { "+ESBP: ${nvramTarget[it]}\nOK" },
         )
-        assertEquals(4, parsed.activeBlocks)
+        assertEquals(7, parsed.activeBlocks)
+        assertEquals(7, parsed.totalBlocks)
         assertEquals("max", parsed.state)
         assertEquals(0, parsed.puschLbrmDisabled)
         assertTrue(parsed.blocks.all { it.nvramActive && it.active })
+        assertEquals(8 to 6, ModemRepository.RF_PERF_FLAG_MODES["SBP_CONFIG_INTER_INTRA_UL_CA_DISABLE"])
+        assertEquals(0 to 255, ModemRepository.RF_PERF_BLOCKS["ul_ca_4g"]!!.flags["SBP_CONFIG_INTER_INTRA_UL_CA_DISABLE"])
+        assertEquals(1 to 0, ModemRepository.RF_PERF_BLOCKS["ul_ca_4g"]!!.flags["SBP_SKIP_GLOBAL_SKU_CA_BAND_CUSTOMIZATION"])
+        assertEquals(0 to 1, ModemRepository.RF_PERF_BLOCKS["lte_2d1u"]!!.flags["SBP_R13_NO_OTHER_2D1U_CA"])
+        assertEquals(1 to 0, ModemRepository.RF_PERF_BLOCKS["ca_endc"]!!.flags["SBP_SKIP_CA_CUSTOMIZATION"])
+        val filterBlock = ModemRepository.RF_PERF_BLOCKS["plmn_ca_filters"]!!
+        assertEquals("Remover Filtros PLMN & CA", filterBlock.label)
+        assertEquals(6, filterBlock.flags.size)
+        assertTrue(filterBlock.flags.values.all { it == (0 to 1) })
+        assertTrue(filterBlock.flags.containsKey("SBP_NR_PLMN_BASED_BAND_41_AMPR"))
+        assertFalse(allFlags.contains("SBP_CAPABILITY_SIZE_TABLE_FILTER"))
+        assertEquals("UL CA 4G (Inter/Intra-banda)", ModemRepository.RF_PERF_BLOCKS["ul_ca_4g"]!!.label)
+        assertEquals("Combos 4G 2DL+1UL Extras", ModemRepository.RF_PERF_BLOCKS["lte_2d1u"]!!.label)
     }
 }

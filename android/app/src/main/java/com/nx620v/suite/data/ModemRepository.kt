@@ -708,8 +708,10 @@ class ModemRepository(
 
     fun readRfPerfProfile(): RfPerfProfile {
         val allFlags = RF_PERF_BLOCKS.values.flatMap { it.flags.keys } + RF_PERF_GUARD_FLAG
-        // On NX620v (T750), these 13 flags are exposed only via AT+ESBP=7 (NVRAM); AT+ESBP=8 returns +CME ERROR: 100.
-        val nvramCmds = allFlags.map { """AT+ESBP=7,"$it"""" }
+        val nvramCmds = allFlags.map { flag ->
+            val rMode = RF_PERF_FLAG_MODES[flag]?.first ?: 7
+            """AT+ESBP=$rMode,"$flag""""
+        }
         val nvramOuts = ssh.atBatch(nvramCmds, timeoutMs = 20_000L, retry = true)
         return parseRfPerfProfile(allFlags, nvramOuts)
     }
@@ -722,12 +724,14 @@ class ModemRepository(
             val enable = blocks[key] ?: return@forEach
             def.flags.forEach { (flag, pair) ->
                 val targetVal = if (enable) pair.first else pair.second
-                cmds.add("""AT+ESBP=5,"$flag",$targetVal""")
+                val wMode = RF_PERF_FLAG_MODES[flag]?.second ?: 5
+                cmds.add("""AT+ESBP=$wMode,"$flag",$targetVal""")
             }
         }
         require(cmds.isNotEmpty()) { "No valid RF blocks selected" }
         // Safeguard: NEVER allow SBP_NR_CAP_DISABLE_PUSCH_LBRM=1 (breaks 5G SA UL)
-        cmds.add("""AT+ESBP=5,"$RF_PERF_GUARD_FLAG",0""")
+        val guardWMode = RF_PERF_FLAG_MODES[RF_PERF_GUARD_FLAG]?.second ?: 5
+        cmds.add("""AT+ESBP=$guardWMode,"$RF_PERF_GUARD_FLAG",0""")
         val writeOuts = ssh.atBatch(cmds, timeoutMs = 25_000L)
         assertNoAtError(writeOuts, "RF 5G/4G profile")
         if (renegotiate) {
@@ -838,6 +842,11 @@ class ModemRepository(
 
         const val RF_PERF_GUARD_FLAG = "SBP_NR_CAP_DISABLE_PUSCH_LBRM"
 
+        // Flag -> (readMode, writeMode). Booleans default to (7, 5); integers use (8, 6).
+        val RF_PERF_FLAG_MODES: Map<String, Pair<Int, Int>> = mapOf(
+            "SBP_CONFIG_INTER_INTRA_UL_CA_DISABLE" to (8 to 6),
+        )
+
         fun parseRfPerfProfile(
             allFlags: List<String>,
             nvramOuts: List<String>,
@@ -880,7 +889,7 @@ class ModemRepository(
             ),
             "ca_endc" to RfPerfBlockDef(
                 label = "Combos CA / EN-DC / MR-DC",
-                description = "Libera combos fallback NR/LTE CA, otimização MR-DC e RX/TX simultâneo inter-banda em EN-DC.",
+                description = "Libera combos fallback NR/LTE CA, pula customização restritiva de CA, otimiza MR-DC e RX/TX simultâneo inter-banda em EN-DC.",
                 flags = linkedMapOf(
                     "SBP_NR_REPORT_FALLBACK_CA" to (1 to 0),
                     "SBP_NR_CA_FALLBACK_BAND_WIDTH_CLASS" to (1 to 0),
@@ -889,6 +898,22 @@ class ModemRepository(
                     "SBP_UTILIZE_MRDC_CAP_SIZE" to (1 to 0),
                     "SBP_SET_SIMULTANEOUSRXTXINTERBANDENDC_AS_SUPPORT" to (1 to 0),
                     "SBP_INTER_BAND_CONTIGUOUS_MRDC_SUPPORT" to (1 to 0),
+                    "SBP_SKIP_CA_CUSTOMIZATION" to (1 to 0),
+                ),
+            ),
+            "ul_ca_4g" to RfPerfBlockDef(
+                label = "UL CA 4G (Inter/Intra-banda)",
+                description = "Libera agregação de upload 2CC no 4G LTE (desativa bloqueio inter/intra-banda e pula filtro SKU de bandas CA).",
+                flags = linkedMapOf(
+                    "SBP_CONFIG_INTER_INTRA_UL_CA_DISABLE" to (0 to 255),
+                    "SBP_SKIP_GLOBAL_SKU_CA_BAND_CUSTOMIZATION" to (1 to 0),
+                ),
+            ),
+            "lte_2d1u" to RfPerfBlockDef(
+                label = "Combos 4G 2DL+1UL Extras",
+                description = "Remove a restrição Rel-13 que omite combinações adicionais 2DL+1UL em LTE.",
+                flags = linkedMapOf(
+                    "SBP_R13_NO_OTHER_2D1U_CA" to (0 to 1),
                 ),
             ),
             "qam" to RfPerfBlockDef(
@@ -905,6 +930,18 @@ class ModemRepository(
                 flags = linkedMapOf(
                     "SBP_5G_SA_ROHC_TCP_PROFILE_SUPPORT" to (1 to 0),
                     "SBP_5G_SA_UPLINK_ONLY_ROHC_TCP_PROFILE_SUPPORT" to (1 to 0),
+                ),
+            ),
+            "plmn_ca_filters" to RfPerfBlockDef(
+                label = "Remover Filtros PLMN & CA",
+                description = "Desabilita filtros regionais de bandas/capacidades por PLMN, A-MPR de n41 por PLMN e seleção global de combos CA (mantém o filtro de tamanho RRC intacto).",
+                flags = linkedMapOf(
+                    "SBP_DISABLE_LTE_BAND_BY_PLMN" to (0 to 1),
+                    "SBP_DISABLE_PARTIAL_BAND_BY_SIM_PLMN" to (0 to 1),
+                    "SBP_ERRC_CAPABILITY_OFF_BY_PLMN" to (0 to 1),
+                    "SBP_CA_SELECTION_TABLE_FILTER" to (0 to 1),
+                    "SBP_WW_SUPPORT_BAND_AND_CA_COMB_FILTER" to (0 to 1),
+                    "SBP_NR_PLMN_BASED_BAND_41_AMPR" to (0 to 1),
                 ),
             ),
         )

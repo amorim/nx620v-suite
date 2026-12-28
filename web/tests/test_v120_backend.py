@@ -56,6 +56,14 @@ class TestV120Backend(unittest.TestCase):
                 elif (
                     'AT+ESBP=7,"SBP_CHECK_DL256QAM_PLMN_TABLE"' in c
                     or 'AT+ESBP=7,"SBP_DISABLE_UL64QAM_WHEN_CA_DISABLED"' in c
+                    or 'AT+ESBP=7,"SBP_R13_NO_OTHER_2D1U_CA"' in c
+                    or 'AT+ESBP=8,"SBP_CONFIG_INTER_INTRA_UL_CA_DISABLE"' in c
+                    or 'AT+ESBP=7,"SBP_DISABLE_LTE_BAND_BY_PLMN"' in c
+                    or 'AT+ESBP=7,"SBP_DISABLE_PARTIAL_BAND_BY_SIM_PLMN"' in c
+                    or 'AT+ESBP=7,"SBP_ERRC_CAPABILITY_OFF_BY_PLMN"' in c
+                    or 'AT+ESBP=7,"SBP_CA_SELECTION_TABLE_FILTER"' in c
+                    or 'AT+ESBP=7,"SBP_WW_SUPPORT_BAND_AND_CA_COMB_FILTER"' in c
+                    or 'AT+ESBP=7,"SBP_NR_PLMN_BASED_BAND_41_AMPR"' in c
                 ):
                     out.append("+ESBP: 0\nOK")
                 elif c.startswith("AT+ESBP=7,"):
@@ -68,8 +76,23 @@ class TestV120Backend(unittest.TestCase):
         res = svc.apply_rf_perf_profile({k: True for k in RF_PERF_BLOCKS}, renegotiate=True)
         self.assertTrue(res["ok"])
         self.assertEqual(res["state"], "max")
+        self.assertEqual(res["total_blocks"], 7)
         self.assertEqual(res["pusch_lbrm_disabled"], 0)
         write_batch = sent_batches[0]
+        self.assertIn('AT+ESBP=6,"SBP_CONFIG_INTER_INTRA_UL_CA_DISABLE",0', write_batch)
+        self.assertIn('AT+ESBP=5,"SBP_SKIP_GLOBAL_SKU_CA_BAND_CUSTOMIZATION",1', write_batch)
+        self.assertIn('AT+ESBP=5,"SBP_R13_NO_OTHER_2D1U_CA",0', write_batch)
+        self.assertIn('AT+ESBP=5,"SBP_SKIP_CA_CUSTOMIZATION",1', write_batch)
+        for fn in (
+            "SBP_DISABLE_LTE_BAND_BY_PLMN",
+            "SBP_DISABLE_PARTIAL_BAND_BY_SIM_PLMN",
+            "SBP_ERRC_CAPABILITY_OFF_BY_PLMN",
+            "SBP_CA_SELECTION_TABLE_FILTER",
+            "SBP_WW_SUPPORT_BAND_AND_CA_COMB_FILTER",
+            "SBP_NR_PLMN_BASED_BAND_41_AMPR",
+        ):
+            self.assertIn(f'AT+ESBP=5,"{fn}",0', write_batch)
+        self.assertFalse(any("SBP_CAPABILITY_SIZE_TABLE_FILTER" in c for c in write_batch))
         for guard_flag, guard_val in RF_PERF_GUARD_FLAGS.items():
             self.assertIn(f'AT+ESBP=5,"{guard_flag}",{guard_val}', write_batch)
         self.assertIn("AT+CFUN=4", write_batch)
@@ -257,9 +280,14 @@ class TestV120Backend(unittest.TestCase):
 
         ssh.at_batch.side_effect = fake_at_batch
         res = svc.get_rf_perf_profile()
-        self.assertTrue(all(c.startswith("AT+ESBP=7,") for c in sent))
+        for c in sent:
+            if '"SBP_CONFIG_INTER_INTRA_UL_CA_DISABLE"' in c:
+                self.assertTrue(c.startswith("AT+ESBP=8,"), msg=c)
+            else:
+                self.assertTrue(c.startswith("AT+ESBP=7,"), msg=c)
         self.assertFalse(res["runtime_read_supported"])
-        self.assertEqual(res["active_blocks"], 4)
+        self.assertEqual(res["active_blocks"], 7)
+        self.assertEqual(res["total_blocks"], 7)
         self.assertEqual(res["state"], "max")
         for blk in res["blocks"].values():
             self.assertTrue(blk["nvram_active"])
