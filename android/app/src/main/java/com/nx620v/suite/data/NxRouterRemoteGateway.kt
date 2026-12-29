@@ -1,0 +1,766 @@
+package com.nx620v.suite.data
+
+import com.nx620v.suite.core.NxRouterClient
+import com.nx620v.suite.core.NxRouterJsonMapper
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Thin-client remote gateway delegating all Android app operations to the embedded Go
+ * `nx-router` REST/WebSocket/SSE server on `:8620`.
+ */
+class NxRouterRemoteGateway(
+    private val client: NxRouterClient,
+) {
+    private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+    private fun JsonObject.str(k: String): String =
+        (get(k) as? JsonPrimitive)?.contentOrNull.orEmpty()
+
+    // --- Telemetry & Reboot Prompt ---
+
+    fun getTelemetry(): TelemetrySnapshot =
+        NxRouterJsonMapper.parseTelemetry(client.getJson("/api/telemetry"))
+
+    fun getRebootPrompt(): RebootPromptState =
+        NxRouterJsonMapper.parseRebootPrompt(client.getJson("/api/boot-profile/status"))
+
+    // --- Router Self-Updater ---
+
+    fun getRouterUpdateStatus(): RouterUpdateStatus =
+        NxRouterJsonMapper.parseRouterUpdateStatus(client.getJson("/api/updater/status"))
+
+    fun checkRouterUpdate(): RouterUpdateStatus =
+        NxRouterJsonMapper.parseRouterUpdateStatus(client.postJson("/api/updater/check", timeoutSec = 35L))
+
+    fun setRouterAutoUpdate(enabled: Boolean): RouterUpdateStatus =
+        NxRouterJsonMapper.parseRouterUpdateStatus(
+            client.postJson(
+                "/api/updater/settings",
+                buildJsonObject { put("auto_update", JsonPrimitive(enabled)) },
+            ),
+        )
+
+    fun applyRouterUpdate(): RouterUpdateStatus =
+        NxRouterJsonMapper.parseRouterUpdateStatus(client.postJson("/api/updater/apply", timeoutSec = 180L))
+
+    fun rollbackRouterUpdate(): RouterUpdateStatus =
+        NxRouterJsonMapper.parseRouterUpdateStatus(client.postJson("/api/updater/rollback", timeoutSec = 30L))
+
+    // --- Router Automatic Boot (nx-acs PQC Enroll & Kill Switch) ---
+
+    fun getRouterAcsStatus(): RouterAcsStatus =
+        NxRouterJsonMapper.parseRouterAcsStatus(client.getJson("/api/acs/status"))
+
+    fun enrollRouterWithInvite(ticket: String, name: String, adminPass: String): RouterAcsStatus {
+        val r = client.postJson(
+            "/api/acs/enroll",
+            buildJsonObject {
+                put("ticket", JsonPrimitive(ticket))
+                if (name.isNotBlank()) put("name", JsonPrimitive(name))
+                if (adminPass.isNotBlank()) put("admin_pass", JsonPrimitive(adminPass))
+            },
+            timeoutSec = 45L,
+        )
+        return NxRouterJsonMapper.parseRouterAcsStatus(r)
+    }
+
+    fun revokeRouterAcs(): RouterAcsStatus {
+        val r = client.postJson("/api/acs/revoke", timeoutSec = 30L)
+        return NxRouterJsonMapper.parseRouterAcsStatus(r)
+    }
+
+    fun dismissRebootPrompt() {
+        client.postJson("/api/boot-profile/dismiss")
+    }
+
+    fun applyRebootPrompt(keys: Set<String>): String {
+        val r = client.postJson(
+            "/api/boot-profile/apply",
+            buildJsonObject {
+                put("keys", JsonArray(keys.map { JsonPrimitive(it) }))
+            },
+            timeoutSec = 90L,
+        )
+        return r.str("message").ifBlank { "Configurações pós-reboot reaplicadas" }
+    }
+
+    // --- Radio ---
+
+    fun readRfPerfProfile(): RfPerfProfile =
+        NxRouterJsonMapper.parseRfPerf(client.getJson("/api/radio/rf-perf"))
+
+    fun applyRfPerfProfile(blocks: Map<String, Boolean>, renegotiate: Boolean = true): RfPerfProfile {
+        val r = client.postJson(
+            "/api/radio/rf-perf",
+            buildJsonObject {
+                put("blocks", buildJsonObject { blocks.forEach { (k, v) -> put(k, JsonPrimitive(v)) } })
+                put("renegotiate", JsonPrimitive(renegotiate))
+            },
+            timeoutSec = 45L,
+        )
+        val profObj = (r["profile"] as? JsonObject) ?: r
+        return NxRouterJsonMapper.parseRfPerf(profObj)
+    }
+
+    fun setRat(mode: String): String {
+        client.postJson("/api/radio/rat", buildJsonObject { put("mode", JsonPrimitive(mode)) })
+        return "RAT definido para $mode"
+    }
+
+    fun set5gOpt(opt: String): String {
+        client.postJson("/api/radio/5g-opt", buildJsonObject { put("option", JsonPrimitive(opt)) })
+        return "Modo 5G definido para $opt"
+    }
+
+    fun set5gSaEnabled(enabled: Boolean): String {
+        client.postJson("/api/radio/5g-sa", buildJsonObject { put("enabled", JsonPrimitive(enabled)) })
+        return if (enabled) "5G SA ativado" else "5G SA desativado"
+    }
+
+    fun lockBands(lte: List<Int>, nr: List<Int>): String {
+        client.postJson(
+            "/api/radio/lock-bands",
+            buildJsonObject {
+                put("lte_bands", JsonArray(lte.map { JsonPrimitive(it) }))
+                put("nr_bands", JsonArray(nr.map { JsonPrimitive(it) }))
+            },
+            timeoutSec = 30L,
+        )
+        return "Aplicadas ${lte.size} bandas LTE + ${nr.size} NR"
+    }
+
+    fun lockEarfcn(earfcn: Int, pci: Int?): String {
+        client.postJson(
+            "/api/radio/lock-earfcn",
+            buildJsonObject {
+                put("earfcn", JsonPrimitive(earfcn))
+                pci?.let { put("pci", JsonPrimitive(it)) }
+            },
+            timeoutSec = 30L,
+        )
+        return "EARFCN $earfcn travado"
+    }
+
+    fun set4gCellLock(enable: Boolean, earfcn: Int?, pci: Int?): String {
+        if (!enable) {
+            client.postJson("/api/radio/unlock", timeoutSec = 30L)
+            return "Trava 4G removida"
+        }
+        return lockEarfcn(earfcn ?: 0, pci)
+    }
+
+    fun set5gCellLock(enable: Boolean, arfcn: Int?, pci: Int?, scs: Int, band: Int?): String {
+        if (!enable) {
+            client.postJson("/api/radio/unlock", timeoutSec = 30L)
+            return "Trava 5G removida"
+        }
+        client.postJson(
+            "/api/radio/lock-5g",
+            buildJsonObject {
+                arfcn?.let { put("arfcn", JsonPrimitive(it)) }
+                pci?.let { put("pci", JsonPrimitive(it)) }
+                put("scs", JsonPrimitive(scs))
+                band?.let { put("band", JsonPrimitive(it)) }
+            },
+            timeoutSec = 30L,
+        )
+        return "Trava 5G aplicada (ARFCN ${arfcn ?: "-"})"
+    }
+
+    fun setMimo(tech: String, mode: String): String {
+        client.postJson(
+            "/api/radio/mimo",
+            buildJsonObject {
+                put("tech", JsonPrimitive(tech))
+                put("mode", JsonPrimitive(mode))
+            },
+        )
+        return "MIMO $tech definido para $mode"
+    }
+
+    fun setAntennaExternal(external: Boolean): String {
+        client.postJson(
+            "/api/suites/wan-cfg",
+            buildJsonObject {
+                put("updates", buildJsonObject { put("antennaType", JsonPrimitive(if (external) "1" else "0")) })
+            },
+        )
+        return if (external) "Antena externa ativada" else "Antena interna ativada"
+    }
+
+    fun setApnIa(apn: String, pdpType: Int): String {
+        client.postJson(
+            "/api/radio/apn-ia",
+            buildJsonObject {
+                put("apn", JsonPrimitive(apn))
+                put("pdp_type", JsonPrimitive(pdpType))
+            },
+        )
+        return "APN IA atualizada: $apn"
+    }
+
+    fun unlockAll(): String {
+        client.postJson("/api/radio/unlock", timeoutSec = 30L)
+        return "Todas as travas removidas e bandas padrão restauradas"
+    }
+
+    fun scanLteBands(bands: List<Int>): List<BandScanEntry> {
+        val r = client.postJson(
+            "/api/radio/scan-bands",
+            buildJsonObject {
+                put("bands", JsonArray(bands.map { JsonPrimitive(it) }))
+            },
+            timeoutSec = (bands.size * 12L).coerceIn(30L, 180L),
+        )
+        return NxRouterJsonMapper.parseBandScan(r)
+    }
+
+    // --- Hardware ---
+
+    fun getHardwareOverview(): HardwareOverview {
+        val ov = client.getJson("/api/suites/overview")
+        val hw = NxRouterJsonMapper.parseHardware(ov)
+        val fan = runCatching { client.getJson("/api/fan/status") }.getOrNull()
+        val priv = runCatching { client.getJson("/api/suites/privacy") }.getOrNull()
+        val diag = runCatching { client.getJson("/api/suites/diag-stream") }.getOrNull()
+        val merged = buildJsonObject {
+            ov.forEach { (k, v) -> put(k, v) }
+            if (fan != null) put("fan", fan)
+            if (priv != null) put("privacy", priv)
+            if (diag != null) put("diag_stream", diag)
+        }
+        return NxRouterJsonMapper.parseHardware(merged).let { parsed ->
+            if (parsed.leds.isEmpty()) hw.copy(fan = parsed.fan, privacy = parsed.privacy, diagStream = parsed.diagStream)
+            else parsed
+        }
+    }
+
+    fun setFanConfig(mode: String, manualGear: Int, t1: Double, t2: Double, t3: Double, hyst: Double): String {
+        client.postJson(
+            "/api/fan/config",
+            buildJsonObject {
+                put("mode", JsonPrimitive(mode))
+                put("manual_gear", JsonPrimitive(manualGear))
+                put("t1", JsonPrimitive(t1))
+                put("t2", JsonPrimitive(t2))
+                put("t3", JsonPrimitive(t3))
+                put("hysteresis", JsonPrimitive(hyst))
+            },
+        )
+        return when (mode) {
+            "factory" -> "Cooler devolvido ao thermal_engine"
+            "manual" -> "Cooler fixado em Gear $manualGear"
+            "curve" -> "Curva térmica ativa no nx-router"
+            else -> "Cooler atualizado"
+        }
+    }
+
+    fun setCpuGovernor(gov: String): String {
+        client.postJson("/api/suites/cpu-governor", buildJsonObject { put("governor", JsonPrimitive(gov)) })
+        return "CPU governor: $gov"
+    }
+
+    fun setHwnat(enabled: Boolean): String {
+        client.postJson("/api/suites/hwnat", buildJsonObject { put("enabled", JsonPrimitive(enabled)) })
+        return if (enabled) "HWNAT ativado" else "HWNAT desativado"
+    }
+
+    fun setSwitchOption(hwLed: Boolean?, portMirror: Boolean?): String {
+        client.postJson(
+            "/api/suites/switch",
+            buildJsonObject {
+                hwLed?.let { put("hw_led", JsonPrimitive(if (it) 1 else 0)) }
+                portMirror?.let { put("port_mirror", JsonPrimitive(if (it) 1 else 0)) }
+            },
+        )
+        return "Switch RTL8367S atualizado"
+    }
+
+    fun setLed(name: String, brightness: Int): String {
+        client.postJson(
+            "/api/hw/leds",
+            buildJsonObject {
+                put("name", JsonPrimitive(name))
+                put("brightness", JsonPrimitive(brightness))
+            },
+        )
+        return "LED $name → $brightness"
+    }
+
+    fun runNetworkDiag(tool: String, target: String): String {
+        val r = client.postJson(
+            "/api/suites/diag",
+            buildJsonObject {
+                put("tool", JsonPrimitive(tool))
+                put("target", JsonPrimitive(target))
+                put("count", JsonPrimitive(4))
+            },
+            timeoutSec = 45L,
+        )
+        return r.str("output").ifBlank { r.str("raw") }
+    }
+
+    fun getLanClients(): List<LanClientInfo> {
+        val ov = client.getJson("/api/suites/overview")
+        return NxRouterJsonMapper.parseLanClients(ov)
+    }
+
+    fun revertAllMods(): String {
+        client.postJson("/api/suites/revert-all", timeoutSec = 45L)
+        return "Todas as modificações revertidas ao padrão"
+    }
+
+    fun setTelemetryPrivacy(block: Boolean): PrivacyStatus {
+        val r = client.postJson(if (block) "/api/suites/privacy/disable" else "/api/suites/privacy/revert")
+        val privObj = (r["privacy"] as? JsonObject) ?: r
+        return NxRouterJsonMapper.parseHardware(buildJsonObject { put("privacy", privObj) }).privacy
+    }
+
+    fun setDiagStream(enabled: Boolean, port: Int): DiagStreamStatus {
+        val r = client.postJson(
+            "/api/suites/diag-stream",
+            buildJsonObject {
+                put("enabled", JsonPrimitive(enabled))
+                put("port", JsonPrimitive(port))
+            },
+        )
+        return NxRouterJsonMapper.parseHardware(buildJsonObject { put("diag_stream", r) }).diagStream
+    }
+
+    fun controlMobiledog(action: String): String {
+        client.postJson("/api/hw/mobiledog?action=${enc(action)}")
+        return "mobiledog: $action"
+    }
+
+    fun powerAction(action: String): String {
+        client.postJson("/api/suites/power", buildJsonObject { put("action", JsonPrimitive(action)) })
+        return "Ação de energia '$action' enviada"
+    }
+
+    // --- Starlink D2D ---
+
+    fun getStarlinkStatus(): StarlinkStatus =
+        NxRouterJsonMapper.parseStarlink(client.getJson("/api/starlink/status"))
+
+    fun activateStarlink(
+        earfcn: Int,
+        plmn: String,
+        apn: String,
+        ipv4Only: Boolean,
+        fastPdn: Boolean,
+        pauseMobiledog: Boolean,
+        forcePlmn: Boolean,
+        keepalive: Boolean,
+    ): String {
+        client.postJson(
+            "/api/starlink/activate",
+            buildJsonObject {
+                put("earfcn", JsonPrimitive(earfcn))
+                put("plmn", JsonPrimitive(plmn))
+                put("apn", JsonPrimitive(apn))
+                put("ipv4_only", JsonPrimitive(ipv4Only))
+                put("fast_pdn", JsonPrimitive(fastPdn))
+                put("pause_mobiledog", JsonPrimitive(pauseMobiledog))
+                put("force_plmn", JsonPrimitive(forcePlmn))
+                put("keepalive", JsonPrimitive(keepalive))
+            },
+            timeoutSec = 45L,
+        )
+        return "Modo Starlink D2D ativado no nx-router"
+    }
+
+    fun deactivateStarlink(): String {
+        client.postJson("/api/starlink/restore?target_rat=5g", timeoutSec = 45L)
+        return "Modo normal 5G restaurado"
+    }
+
+    fun fastPdnStarlink(apn: String): String {
+        client.postJson("/api/starlink/trigger-pdn?apn=${enc(apn)}", timeoutSec = 30L)
+        return "PDN disparado ($apn)"
+    }
+
+    // --- Wi-Fi ---
+
+    fun getWifiState(): WifiFullState =
+        NxRouterJsonMapper.parseWifi(client.getJson("/api/wifi/state", timeoutSec = 25L))
+
+    fun applyWifi160Mhz(channel: Int, forceReprime: Boolean): WifiBase2Status {
+        val r = client.postJson(
+            "/api/wifi/force-160",
+            buildJsonObject {
+                put("channel", JsonPrimitive(channel))
+                put("force_reprime", JsonPrimitive(forceReprime))
+            },
+            timeoutSec = 30L,
+        )
+        return NxRouterJsonMapper.parseWifi(buildJsonObject { put("base2", r) }).base2
+    }
+
+    fun revertWifi160Mhz(): String {
+        client.postJson("/api/wifi/revert-160-ram", timeoutSec = 30L)
+        return "Wi-Fi 160 MHz revertido para configuração padrão"
+    }
+
+    fun setWifiTxPowerLive(iface: String, percent: Int): WifiTxPowerLiveResult {
+        val r = client.postJson(
+            "/api/wifi/txpower-live",
+            buildJsonObject {
+                put("iface", JsonPrimitive(iface))
+                put("percent", JsonPrimitive(percent))
+            },
+        )
+        return WifiTxPowerLiveResult(
+            iface = iface,
+            percent = (r["percent"] as? JsonPrimitive)?.intOrNull ?: percent,
+            powerDropDbm = (r["power_drop_dbm"] as? JsonPrimitive)?.intOrNull,
+            percentageEnabled = (r["percentage_enabled"] as? JsonPrimitive)?.booleanOrNull,
+            message = r.str("message").ifBlank { "TxPower $iface → $percent%" },
+        )
+    }
+
+    fun setWifiRadioEnabled(stack: String, enabled: Boolean): String {
+        client.postJson(
+            "/api/wifi/radio",
+            buildJsonObject {
+                put("stack", JsonPrimitive(stack))
+                put("enabled", JsonPrimitive(enabled))
+            },
+        )
+        return if (enabled) "Rádio Wi-Fi ativado" else "Rádio Wi-Fi desativado"
+    }
+
+    fun updateWifiSsid(
+        iface: String,
+        ssid: String,
+        password: String?,
+        hidden: Boolean,
+        channel: Int?,
+        autoChannel: Boolean?,
+        bandwidth: String?,
+        securityMode: String?,
+    ): String {
+        client.postJson(
+            "/api/wifi/ssid",
+            buildJsonObject {
+                put("iface", JsonPrimitive(iface))
+                put("ssid", JsonPrimitive(ssid))
+                if (!password.isNullOrBlank()) put("password", JsonPrimitive(password))
+                put("hidden", JsonPrimitive(hidden))
+                channel?.let { put("channel", JsonPrimitive(it)) }
+                autoChannel?.let { put("auto_channel", JsonPrimitive(it)) }
+                bandwidth?.let { put("bandwidth", JsonPrimitive(it)) }
+                securityMode?.let { put("security_mode", JsonPrimitive(it)) }
+            },
+            timeoutSec = 30L,
+        )
+        return "Wi-Fi atualizado ($ssid)"
+    }
+
+    fun siteSurvey(iface: String): String {
+        val r = client.postJson("/api/wifi/survey?iface=${enc(iface)}", timeoutSec = 35L)
+        return r.str("raw").ifBlank { r.str("output") }
+    }
+
+    // --- eSIM ---
+
+    fun readEsimInfo(): EsimInfo =
+        NxRouterJsonMapper.parseEsim(client.getJson("/api/esim/info", timeoutSec = 45L))
+
+    fun enableEsimProfile(iccid: String, resetMode: String): String {
+        client.postJson(
+            "/api/esim/enable",
+            buildJsonObject {
+                put("iccid", JsonPrimitive(iccid))
+                put("reset_mode", JsonPrimitive(resetMode))
+            },
+            timeoutSec = 60L,
+        )
+        return "Perfil eSIM ativado"
+    }
+
+    fun setEsimNickname(iccid: String, nickname: String): String {
+        client.postJson(
+            "/api/esim/nickname",
+            buildJsonObject {
+                put("iccid", JsonPrimitive(iccid))
+                put("nickname", JsonPrimitive(nickname))
+            },
+            timeoutSec = 30L,
+        )
+        return "Apelido do perfil atualizado"
+    }
+
+    fun deleteEsimProfile(iccid: String, confirmLast4: String): String {
+        client.postJson(
+            "/api/esim/delete",
+            buildJsonObject {
+                put("iccid", JsonPrimitive(iccid))
+                put("confirm_last4", JsonPrimitive(confirmLast4))
+            },
+            timeoutSec = 45L,
+        )
+        return "Perfil eSIM removido"
+    }
+
+    // --- Speedtest ---
+
+    fun getSpeedtestStatus(): Pair<OoklaStatus, Int> {
+        val r = client.getJson("/api/speedtest/status")
+        val st = NxRouterJsonMapper.parseOoklaStatus(r)
+        val cat = (r["csv_catalog_count"] as? JsonPrimitive)?.intOrNull ?: 0
+        return st to cat
+    }
+
+    fun installOokla(): OoklaStatus {
+        val r = client.postJson("/api/speedtest/install", buildJsonObject { put("force", JsonPrimitive(false)) }, timeoutSec = 120L)
+        return NxRouterJsonMapper.parseOoklaStatus(r)
+    }
+
+    fun listOoklaServers(query: String = "", refresh: Boolean = false): Pair<List<OoklaServer>, Int> {
+        val r = client.getJson("/api/speedtest/servers?q=${enc(query)}&refresh=$refresh&limit=60", timeoutSec = 30L)
+        val list = NxRouterJsonMapper.parseOoklaServers(r)
+        val cat = (r["catalog_count"] as? JsonPrimitive)?.intOrNull ?: 0
+        return list to cat
+    }
+
+    fun syncOoklaCatalog(force: Boolean = true): Int {
+        val r = client.postJson("/api/speedtest/servers/sync", buildJsonObject { put("force", JsonPrimitive(force)) }, timeoutSec = 60L)
+        return (r["count"] as? JsonPrimitive)?.intOrNull ?: 0
+    }
+
+    fun loadSpeedtestHistory(): List<SpeedtestHistoryItem> =
+        NxRouterJsonMapper.parseSpeedtestHistory(client.getJson("/api/speedtest/history?limit=50"))
+
+    fun clearSpeedtestHistory() {
+        client.deleteJson("/api/speedtest/history")
+    }
+
+    fun runWanSpeedtest(
+        server: OoklaServer?,
+        rfSummary: String,
+        peakTempC: Double?,
+        cancelled: AtomicBoolean,
+        onProgress: (SpeedtestLiveState) -> Unit,
+    ): SpeedtestLiveState {
+        // Ensure EULA is accepted on nx-router before starting WAN run
+        runCatching { client.postJson("/api/speedtest/eula", buildJsonObject { put("accepted", JsonPrimitive(true)) }) }
+        var live = SpeedtestLiveState(
+            running = true,
+            mode = "wan",
+            phase = "init",
+            progress = 0.05f,
+            rfSummary = rfSummary,
+            peakTempC = peakTempC,
+            detail = "Iniciando Speedtest WAN no NX620v...",
+        )
+        onProgress(live)
+
+        client.postJson(
+            "/api/speedtest/wan/start",
+            buildJsonObject {
+                if (server != null && server.id > 0) {
+                    put("server_id", JsonPrimitive(server.id))
+                    put(
+                        "server",
+                        buildJsonObject {
+                            put("id", JsonPrimitive(server.id))
+                            put("name", JsonPrimitive(server.name))
+                            put("location", JsonPrimitive(server.location))
+                            put("country", JsonPrimitive(server.country))
+                            put("host", JsonPrimitive(server.host))
+                        },
+                    )
+                }
+                put("note", JsonPrimitive("Android"))
+            },
+        )
+
+        val dlCurve = mutableListOf<Double>()
+        val ulCurve = mutableListOf<Double>()
+        client.streamSpeedtestSse(
+            onEvent = { ev ->
+                val type = ev.str("type")
+                when (type) {
+                    "phase" -> {
+                        live = live.copy(phase = ev.str("phase"), detail = ev.str("phase"))
+                    }
+                    "ping" -> {
+                        val ms = (ev["latency_ms"] as? JsonPrimitive)?.doubleOrNull
+                        val jit = (ev["jitter_ms"] as? JsonPrimitive)?.doubleOrNull
+                        live = live.copy(phase = "ping", pingMs = ms, jitterMs = jit, progress = 0.12f)
+                    }
+                    "download" -> {
+                        val mbps = (ev["mbps"] as? JsonPrimitive)?.doubleOrNull
+                        val p = (ev["progress"] as? JsonPrimitive)?.doubleOrNull?.toFloat() ?: 0f
+                        if (mbps != null) dlCurve.add(mbps)
+                        live = live.copy(
+                            phase = "download",
+                            liveMbps = mbps,
+                            downloadMbps = mbps,
+                            progress = 0.15f + p * 0.40f,
+                            dlCurve = dlCurve.toList(),
+                        )
+                    }
+                    "upload" -> {
+                        val mbps = (ev["mbps"] as? JsonPrimitive)?.doubleOrNull
+                        val p = (ev["progress"] as? JsonPrimitive)?.doubleOrNull?.toFloat() ?: 0f
+                        if (mbps != null) ulCurve.add(mbps)
+                        live = live.copy(
+                            phase = "upload",
+                            liveMbps = mbps,
+                            uploadMbps = mbps,
+                            progress = 0.55f + p * 0.40f,
+                            ulCurve = ulCurve.toList(),
+                        )
+                    }
+                    "done" -> {
+                        val saved = ev["saved_run"] as? JsonObject
+                        val dl = (saved?.get("dl_mbps") as? JsonPrimitive)?.doubleOrNull ?: live.downloadMbps
+                        val ul = (saved?.get("ul_mbps") as? JsonPrimitive)?.doubleOrNull ?: live.uploadMbps
+                        val ping = (saved?.get("ping_ms") as? JsonPrimitive)?.doubleOrNull ?: live.pingMs
+                        val jit = (saved?.get("jitter_ms") as? JsonPrimitive)?.doubleOrNull ?: live.jitterMs
+                        val loss = (saved?.get("packet_loss") as? JsonPrimitive)?.doubleOrNull
+                        val srv = listOf(saved?.str("server_name").orEmpty(), saved?.str("server_location").orEmpty())
+                            .filter { it.isNotBlank() }.joinToString(" · ")
+                        live = live.copy(
+                            running = false,
+                            phase = "done",
+                            progress = 1f,
+                            downloadMbps = dl,
+                            uploadMbps = ul,
+                            pingMs = ping,
+                            jitterMs = jit,
+                            packetLossPct = loss,
+                            serverLabel = srv.ifBlank { live.serverLabel },
+                            resultUrl = saved?.str("result_url").orEmpty(),
+                            rfSummary = saved?.str("rf_summary").orEmpty().ifBlank { rfSummary },
+                            detail = "Concluído · DL ${String.format(Locale.US, "%.1f", dl ?: 0.0)} / UL ${String.format(Locale.US, "%.1f", ul ?: 0.0)} Mbps",
+                        )
+                    }
+                    "cancelled" -> {
+                        live = live.copy(running = false, phase = "cancelled", detail = "Cancelado")
+                    }
+                    "error" -> {
+                        live = live.copy(running = false, phase = "error", detail = ev.str("error").ifBlank { "Erro no Speedtest WAN" })
+                    }
+                }
+                onProgress(live)
+            },
+            stopCondition = { ev ->
+                cancelled.get() || ev.str("type") in setOf("done", "cancelled", "error")
+            },
+        )
+        return live
+    }
+
+    fun cancelSpeedtest() {
+        runCatching { client.postJson("/api/speedtest/cancel") }
+    }
+
+    // --- NetLoad ---
+
+    fun getNetloadStatus(): NetloadState =
+        NxRouterJsonMapper.parseNetloadState(client.getJson("/api/speedtest/netload/status"))
+
+    fun startNetload(
+        serverCode: String,
+        customUrl: String,
+        threads: Int,
+        rateMbps: Double,
+        durationSec: Long,
+        targetMb: Long,
+    ): NetloadState {
+        val r = client.postJson(
+            "/api/speedtest/netload/start",
+            buildJsonObject {
+                put("server_code", JsonPrimitive(serverCode))
+                if (customUrl.isNotBlank()) put("custom_url", JsonPrimitive(customUrl))
+                put("threads", JsonPrimitive(threads))
+                put("rate_limit_mbps", JsonPrimitive(rateMbps))
+                put("duration_sec", JsonPrimitive(durationSec))
+                put("target_mb", JsonPrimitive(targetMb))
+            },
+            timeoutSec = 25L,
+        )
+        return NxRouterJsonMapper.parseNetloadState(r)
+    }
+
+    fun controlNetload(
+        pause: Boolean?,
+        rateMbps: Double?,
+        threads: Int?,
+        extendSec: Long?,
+        stop: Boolean,
+    ): NetloadState {
+        if (stop) {
+            return NxRouterJsonMapper.parseNetloadState(client.postJson("/api/speedtest/netload/stop"))
+        }
+        val r = client.postJson(
+            "/api/speedtest/netload/control",
+            buildJsonObject {
+                pause?.let { put("pause", JsonPrimitive(it)) }
+                rateMbps?.let { put("rate_limit_mbps", JsonPrimitive(it)) }
+                threads?.let { put("threads", JsonPrimitive(it)) }
+                extendSec?.let { put("extend_sec", JsonPrimitive(it)) }
+            },
+        )
+        return NxRouterJsonMapper.parseNetloadState(r)
+    }
+
+    fun resetNetload(): NetloadState =
+        NxRouterJsonMapper.parseNetloadState(client.postJson("/api/speedtest/netload/reset"))
+
+    // --- Comms ---
+
+    fun getSimInfo(): SimInfo =
+        NxRouterJsonMapper.parseSimInfo(client.getJson("/api/sim/info"))
+
+    fun readSms(box: Int): String =
+        client.getJson("/api/sms/list?box=$box").str("raw")
+
+    fun sendSms(number: String, text: String): String =
+        client.postJson(
+            "/api/sms/send",
+            buildJsonObject {
+                put("number", JsonPrimitive(number))
+                put("text", JsonPrimitive(text))
+            },
+        ).str("raw")
+
+    fun sendUssd(code: String): String =
+        client.postJson("/api/ussd/send?code=${enc(code)}", timeoutSec = 30L).str("raw")
+
+    // --- Engineering ---
+
+    fun sendAt(cmd: String): String =
+        client.postJson("/api/eng/at", buildJsonObject { put("cmd", JsonPrimitive(cmd)) }, timeoutSec = 25L)
+            .let { it.str("output").ifBlank { it.str("raw") } }
+
+    fun fetchLogs(source: String, lines: Int = 120, filter: String = ""): String =
+        client.getJson("/api/suites/logs?source=${enc(source)}&lines=$lines&filt=${enc(filter)}")
+            .let { it.str("output").ifBlank { it.str("raw") } }
+
+    fun runTr181(oid: String, op: String, stack: String, kv: String): String =
+        client.postJson(
+            "/api/eng/tr181",
+            buildJsonObject {
+                put("oid", JsonPrimitive(oid))
+                put("op", JsonPrimitive(op))
+                put("stack", JsonPrimitive(stack))
+                put("kv", JsonPrimitive(kv))
+            },
+        ).toString()
+}

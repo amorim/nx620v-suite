@@ -46,7 +46,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.nx620v.suite.core.RfCalc
-import com.nx620v.suite.data.ModemRepository
+import com.nx620v.suite.data.UiCatalogs
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.DangerConfirmDialog
@@ -83,7 +83,7 @@ fun RadioScreen(
 
     LaunchedEffect(t.ratPref) {
         if (!initializedRat && t.ratPref != null) {
-            ModemRepository.ratPrefToTechs(t.ratPref)?.let { (u, l, n) ->
+            UiCatalogs.ratPrefToTechs(t.ratPref)?.let { (u, l, n) ->
                 tech3g = u
                 tech4g = l
                 tech5g = n
@@ -126,7 +126,7 @@ fun RadioScreen(
         item {
             val saKnown = t.e5gSaEnabled != null
             val saOn = t.e5gSaEnabled == true
-            val ratSelection = ModemRepository.techsToRatKey(tech3g, tech4g, tech5g)
+            val ratSelection = UiCatalogs.techsToRatKey(tech3g, tech4g, tech5g)
             SectionCard(
                 title = "Technologies (RAT) & 5G",
                 icon = Icons.Filled.NetworkCell,

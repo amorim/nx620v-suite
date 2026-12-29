@@ -1,0 +1,703 @@
+package com.nx620v.suite.core
+
+import com.nx620v.suite.data.AntennaChains
+import com.nx620v.suite.data.BandScanEntry
+import com.nx620v.suite.data.CaCarrierInfo
+import com.nx620v.suite.data.CaInfo
+import com.nx620v.suite.data.CellInfo
+import com.nx620v.suite.data.CoolingDeviceInfo
+import com.nx620v.suite.data.CpuFreqInfo
+import com.nx620v.suite.data.DaemonStatus
+import com.nx620v.suite.data.DiagStreamStatus
+import com.nx620v.suite.data.Driver5gInfo
+import com.nx620v.suite.data.EsimInfo
+import com.nx620v.suite.data.EsimMemory
+import com.nx620v.suite.data.EsimProfile
+import com.nx620v.suite.data.EthPortInfo
+import com.nx620v.suite.data.FanStatus
+import com.nx620v.suite.data.HardwareOverview
+import com.nx620v.suite.data.LanClientInfo
+import com.nx620v.suite.data.LedInfo
+import com.nx620v.suite.data.LockState
+import com.nx620v.suite.data.NetloadState
+import com.nx620v.suite.data.OoklaServer
+import com.nx620v.suite.data.OoklaStatus
+import com.nx620v.suite.data.PrivacyStatus
+import com.nx620v.suite.data.RebootPromptItem
+import com.nx620v.suite.data.RebootPromptState
+import com.nx620v.suite.data.RfPerfBlockState
+import com.nx620v.suite.data.RfPerfProfile
+import com.nx620v.suite.data.RouterAcsStatus
+import com.nx620v.suite.data.RouterUpdateStatus
+import com.nx620v.suite.data.SimInfo
+import com.nx620v.suite.data.SpeedtestHistoryItem
+import com.nx620v.suite.data.StarlinkPassRecord
+import com.nx620v.suite.data.StarlinkStatus
+import com.nx620v.suite.data.StorageMount
+import com.nx620v.suite.data.SystemMetrics
+import com.nx620v.suite.data.TelemetrySnapshot
+import com.nx620v.suite.data.ThrottlingInfo
+import com.nx620v.suite.data.WifiBase2Status
+import com.nx620v.suite.data.WifiClientInfo
+import com.nx620v.suite.data.WifiFullState
+import com.nx620v.suite.data.WifiRadioInfo
+import com.nx620v.suite.data.WifiRadioStat
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
+import kotlin.math.roundToLong
+
+/**
+ * Pure JSON-to-model mappers translating `nx-router` REST/WebSocket payloads into the existing
+ * Android domain models (`Models.kt`) so all Jetpack Compose screens work directly against
+ * the embedded Go daemon.
+ */
+object NxRouterJsonMapper {
+
+    private fun JsonObject?.obj(k: String): JsonObject? = this?.get(k) as? JsonObject
+    private fun JsonObject?.arr(k: String): List<JsonObject> =
+        (this?.get(k) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+    private fun JsonObject?.strList(k: String): List<String> =
+        (this?.get(k) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+    private fun JsonObject?.intList(k: String): List<Int> =
+        (this?.get(k) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }.orEmpty()
+    private fun JsonObject?.dblList(k: String): List<Double> =
+        (this?.get(k) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull }.orEmpty()
+    private fun JsonObject?.strOr(k: String, def: String = ""): String {
+        val el = this?.get(k)
+        if (el == null || el is JsonNull) return def
+        return (el as? JsonPrimitive)?.contentOrNull ?: def
+    }
+    private fun JsonObject?.strNull(k: String): String? {
+        val el = this?.get(k)
+        if (el == null || el is JsonNull) return null
+        return (el as? JsonPrimitive)?.contentOrNull
+    }
+    private fun JsonObject?.intNull(k: String): Int? = (this?.get(k) as? JsonPrimitive)?.intOrNull
+    private fun JsonObject?.longNull(k: String): Long? {
+        val p = this?.get(k) as? JsonPrimitive ?: return null
+        return p.longOrNull ?: p.doubleOrNull?.roundToLong()
+    }
+    private fun JsonObject?.dblNull(k: String): Double? = (this?.get(k) as? JsonPrimitive)?.doubleOrNull
+    private fun JsonObject?.boolNull(k: String): Boolean? {
+        val p = this?.get(k) as? JsonPrimitive ?: return null
+        p.booleanOrNull?.let { return it }
+        return when (p.contentOrNull?.lowercase()) {
+            "1", "true", "yes" -> true
+            "0", "false", "no" -> false
+            else -> null
+        }
+    }
+
+    private fun parseCell(o: JsonObject): CellInfo = CellInfo(
+        isServing = o.boolNull("is_serving") ?: false,
+        rat = o.intNull("rat") ?: 0,
+        ratName = o.strOr("rat_name", "-"),
+        cellId = o.strOr("cell_id"),
+        enbId = o.longNull("enb_id"),
+        sectorId = o.intNull("sector_id"),
+        tac = o.strOr("tac"),
+        plmn = o.strOr("plmn"),
+        operator = o.strOr("operator", "-"),
+        pci = o.intNull("pci"),
+        arfcn = o.intNull("arfcn"),
+        band = o.strOr("band", "-"),
+        freqMhz = o.dblNull("freq_mhz"),
+        rsrp = o.dblNull("rsrp"),
+        rsrq = o.dblNull("rsrq"),
+        sinr = o.dblNull("sinr"),
+    )
+
+    private fun parseCarrier(o: JsonObject): CaCarrierInfo = CaCarrierInfo(
+        label = o.strOr("label"),
+        role = o.strOr("role"),
+        tech = o.strOr("tech"),
+        isPcc = o.boolNull("is_pcc") ?: false,
+        band = o.strOr("band"),
+        pci = o.intNull("pci"),
+        arfcn = o.intNull("arfcn"),
+        freqMhz = o.dblNull("freq_mhz"),
+        dlBwMhz = o.dblNull("dl_bw_mhz"),
+        ulBwMhz = o.dblNull("ul_bw_mhz"),
+        dlState = o.intNull("dl_state"),
+        ulState = o.intNull("ul_state"),
+        scsKhz = o.intNull("scs_khz"),
+        rsrp = o.dblNull("rsrp"),
+        rsrq = o.dblNull("rsrq"),
+        sinr = o.dblNull("sinr"),
+        cqi = o.intNull("cqi"),
+        ri = o.intNull("ri"),
+        ulRi = o.intNull("ul_ri"),
+        dlMod = o.intNull("dl_mod"),
+        dlModName = o.strNull("dl_mod_name"),
+        ulMod = o.intNull("ul_mod"),
+        ulModName = o.strNull("ul_mod_name"),
+        dlMcs = o.intNull("dl_mcs"),
+        ulMcs = o.intNull("ul_mcs"),
+        dlPrb = o.intNull("dl_prb"),
+        txPwr = o.intNull("tx_pwr"),
+    )
+
+    private fun parseEthPorts(arr: List<JsonObject>): List<EthPortInfo> = arr.map { o ->
+        val speedStr = o.strNull("speed")
+        val speedMbps = o.intNull("speed_mbps")
+            ?: speedStr?.filter(Char::isDigit)?.toIntOrNull()
+            ?: 0
+        EthPortInfo(
+            id = o.strOr("id", o.strOr("name")),
+            name = o.strOr("name"),
+            linkUp = o.boolNull("link_up") ?: o.boolNull("up") ?: false,
+            speed = speedStr,
+            duplex = o.strNull("duplex"),
+            speedMbps = speedMbps,
+        )
+    }
+
+    fun parseTelemetry(o: JsonObject): TelemetrySnapshot {
+        val tsSec = o.dblNull("ts") ?: (System.currentTimeMillis() / 1000.0)
+        val tsMs = (tsSec * 1000.0).roundToLong()
+        val atSec = o.dblNull("at_updated_at")
+        val atMs = atSec?.let { (it * 1000.0).roundToLong() } ?: tsMs
+
+        val caObj = o.obj("ca")
+        val ca = CaInfo(
+            active = caObj.boolNull("active") ?: false,
+            isCa = caObj.boolNull("is_ca") ?: false,
+            isEndc = caObj.boolNull("is_endc") ?: false,
+            carrierCount = caObj.intNull("carrier_count") ?: 0,
+            activeCarrierCount = caObj.intNull("active_carrier_count") ?: 0,
+            combo = caObj.strOr("combo"),
+            summary = caObj.strOr("summary"),
+            totalDlBwMhz = caObj.dblNull("total_dl_bw_mhz"),
+            activeDlBwMhz = caObj.dblNull("active_dl_bw_mhz"),
+            totalUlBwMhz = caObj.dblNull("total_ul_bw_mhz"),
+            cqi = caObj.intNull("cqi"),
+            ri = caObj.intNull("ri"),
+            ulRi = caObj.intNull("ul_ri"),
+            dlMod = caObj.intNull("dl_mod"),
+            dlModName = caObj.strNull("dl_mod_name"),
+            ulMod = caObj.intNull("ul_mod"),
+            ulModName = caObj.strNull("ul_mod_name"),
+            dlMcs = caObj.intNull("dl_mcs"),
+            ulMcs = caObj.intNull("ul_mcs"),
+            dlPrb = caObj.intNull("dl_prb"),
+            txPwr = caObj.intNull("tx_pwr"),
+            scsKhz = caObj.intNull("scs_khz"),
+            rfBand = caObj.strNull("rf_band"),
+            rfTech = caObj.strNull("rf_tech"),
+            rfRsrp = caObj.dblNull("rf_rsrp"),
+            rfRsrq = caObj.dblNull("rf_rsrq"),
+            rfSinr = caObj.dblNull("rf_sinr"),
+            anchorBand = caObj.strNull("anchor_band"),
+            anchorBwMhz = caObj.dblNull("anchor_bw_mhz"),
+            anchorPci = caObj.intNull("anchor_pci"),
+            anchorRsrp = caObj.dblNull("anchor_rsrp"),
+            anchorSinr = caObj.dblNull("anchor_sinr"),
+            carriers = caObj.arr("carriers").map(::parseCarrier),
+        )
+
+        val lockObj = o.obj("lock")
+        val lock = LockState(
+            enabled = lockObj.boolNull("enabled") ?: false,
+            rat = lockObj.intNull("rat"),
+            earfcn = lockObj.intNull("earfcn"),
+            pci = lockObj.intNull("pci"),
+            raw = lockObj.strOr("raw"),
+        )
+
+        val bandsObj = o.obj("bands")
+        val bands = bandsObj?.let { bo ->
+            val rawHex = bo.strList("raw_hex")
+            EpbsehBands(
+                gsmHex = bo.strOr("gsm_hex", rawHex.getOrNull(0).orEmpty()),
+                umtsHex = bo.strOr("umts_hex", rawHex.getOrNull(1).orEmpty()),
+                lteHex = bo.strOr("lte_hex", rawHex.getOrNull(2).orEmpty()),
+                nrHex = bo.strOr("nr_hex", rawHex.getOrNull(3).orEmpty()),
+                umts = bo.intList("umts"),
+                lte = bo.intList("lte"),
+                nr = bo.intList("nr"),
+            )
+        }
+
+        val thermMap = buildMap<String, Double> {
+            o.obj("thermals")?.forEach { (k, v) ->
+                (v as? JsonPrimitive)?.doubleOrNull?.let { put(k, it) }
+            }
+        }
+
+        val thObj = o.obj("throttling")
+        val throttling = ThrottlingInfo(
+            state = thObj.strOr("state", "unknown"),
+            activeLabels = thObj.strList("active_labels"),
+            warnings = thObj.strList("warnings"),
+            devices = thObj.arr("devices").map { d ->
+                CoolingDeviceInfo(
+                    id = d.strOr("id"),
+                    type = d.strOr("type"),
+                    label = d.strOr("label"),
+                    curState = d.intNull("cur_state") ?: 0,
+                    maxState = d.intNull("max_state") ?: 0,
+                    active = d.boolNull("active") ?: false,
+                )
+            },
+        )
+
+        val sysObj = o.obj("system")
+        val system = SystemMetrics(
+            cpuPct = sysObj.dblNull("cpu_pct"),
+            cpuMhz = sysObj.intNull("cpu_mhz"),
+            cpuGov = sysObj.strOr("cpu_gov"),
+            memPct = sysObj.dblNull("mem_pct"),
+            memUsedMb = sysObj.dblNull("mem_used_mb"),
+            memTotalMb = sysObj.dblNull("mem_total_mb"),
+            dlMbps = sysObj.dblNull("dl_mbps") ?: 0.0,
+            ulMbps = sysObj.dblNull("ul_mbps") ?: 0.0,
+            conntrackCount = sysObj.intNull("conntrack_count"),
+            conntrackMax = sysObj.intNull("conntrack_max"),
+        )
+
+        val acObj = o.obj("antenna_chains")
+        val chains = AntennaChains(
+            lteRsrp = acObj.dblList("lte_rsrp"),
+            lteSinr = acObj.dblList("lte_sinr"),
+            nrRsrp = acObj.dblList("nr_rsrp"),
+            nrSinr = acObj.dblList("nr_sinr"),
+            lteMimoRaw = acObj.strOr("lte_mimo_raw"),
+            nrMimoRaw = acObj.strOr("nr_mimo_raw"),
+            caBandInfo = acObj.strOr("ca_band_info"),
+            rrcState = acObj.strOr("rrc_state"),
+            lteThroughput = acObj.strOr("lte_throughput"),
+            nrThroughput = acObj.strOr("nr_throughput"),
+        )
+
+        val fanObj = o.obj("fan")
+        val devObj = o.obj("device")
+
+        return TelemetrySnapshot(
+            timestampMs = tsMs,
+            atUpdatedAtMs = atMs,
+            atStale = o.boolNull("at_stale") ?: false,
+            connectedSsh = true,
+            ratActive = o.intNull("rat_active"),
+            ratActiveName = o.strOr("rat_active_name", "-"),
+            techBadge = o.strOr("tech_badge", "-"),
+            ratPref = o.intNull("rat_pref"),
+            ratPrefName = o.strOr("rat_pref_name", "-"),
+            e5gOpt = o.intNull("e5g_opt"),
+            e5gOptName = o.strOr("e5g_opt_name", "-"),
+            e5gSaEnabled = o.boolNull("e5g_sa_enabled"),
+            reg4g = o.intNull("reg_4g"),
+            reg5g = o.intNull("reg_5g"),
+            lock = lock,
+            bands = bands,
+            ca = ca,
+            serving = o.obj("serving")?.let(::parseCell),
+            cells = o.arr("cells").map(::parseCell),
+            wanIface = o.strOr("wan_iface"),
+            ipv4 = o.strOr("ipv4"),
+            ipv6 = o.strOr("ipv6"),
+            mobiledogState = o.strOr("mobiledog_state", "unknown"),
+            thermals = thermMap,
+            throttling = throttling,
+            system = system,
+            ethPorts = parseEthPorts(o.arr("eth_ports")),
+            fanGear = fanObj.intNull("actual_gear") ?: o.intNull("fan_gear"),
+            fanRpm = fanObj.intNull("rpm") ?: o.intNull("fan_rpm"),
+            antennaType = o.strNull("antenna_type"),
+            antennaChains = chains,
+            deviceModel = devObj.strOr("model", o.strOr("device_model", "TP-Link NX620v")),
+            firmwareVersion = devObj.strOr("firmware", o.strOr("firmware_version")),
+            uptimeSec = o.longNull("uptime_s") ?: o.longNull("uptime_sec"),
+            webError = o.strNull("web_error"),
+        )
+    }
+
+    fun parseHardware(o: JsonObject): HardwareOverview {
+        val cpuObj = o.obj("cpu_freq") ?: o.obj("cpu")
+        val fanObj = o.obj("fan")
+        val privObj = o.obj("privacy")
+        val diagObj = o.obj("diag_stream")
+        val swObj = o.obj("switch")
+        val antObj = o.obj("antenna")
+        val wanObj = o.obj("wan")
+
+        val daemons = o.arr("daemons").map { d ->
+            DaemonStatus(
+                name = d.strOr("name"),
+                running = d.boolNull("running") ?: false,
+                paused = d.boolNull("paused") ?: false,
+                pid = d.strOr("pid"),
+            )
+        }
+        val privDaemons = privObj.arr("daemons").map { d ->
+            DaemonStatus(
+                name = d.strOr("name"),
+                running = d.boolNull("running") ?: false,
+                paused = d.boolNull("paused") ?: false,
+                pid = d.strOr("pid"),
+            )
+        }
+
+        return HardwareOverview(
+            cpuFreq = CpuFreqInfo(
+                curMhz = cpuObj.intNull("cur_mhz") ?: cpuObj.intNull("mhz"),
+                governor = cpuObj.strOr("governor"),
+                availableGovernors = cpuObj.strList("available_governors").ifEmpty { cpuObj.strList("available") },
+            ),
+            hwnatEnabled = o.boolNull("hwnat_enabled") ?: o.obj("hwnat").boolNull("enabled"),
+            switchHwLed = swObj.intNull("hw_led") ?: o.intNull("switch_hw_led"),
+            switchPortMirror = swObj.intNull("port_mirror") ?: o.intNull("switch_port_mirror"),
+            masterLed = o.intNull("master_led"),
+            antennaMainGpio = antObj.intNull("main_gpio") ?: o.intNull("antenna_main_gpio"),
+            antennaDivGpio = antObj.intNull("div_gpio") ?: o.intNull("antenna_div_gpio"),
+            antennaType = antObj.strNull("type") ?: o.strNull("antenna_type"),
+            roamingEnabled = wanObj.boolNull("roaming") ?: o.boolNull("roaming_enabled"),
+            imsSwitch = wanObj.boolNull("ims_switch") ?: o.boolNull("ims_switch"),
+            ethPorts = parseEthPorts(o.arr("eth_ports")),
+            storage = o.arr("storage").map { m ->
+                StorageMount(
+                    mount = m.strOr("mount"),
+                    usedMb = m.dblNull("used_mb") ?: 0.0,
+                    totalMb = m.dblNull("total_mb") ?: 0.0,
+                    usePct = m.strOr("use_pct"),
+                )
+            },
+            daemons = daemons,
+            leds = o.arr("leds").map { l ->
+                LedInfo(
+                    name = l.strOr("name"),
+                    brightness = l.intNull("brightness") ?: 0,
+                    maxBrightness = l.intNull("max_brightness") ?: 1,
+                    trigger = l.strOr("trigger"),
+                    triggers = l.strList("triggers"),
+                )
+            },
+            fan = FanStatus(
+                mode = fanObj.strOr("mode", "factory"),
+                targetGear = fanObj.intNull("target_gear") ?: 0,
+                actualGear = fanObj.intNull("actual_gear"),
+                rpm = fanObj.intNull("rpm"),
+                peakTempC = fanObj.dblNull("peak_temp_c") ?: fanObj.dblNull("peak_temp"),
+                thermalEnginePaused = fanObj.boolNull("thermal_engine_paused") ?: false,
+                failsafeActive = fanObj.boolNull("failsafe_active") ?: false,
+            ),
+            privacy = PrivacyStatus(
+                cwmpEnabled = privObj.boolNull("cwmp_enabled"),
+                fwCheckEnabled = privObj.boolNull("fw_check_enabled"),
+                fwAutoUpgradeEnabled = privObj.boolNull("fw_auto_upgrade_enabled"),
+                bulkDataEnabled = privObj.boolNull("bulk_data_enabled"),
+                daemons = privDaemons,
+            ),
+            diagStream = DiagStreamStatus(
+                running = diagObj.boolNull("running") ?: false,
+                listening = diagObj.boolNull("listening") ?: false,
+                ip = diagObj.strOr("ip"),
+                port = diagObj.intNull("port") ?: 10001,
+                pid = diagObj.intNull("pid"),
+                logControld = diagObj.boolNull("log_controld") ?: false,
+            ),
+        )
+    }
+
+    fun parseWifi(o: JsonObject): WifiFullState {
+        fun parseStat(st: JsonObject?): WifiRadioStat = WifiRadioStat(
+            tempC = st.intNull("temp_c") ?: st.intNull("temp"),
+            utilPct = st.intNull("util_pct"),
+            utilRaw = st.intNull("util_raw"),
+            txPer = st.dblNull("tx_per"),
+            rxPer = st.dblNull("rx_per"),
+            txSuccess = st.longNull("tx_success"),
+            rxSuccess = st.longNull("rx_success"),
+        )
+        val drv = o.obj("driver_5g") ?: o.obj("driver5g")
+        val b2 = o.obj("base2") ?: o.obj("bw160")
+        return WifiFullState(
+            radios = o.arr("radios").map { r ->
+                WifiRadioInfo(
+                    stack = r.strOr("stack"),
+                    iface = r.strOr("iface"),
+                    band = r.strOr("band"),
+                    enabled = r.boolNull("enabled") ?: false,
+                    channel = r.intNull("channel"),
+                    autoChannel = r.boolNull("auto_channel") ?: false,
+                    bandwidth = r.strOr("bandwidth"),
+                    transmitPower = r.strOr("transmit_power"),
+                    standard = r.strOr("standard"),
+                    ssid = r.strOr("ssid"),
+                    securityMode = r.strOr("security_mode"),
+                    hidden = r.boolNull("hidden") ?: false,
+                )
+            },
+            clients = o.arr("clients").map { c ->
+                WifiClientInfo(
+                    mac = c.strOr("mac"),
+                    band = c.strOr("band"),
+                    signalDbm = c.intNull("signal_dbm") ?: c.intNull("rssi"),
+                    txRateMbps = c.strOr("tx_rate_mbps", c.strOr("tx_rate")),
+                    rxRateMbps = c.strOr("rx_rate_mbps", c.strOr("rx_rate")),
+                    standard = c.strOr("standard"),
+                )
+            },
+            stat2g = parseStat(o.obj("stat_2g") ?: o.obj("stats")?.obj("ra0")),
+            stat5g = parseStat(o.obj("stat_5g") ?: o.obj("stats")?.obj("rai0")),
+            driver5g = Driver5gInfo(
+                channel = drv.intNull("channel"),
+                centerChannel = drv.intNull("center_channel"),
+                bwRaw = drv.strOr("bw_raw"),
+                is160Mhz = drv.boolNull("is_160mhz") ?: false,
+            ),
+            base2 = WifiBase2Status(
+                active = b2.boolNull("active") ?: false,
+                applying = b2.boolNull("applying") ?: false,
+                state = b2.strOr("state"),
+                detail = b2.strOr("detail"),
+                calibrationMode = b2.strOr("calibration_mode", "NONE"),
+                tmpfsMounted = b2.boolNull("tmpfs_mounted") ?: false,
+                t4Primed = b2.boolNull("t4_primed") ?: false,
+                primedBlocks = b2.intList("primed_blocks"),
+                e2p52 = b2.strOr("e2p52"),
+                e2p190 = b2.strOr("e2p190"),
+                e2p197 = b2.strOr("e2p197"),
+            ),
+            error = o.strNull("error"),
+        )
+    }
+
+    fun parseRfPerf(o: JsonObject): RfPerfProfile {
+        val blocks = o.arr("blocks").map { b ->
+            val act = b.boolNull("active") ?: false
+            RfPerfBlockState(
+                key = b.strOr("key"),
+                label = b.strOr("label"),
+                description = b.strOr("description"),
+                active = act,
+                nvramActive = b.boolNull("nvram_active") ?: act,
+            )
+        }
+        return RfPerfProfile(
+            state = o.strOr("state", "default"),
+            activeBlocks = o.intNull("active_blocks") ?: blocks.count { it.active },
+            totalBlocks = o.intNull("total_blocks") ?: blocks.size,
+            puschLbrmDisabled = o.intNull("pusch_lbrm_disabled"),
+            blocks = blocks,
+        )
+    }
+
+    fun parseStarlink(o: JsonObject): StarlinkStatus {
+        val st = o.obj("status") ?: o
+        val passesArr = o.arr("passes").ifEmpty { st.arr("passes") }
+        return StarlinkStatus(
+            active = st.boolNull("active") ?: false,
+            satelliteDetected = st.boolNull("satellite_detected") ?: false,
+            satelliteHasIp = st.boolNull("satellite_has_ip") ?: false,
+            earfcn = st.intNull("earfcn") ?: 3425,
+            plmn = st.strOr("plmn", "72435"),
+            apn = st.strOr("apn", "zap.vivo.com.br"),
+            ipv4Only = st.boolNull("ipv4_only") ?: true,
+            fastPdn = st.boolNull("fast_pdn") ?: true,
+            pauseMobiledog = st.boolNull("pause_mobiledog") ?: true,
+            forcePlmn = st.boolNull("force_plmn") ?: false,
+            keepalive = st.boolNull("keepalive") ?: true,
+            detail = st.strOr("detail"),
+            actionsLog = st.strList("actions_log"),
+            passes = passesArr.map { p ->
+                StarlinkPassRecord(
+                    id = p.intNull("id") ?: 0,
+                    startedAtMs = ((p.dblNull("started_at") ?: 0.0) * 1000.0).roundToLong(),
+                    endedAtMs = p.dblNull("ended_at")?.let { (it * 1000.0).roundToLong() },
+                    earfcn = p.intNull("earfcn") ?: 3425,
+                    plmn = p.strOr("plmn"),
+                    pcis = p.intList("pcis"),
+                    bestRsrp = p.dblNull("best_rsrp"),
+                    bestSinr = p.dblNull("best_sinr"),
+                    ipv4 = p.strOr("ipv4"),
+                    attachMs = p.longNull("attach_ms"),
+                )
+            },
+        )
+    }
+
+    fun parseEsim(o: JsonObject): EsimInfo {
+        val mem = o.obj("memory")
+        return EsimInfo(
+            eid = o.strOr("eid"),
+            aid = o.strOr("aid"),
+            profiles = o.arr("profiles").map { p ->
+                EsimProfile(
+                    iccid = p.strOr("iccid"),
+                    iccidRaw = p.strOr("iccid_raw", p.strOr("iccid")),
+                    active = p.boolNull("active") ?: false,
+                    state = p.strOr("state"),
+                    profileClass = p.strOr("class"),
+                    provider = p.strOr("provider"),
+                    name = p.strOr("name"),
+                    nickname = p.strOr("nickname"),
+                )
+            },
+            memory = mem?.let {
+                EsimMemory(
+                    freeNvmBytes = it.longNull("free_nvm") ?: 0L,
+                    freeRamBytes = it.longNull("free_ram") ?: 0L,
+                )
+            },
+        )
+    }
+
+    fun parseOoklaStatus(o: JsonObject): OoklaStatus = OoklaStatus(
+        installed = o.boolNull("installed") ?: false,
+        hasCaBundle = o.boolNull("ca_ok") ?: false,
+        version = o.strOr("version"),
+    )
+
+    fun parseOoklaServers(o: JsonObject): List<OoklaServer> = o.arr("servers").mapNotNull { s ->
+        val id = s.intNull("id") ?: return@mapNotNull null
+        OoklaServer(
+            id = id,
+            name = s.strOr("name"),
+            location = s.strOr("location"),
+            country = s.strOr("country"),
+            host = s.strOr("host"),
+            countryCode = s.strOr("cc"),
+            isNearby = s.strOr("source") == "nearby",
+        )
+    }
+
+    fun parseSpeedtestHistory(o: JsonObject): List<SpeedtestHistoryItem> = o.arr("runs").map { r ->
+        val tsSec = r.dblNull("ts") ?: 0.0
+        val resObj = r.obj("result")
+        val thermObj = resObj.obj("thermal_profile")
+        val srvName = r.strOr("server_name")
+        val srvLoc = r.strOr("server_location")
+        val label = listOf(srvName, srvLoc).filter { it.isNotBlank() }.joinToString(" · ")
+        SpeedtestHistoryItem(
+            timestampMs = (tsSec * 1000.0).roundToLong(),
+            mode = r.strOr("kind", "wan"),
+            downloadMbps = r.dblNull("dl_mbps"),
+            uploadMbps = r.dblNull("ul_mbps"),
+            pingMs = r.dblNull("ping_ms"),
+            jitterMs = r.dblNull("jitter_ms"),
+            serverLabel = label,
+            resultUrl = r.strOr("result_url"),
+            rfSummary = r.strOr("rf_summary"),
+            peakTempC = thermObj.dblNull("peak_overall") ?: thermObj.dblNull("peak_soc"),
+        )
+    }
+
+    fun parseNetloadState(o: JsonObject): NetloadState {
+        val st = o.obj("state") ?: o
+        return NetloadState(
+            running = st.boolNull("running") ?: false,
+            paused = st.boolNull("paused") ?: false,
+            status = st.strOr("status", "idle"),
+            runId = st.strOr("run_id"),
+            pid = st.intNull("pid") ?: 0,
+            serverCode = st.strOr("server_code", "sao"),
+            serverLabel = st.strOr("server_label", "São Paulo (BR)"),
+            serverIp = st.strOr("server_ip"),
+            url = st.strOr("url"),
+            iface = st.strOr("iface"),
+            threads = st.intNull("threads") ?: 8,
+            activeThreads = st.intNull("active_threads") ?: 0,
+            rateLimitMbps = st.dblNull("rate_limit_mbps") ?: 0.0,
+            durationSec = st.longNull("duration_sec") ?: 300L,
+            elapsedSec = st.dblNull("elapsed_sec") ?: 0.0,
+            remainingSec = st.dblNull("remaining_sec") ?: 0.0,
+            targetBytes = st.longNull("target_bytes") ?: 0L,
+            totalBytes = st.longNull("total_bytes") ?: 0L,
+            currentMbps = st.dblNull("current_mbps") ?: 0.0,
+            avgMbps = st.dblNull("avg_mbps") ?: 0.0,
+            peakMbps = st.dblNull("peak_mbps") ?: 0.0,
+            pingMs = st.dblNull("ping_ms"),
+            jitterMs = st.dblNull("jitter_ms"),
+            pingSent = st.longNull("ping_sent") ?: 0L,
+            pingOk = st.longNull("ping_ok") ?: 0L,
+            packetLossPct = st.dblNull("packet_loss_pct") ?: 0.0,
+            errors = st.longNull("errors") ?: 0L,
+            reconnects = st.longNull("reconnects") ?: 0L,
+            startedAt = st.longNull("started_at") ?: 0L,
+            updatedAt = st.longNull("updated_at") ?: 0L,
+            errorMsg = st.strOr("error_msg"),
+            history = st.dblList("history"),
+            alreadyRunning = o.boolNull("already_running") ?: st.boolNull("already_running") ?: false,
+        )
+    }
+
+    fun parseSimInfo(o: JsonObject): SimInfo = SimInfo(
+        cpin = o.strOr("cpin"),
+        iccid = o.strOr("iccid"),
+        imsi = o.strOr("imsi"),
+        imei = o.strOr("imei"),
+        mobileCli = o.strOr("mobile_cli"),
+    )
+
+    fun parseLanClients(o: JsonObject): List<LanClientInfo> = o.arr("clients").map { c ->
+        LanClientInfo(
+            ip = c.strOr("ip"),
+            mac = c.strOr("mac"),
+            hostname = c.strOr("hostname"),
+            iface = c.strOr("iface"),
+        )
+    }
+
+    fun parseBandScan(o: JsonObject): List<BandScanEntry> = o.arr("results").map { b ->
+        BandScanEntry(
+            band = b.intNull("band") ?: 0,
+            rsrp = b.dblNull("rsrp"),
+            sinr = b.dblNull("sinr"),
+            pci = b.intNull("pci"),
+            earfcn = b.intNull("earfcn"),
+            cellCount = b.intNull("cell_count") ?: 0,
+        )
+    }
+
+    fun parseRebootPrompt(o: JsonObject): RebootPromptState {
+        val pending = o.boolNull("pending") ?: false
+        val items = o.arr("items").map { it ->
+            RebootPromptItem(
+                key = it.strOr("key"),
+                label = it.strOr("label"),
+                detail = it.strOr("detail"),
+            )
+        }
+        return RebootPromptState(
+            pending = pending && items.isNotEmpty(),
+            bootEpochSec = o.longNull("boot_epoch") ?: o.longNull("boot_epoch_sec"),
+            items = items,
+        )
+    }
+
+    fun parseRouterUpdateStatus(o: JsonObject): RouterUpdateStatus = RouterUpdateStatus(
+        currentVersion = o.strOr("current_version"),
+        latestVersion = o.strOr("latest_version"),
+        tagName = o.strOr("tag_name"),
+        updateAvailable = o.boolNull("update_available") ?: false,
+        autoUpdate = o.boolNull("auto_update") ?: false,
+        checking = o.boolNull("checking") ?: false,
+        applying = o.boolNull("applying") ?: false,
+        stage = o.strOr("stage"),
+        releaseUrl = o.strOr("release_url"),
+        releaseNotes = o.strOr("release_notes"),
+        publishedAt = o.strOr("published_at"),
+        hasRollback = o.boolNull("has_rollback") ?: false,
+        lastCheckedAt = o.dblNull("last_checked_at") ?: 0.0,
+        error = o.strOr("error"),
+    )
+
+    fun parseRouterAcsStatus(o: JsonObject): RouterAcsStatus {
+        val obj = o.obj("acs") ?: o
+        return RouterAcsStatus(
+            enrolled = obj.boolNull("enrolled") ?: false,
+            deviceUid = obj.strOr("device_uid"),
+            name = obj.strOr("name"),
+            mgmtIp = obj.strOr("mgmt_ip"),
+            gw = obj.strOr("gw"),
+            hasRevokeToken = obj.boolNull("has_revoke_token") ?: false,
+        )
+    }
+}

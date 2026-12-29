@@ -663,3 +663,31 @@ sealed class UpdateStatus {
     data class ReadyToInstall(val release: UpdateRelease, val sessionId: Int) : UpdateStatus()
     data class Error(val message: String, val release: UpdateRelease? = null) : UpdateStatus()
 }
+
+// --- Embedded Router Panel (`nx-router`) Self-Updater ---
+
+data class RouterUpdateStatus(
+    val currentVersion: String = "",
+    val latestVersion: String = "",
+    val tagName: String = "",
+    val updateAvailable: Boolean = false,
+    val autoUpdate: Boolean = false,
+    val checking: Boolean = false,
+    val applying: Boolean = false,
+    val stage: String = "",
+    val releaseUrl: String = "",
+    val releaseNotes: String = "",
+    val publishedAt: String = "",
+    val hasRollback: Boolean = false,
+    val lastCheckedAt: Double = 0.0,
+    val error: String = "",
+)
+
+data class RouterAcsStatus(
+    val enrolled: Boolean = false,
+    val deviceUid: String = "",
+    val name: String = "",
+    val mgmtIp: String = "",
+    val gw: String = "",
+    val hasRevokeToken: Boolean = false,
+)

@@ -45,7 +45,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.nx620v.suite.data.WifiRadioInfo
-import com.nx620v.suite.data.WifiRepository
+import com.nx620v.suite.data.UiCatalogs
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.MetricTile
@@ -82,7 +82,7 @@ fun WifiScreen(
         }
         val bwChoices = if (is5g) listOf("20MHz", "40MHz", "80MHz", "160MHz") else listOf("20MHz", "40MHz")
         val parsedCh = if (!autoCh) chText.toIntOrNull() else null
-        val invalid160Ch = is5g && bw == "160MHz" && !autoCh && parsedCh !in WifiRepository.VALID_160_CHANNELS
+        val invalid160Ch = is5g && bw == "160MHz" && !autoCh && parsedCh !in UiCatalogs.VALID_160_CHANNELS
         AlertDialog(
             onDismissRequest = { editingRadio = null },
             title = { Text("Edit ${radio.band} Radio") },
@@ -204,7 +204,7 @@ fun WifiScreen(
                     )
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    WifiRepository.VALID_160_CHANNELS.forEach { ch ->
+                    UiCatalogs.VALID_160_CHANNELS.forEach { ch ->
                         FilterChip(
                             selected = selected160Ch == ch,
                             onClick = { selected160Ch = ch },
