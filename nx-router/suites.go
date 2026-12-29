@@ -152,7 +152,7 @@ func (s *Suites) overview() (M, error) {
 		k, _, _ := strings.Cut(ln, ":")
 		kv[strings.ToLower(strings.TrimSpace(k))] = true
 	}
-	ports := parseEthPorts(sec("ETHPHY"), sec("ETHBR"), sec("ETH1"))
+	ports := stabilizeEthPorts(parseEthPorts(sec("ETHPHY"), sec("ETHBR"), sec("ETH1")), nil, sysfsPortCarrier)
 	e1 := ports[len(ports)-1]
 	if !kv["link"] {
 		ethtoolPort(e1, sec("ETH"))

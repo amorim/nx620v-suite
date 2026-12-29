@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -626,6 +627,61 @@ func parseEthPorts(phy, bridge, eth1 string) []M {
 		}
 	}
 	return append(out, p)
+}
+
+func sysfsPortCarrier(dev string) (up bool, ok bool) {
+	if dev == "" || strings.Contains(dev, "/") {
+		return false, false
+	}
+	b, err := os.ReadFile("/sys/class/net/" + dev + "/carrier")
+	if err != nil {
+		return false, false
+	}
+	switch strings.TrimSpace(string(b)) {
+	case "1":
+		return true, true
+	case "0":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// stabilizeEthPorts reconciles /proc/rtl8367s/phy_status against the kernel driver's
+// mutex-locked /sys/class/net/<dev>/carrier state. On the NX620v, concurrent MDIO reads
+// from /proc/rtl8367s/phy_status and the 1s rtl822x kworker cause transient false
+// link-up/down spikes on LAN ports; sysfs carrier is immune to that race.
+func stabilizeEthPorts(ports, prev []M, readCarrier func(string) (bool, bool)) []M {
+	if readCarrier == nil {
+		readCarrier = sysfsPortCarrier
+	}
+	prevByID := map[string]M{}
+	for _, pr := range prev {
+		if id := str(pr["id"]); id != "" {
+			prevByID[id] = pr
+		}
+	}
+	for _, p := range ports {
+		id := str(p["id"])
+		if !strings.HasPrefix(id, "lan") {
+			continue
+		}
+		dev := str(p["dev"])
+		carUp, ok := readCarrier(dev)
+		if !ok {
+			continue
+		}
+		if !carUp {
+			p["up"] = false
+			p["speed"], p["speed_short"], p["speed_mbps"], p["duplex"] = nil, nil, nil, nil
+		} else if !boolean(p["up"]) {
+			p["up"] = true
+			if pr := prevByID[id]; pr != nil && boolean(pr["up"]) {
+				p["speed"], p["speed_short"], p["speed_mbps"], p["duplex"] = pr["speed"], pr["speed_short"], pr["speed_mbps"], pr["duplex"]
+			}
+		}
+	}
+	return ports
 }
 
 func netPortUp(state, carrier, flags string) bool {

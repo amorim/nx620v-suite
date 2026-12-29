@@ -565,7 +565,7 @@ func (m *Modem) readSystem(s Scope, ts float64, secs map[string]string) (M, M) {
 				ports[n] = p
 			}
 		}
-		m.ethPorts = parseEthPorts(secs["ETHPHY"], secs["ETHBR"], secs["ETH1"])
+		m.ethPorts = stabilizeEthPorts(parseEthPorts(secs["ETHPHY"], secs["ETHBR"], secs["ETH1"]), m.ethPorts, sysfsPortCarrier)
 	}
 	lan, lanUp := false, false
 	for _, p := range m.ethPorts {

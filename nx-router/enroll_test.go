@@ -161,3 +161,31 @@ func TestACSTicketExtractAndHPKEEnrollAndKillSwitch(t *testing.T) {
 		t.Fatal("expected acs status enrolled=false after revoke")
 	}
 }
+
+func TestStabilizeEthPortsSuppressesMDIORaceFlicker(t *testing.T) {
+	bridge := "port=1 dev=eth0.3 group=37 iso=0\nport=2 dev=eth0.4 group=37 iso=0\n"
+	// Simulated MDIO race: phy_status erroneously reports link=1 on eth0.3 & eth0.4 while carrier=0
+	spuriousPhy := "0 1 1 0 0\n10M 10M 10M 10M 10M\nHD HD HD HD HD\n"
+	ports := stabilizeEthPorts(parseEthPorts(spuriousPhy, bridge, "link:1\nspeed:1000\nduplex:1\n"), nil, func(dev string) (bool, bool) {
+		return false, true // both LAN ports unplugged in sysfs carrier
+	})
+	if boolean(ports[0]["up"]) || boolean(ports[1]["up"]) {
+		t.Fatalf("expected spurious MDIO link=1 to be suppressed when carrier=0: %+v", ports)
+	}
+	if !boolean(ports[2]["up"]) {
+		t.Fatalf("expected eth1 (2.5G) to remain up: %+v", ports[2])
+	}
+
+	// Simulated MDIO false-negative while genuinely plugged in (carrier=1): preserves previous speed
+	prev := []M{{"id": "lan1", "up": true, "speed": "1000Mb/s", "speed_short": "1G", "speed_mbps": 1000, "duplex": "Full"}}
+	dropPhy := "0 0 0 0 0\n10M 10M 10M 10M 10M\nHD HD HD HD HD\n"
+	ports2 := stabilizeEthPorts(parseEthPorts(dropPhy, bridge, ""), prev, func(dev string) (bool, bool) {
+		return dev == "eth0.3", true
+	})
+	if !boolean(ports2[0]["up"]) || ports2[0]["speed_short"] != "1G" {
+		t.Fatalf("expected plugged LAN 1 to stay up at 1G on MDIO race: %+v", ports2[0])
+	}
+	if boolean(ports2[1]["up"]) {
+		t.Fatalf("expected unplugged LAN 2 to stay down: %+v", ports2[1])
+	}
+}
