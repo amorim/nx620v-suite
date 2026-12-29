@@ -1,13 +1,4 @@
-> [!CAUTION]
-> # ⚠️ USE POR SUA CONTA E RISCO
->
-> **Este programa é EXPERIMENTAL, NÃO OFICIAL e vem SEM NENHUMA GARANTIA.**
->
-> **Os autores não assumem NENHUMA responsabilidade** pelo uso, incluindo: aparelho danificado ou inutilizado, perda de garantia, bloqueio de linha, perda de perfis ou códigos de eSIM, falta de internet, perda de dados e descumprimento de regras da operadora ou da Anatel.
->
-> **Ele roda como root no seu roteador** e altera modem, Wi-Fi, ventoinha e eSIM. Se você não sabe desfazer uma configuração errada, **não instale**.
->
-> Sem vínculo com a TP-Link, a Quectel, a MediaTek ou as operadoras. Valem também as seções 15 e 16 da GNU GPL 3.0 (arquivo `LICENSE`).
+Suíte 100% embarcada em Go no TP-Link NX620v — painel web responsivo (PC, Android e iOS), blindagem LAN em 4 camadas, auto-atualizador e Boot Automático pós-quântico.
 
 ## Novidades da v2.0.1 — Blindagem LAN no NX620v & Web Mobile Material 3
 
@@ -54,6 +45,9 @@ A série **v2.0** substitui completamente o antigo backend Python no PC por um *
 
 **Não exponha a porta `8620` à internet.**
 
-## Créditos e Licença
+## Aviso de responsabilidade, Créditos e Licença
+
+> [!CAUTION]
+> **USE POR SUA CONTA E RISCO.** Este programa é experimental, não oficial e fornecido **sem nenhuma garantia**. Ele roda como `root` no seu roteador e altera modem, Wi-Fi, ventoinha e eSIM. Os autores não assumem nenhuma responsabilidade por danos ao aparelho, perda de garantia, bloqueio de linha, perda de perfis eSIM ou descumprimento de regras da operadora/Anatel. Sem vínculo com TP-Link, Quectel, MediaTek ou operadoras (seções 15 e 16 da GNU GPL 3.0).
 
 GNU GPL 3.0. Base do porte Go embarcado derivada e creditada a [`diogosilvan/nx620v-suite`](https://github.com/diogosilvan/nx620v-suite). Componentes de terceiros estão listados em `THIRD_PARTY_LICENSES.txt`. Todos os binários desta release são compilados pelo GitHub Actions diretamente a partir do código desta tag e acompanhados de `SHA256SUMS.txt`.
