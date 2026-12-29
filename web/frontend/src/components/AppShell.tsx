@@ -107,6 +107,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     toggleAllBootReapply,
     confirmRevertAllMods,
     updateInfo,
+    updaterStatus,
     setSettingsOpen,
     setAnatelSearchOverride,
     notify,
@@ -550,25 +551,44 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 }}
               />
 
-              {updateInfo?.has_update && /^https:\/\//i.test(updateInfo.release_url || '') && (
+              {updaterStatus?.update_available ? (
                 <Tooltip title={t('topbar.updateTooltip')}>
                   <Chip
                     size="small"
                     clickable
-                    component="a"
-                    href={updateInfo.release_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    onClick={() => setSettingsOpen(true)}
                     icon={<SystemUpdateAltRoundedIcon sx={{ fontSize: '15px !important' }} />}
-                    label={t('topbar.updateAvailable', { ver: updateInfo.latest_version })}
+                    label={t('topbar.updateAvailable', { ver: updaterStatus.latest_version })}
                     sx={{
                       bgcolor: theme.m3.primaryContainer,
                       color: theme.m3.onPrimaryContainer,
                       fontWeight: 600,
-                      textDecoration: 'none',
                     }}
                   />
                 </Tooltip>
+              ) : (
+                !updaterStatus &&
+                updateInfo?.has_update &&
+                /^https:\/\//i.test(updateInfo.release_url || '') && (
+                  <Tooltip title={t('topbar.updateTooltip')}>
+                    <Chip
+                      size="small"
+                      clickable
+                      component="a"
+                      href={updateInfo.release_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      icon={<SystemUpdateAltRoundedIcon sx={{ fontSize: '15px !important' }} />}
+                      label={t('topbar.updateAvailable', { ver: updateInfo.latest_version })}
+                      sx={{
+                        bgcolor: theme.m3.primaryContainer,
+                        color: theme.m3.onPrimaryContainer,
+                        fontWeight: 600,
+                        textDecoration: 'none',
+                      }}
+                    />
+                  </Tooltip>
+                )
               )}
 
               <Tooltip title="System · Wi-Fi 160M · Cooler">

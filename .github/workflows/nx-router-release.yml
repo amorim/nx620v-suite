@@ -1,0 +1,82 @@
+name: NX620v Suite Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'nx-router-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clonar repositório
+        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: |
+            nx-router/go.sum
+            nx-wake/go.sum
+
+      - name: Verificar versão no código
+        working-directory: nx-router
+        run: |
+          VER="${GITHUB_REF_NAME#nx-router-}"
+          VER="${VER#v}"
+          grep -qF "const version = \"${VER}\"" server.go
+
+      - name: Empacotar e testar nx-router
+        working-directory: nx-router
+        run: |
+          go run ./tools/pack
+          go vet .
+          if ! go test -count=1 . > teste.log 2>&1; then
+            cat teste.log
+            grep -E '^ *--- FAIL|_test\.go:[0-9]+:|^panic|^FAIL' teste.log | cut -c1-400 | head -8 | sed 's/^/::error::/'
+            exit 1
+          fi
+          python3 tools/test_instalar.py
+
+      - name: Testar launcher desktop (nx-wake)
+        working-directory: nx-wake
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Compilar NX620v Suite (Desktop) e nx-router (NX620v ARM64)
+        run: |
+          mkdir -p release-assets
+          (cd nx-router && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/nx-router-linux-arm64 .)
+          (cd nx-wake && \
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-Windows-x64.exe . && \
+            CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-Windows-arm64.exe . && \
+            CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-macOS-arm64 . && \
+            CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-macOS-x64 . && \
+            CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-Linux-x64 . && \
+            CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-Linux-arm64 .)
+          (cd release-assets && sha256sum NX620v-Suite-* nx-router-linux-arm64 > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Publicar Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VER="${GITHUB_REF_NAME#nx-router-}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "NX620v Suite ${VER}" \
+            --notes-file nx-router/RELEASE_NOTES.md \
+            release-assets/NX620v-Suite-Windows-x64.exe \
+            release-assets/NX620v-Suite-Windows-arm64.exe \
+            release-assets/NX620v-Suite-macOS-arm64 \
+            release-assets/NX620v-Suite-macOS-x64 \
+            release-assets/NX620v-Suite-Linux-x64 \
+            release-assets/NX620v-Suite-Linux-arm64 \
+            release-assets/nx-router-linux-arm64 \
+            release-assets/SHA256SUMS.txt \
+            nx-router/LICENSE \
+            nx-router/THIRD_PARTY_LICENSES.txt

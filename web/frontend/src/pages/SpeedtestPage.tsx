@@ -653,6 +653,13 @@ export const SpeedtestPage: React.FC = () => {
 
   const searchTimerRef = useRef<number | null>(null);
   const loadHistoryRef = useRef<() => Promise<void>>(async () => {});
+  const lanAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      lanAbortRef.current?.abort();
+    };
+  }, []);
 
   // Keep Automático ALWAYS as the 1st option in the Autocomplete list
   const serverOptions = useMemo(() => {
@@ -1035,11 +1042,257 @@ export const SpeedtestPage: React.FC = () => {
     }
   };
 
+  const runBrowserLanTest = async () => {
+    lanAbortRef.current?.abort();
+    const ac = new AbortController();
+    lanAbortRef.current = ac;
+    const { signal } = ac;
+    const pin = getUiPin();
+    const hdrs: Record<string, string> = pin ? { 'X-UI-Pin': pin } : {};
+    const workers = Math.max(1, Math.min(lanStreams, 6));
+    const durMs = Math.max(2, lanSecs) * 1000;
+    const doDl = lanMode === 'both' || lanMode === 'dl';
+    const doUl = lanMode === 'both' || lanMode === 'ul';
+    const ifaceName = status?.detected_lan?.iface || 'auto';
+
+    setLanLive({ ...EMPTY_LIVE, phase: 'ping', iface: ifaceName });
+    setRunningKind('lan');
+
+    try {
+      // 1. Ping & jitter (1 warmup + 8 samples)
+      const rtts: number[] = [];
+      for (let i = 0; i < 9; i++) {
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        const t0 = performance.now();
+        const resp = await fetch(`/api/speedtest/lan/ping?n=${i}&t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: hdrs,
+          signal,
+        });
+        await resp.text();
+        const dt = performance.now() - t0;
+        if (i > 0) rtts.push(dt);
+      }
+      const pingMs = Number((rtts.reduce((a, b) => a + b, 0) / Math.max(1, rtts.length)).toFixed(2));
+      let jSum = 0;
+      for (let i = 1; i < rtts.length; i++) jSum += Math.abs(rtts[i] - rtts[i - 1]);
+      const jitterMs = Number((jSum / Math.max(1, rtts.length - 1)).toFixed(2));
+      setLanLive((prev) => ({ ...prev, pingMs, jitterMs, progress: 0.08 }));
+
+      // 2. Download phase (multi-stream streaming reader)
+      let dlMbps: number | null = null;
+      let dlBytes = 0;
+      const dlCurve: SpeedtestCurvePoint[] = [];
+      if (doDl) {
+        setLanLive((prev) => ({ ...prev, phase: 'download', progress: 0.1 }));
+        const startAt = performance.now();
+        const endAt = startAt + durMs;
+        let lastBytes = 0;
+        let lastT = startAt;
+        const ticker = window.setInterval(() => {
+          const now = performance.now();
+          const elapsed = Math.max(1, now - startAt);
+          const dt = Math.max(1, now - lastT);
+          const avg = Number(((dlBytes * 8) / (elapsed / 1000) / 1e6).toFixed(2));
+          const inst = Number((((dlBytes - lastBytes) * 8) / (dt / 1000) / 1e6).toFixed(2));
+          lastBytes = dlBytes;
+          lastT = now;
+          const frac = Math.min(1, elapsed / durMs);
+          const pt: SpeedtestCurvePoint = { mbps: avg, instant_mbps: inst, elapsed_ms: Math.round(elapsed), progress: frac };
+          dlCurve.push(pt);
+          const overall = doUl ? 0.1 + frac * 0.42 : 0.1 + frac * 0.85;
+          setLanLive((prev) => ({
+            ...prev,
+            phase: 'download',
+            dlMbps: avg,
+            dlBytes,
+            progress: overall,
+            dlCurve: [...dlCurve],
+          }));
+        }, 250);
+
+        const dlWorker = async (idx: number) => {
+          const workerAc = new AbortController();
+          const onOuterAbort = () => workerAc.abort();
+          signal.addEventListener('abort', onOuterAbort, { once: true });
+          const timer = window.setTimeout(() => workerAc.abort(), Math.max(100, endAt - performance.now()));
+          try {
+            let seq = 0;
+            while (performance.now() < endAt && !workerAc.signal.aborted) {
+              const resp = await fetch(`/api/speedtest/lan/dl?mb=8&w=${idx}&s=${seq++}&t=${Date.now()}`, {
+                cache: 'no-store',
+                headers: hdrs,
+                signal: workerAc.signal,
+              });
+              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+              const reader = resp.body?.getReader();
+              if (!reader) {
+                const buf = await resp.arrayBuffer();
+                dlBytes += buf.byteLength;
+              } else {
+                while (performance.now() < endAt && !workerAc.signal.aborted) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  if (value) dlBytes += value.byteLength;
+                }
+                reader.cancel().catch(() => {});
+              }
+            }
+          } catch (err) {
+            if (!workerAc.signal.aborted && !signal.aborted) throw err;
+          } finally {
+            window.clearTimeout(timer);
+            signal.removeEventListener('abort', onOuterAbort);
+          }
+        };
+
+        try {
+          await Promise.all(Array.from({ length: workers }, (_, i) => dlWorker(i)));
+        } finally {
+          window.clearInterval(ticker);
+        }
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        const dlElapsedS = Math.max(0.1, (performance.now() - startAt) / 1000);
+        dlMbps = Number(((dlBytes * 8) / dlElapsedS / 1e6).toFixed(2));
+        setLanLive((prev) => ({ ...prev, dlMbps, dlBytes, dlCurve: [...dlCurve] }));
+      }
+
+      // 3. Upload phase (multi-stream 2 MiB binary chunks)
+      let ulMbps: number | null = null;
+      let ulBytes = 0;
+      const ulCurve: SpeedtestCurvePoint[] = [];
+      if (doUl) {
+        setLanLive((prev) => ({ ...prev, phase: 'upload', progress: doDl ? 0.54 : 0.1 }));
+        const chunkBytes = 2 * 1024 * 1024;
+        const payload = new Uint8Array(chunkBytes);
+        for (let i = 0; i < payload.length; i += 4096) {
+          payload[i] = (i >> 12) & 0xff;
+          payload[i + 1] = 0xa5;
+        }
+        const startAt = performance.now();
+        const endAt = startAt + durMs;
+        let lastBytes = 0;
+        let lastT = startAt;
+        const ticker = window.setInterval(() => {
+          const now = performance.now();
+          const elapsed = Math.max(1, now - startAt);
+          const dt = Math.max(1, now - lastT);
+          const avg = Number(((ulBytes * 8) / (elapsed / 1000) / 1e6).toFixed(2));
+          const inst = Number((((ulBytes - lastBytes) * 8) / (dt / 1000) / 1e6).toFixed(2));
+          lastBytes = ulBytes;
+          lastT = now;
+          const frac = Math.min(1, elapsed / durMs);
+          const pt: SpeedtestCurvePoint = { mbps: avg, instant_mbps: inst, elapsed_ms: Math.round(elapsed), progress: frac };
+          ulCurve.push(pt);
+          const overall = doDl ? 0.54 + frac * 0.42 : 0.1 + frac * 0.85;
+          setLanLive((prev) => ({
+            ...prev,
+            phase: 'upload',
+            ulMbps: avg,
+            ulBytes,
+            progress: overall,
+            ulCurve: [...ulCurve],
+          }));
+        }, 250);
+
+        const ulWorker = async (idx: number) => {
+          const workerAc = new AbortController();
+          const onOuterAbort = () => workerAc.abort();
+          signal.addEventListener('abort', onOuterAbort, { once: true });
+          const timer = window.setTimeout(() => workerAc.abort(), Math.max(100, endAt - performance.now()));
+          try {
+            let seq = 0;
+            while (performance.now() < endAt && !workerAc.signal.aborted) {
+              const resp = await fetch(`/api/speedtest/lan/ul?w=${idx}&s=${seq++}&t=${Date.now()}`, {
+                method: 'POST',
+                cache: 'no-store',
+                headers: { ...hdrs, 'Content-Type': 'application/octet-stream' },
+                body: payload,
+                signal: workerAc.signal,
+              });
+              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+              await resp.text();
+              ulBytes += chunkBytes;
+            }
+          } catch (err) {
+            if (!workerAc.signal.aborted && !signal.aborted) throw err;
+          } finally {
+            window.clearTimeout(timer);
+            signal.removeEventListener('abort', onOuterAbort);
+          }
+        };
+
+        try {
+          await Promise.all(Array.from({ length: workers }, (_, i) => ulWorker(i)));
+        } finally {
+          window.clearInterval(ticker);
+        }
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        const ulElapsedS = Math.max(0.1, (performance.now() - startAt) / 1000);
+        ulMbps = Number(((ulBytes * 8) / ulElapsedS / 1e6).toFixed(2));
+        setLanLive((prev) => ({ ...prev, ulMbps, ulBytes, ulCurve: [...ulCurve] }));
+      }
+
+      // 4. Persist result in SQLite history
+      const recResp = await apiFetch<{ saved_run?: SpeedtestRunRecord }>('/api/speedtest/lan/record', {
+        method: 'POST',
+        body: JSON.stringify({
+          iface: ifaceName,
+          mode: lanMode,
+          duration_secs: lanSecs,
+          streams: workers,
+          ping_ms: pingMs,
+          jitter_ms: jitterMs,
+          dl_mbps: dlMbps,
+          ul_mbps: ulMbps,
+          dl_bytes: dlBytes,
+          ul_bytes: ulBytes,
+          dl_curve: dlCurve,
+          ul_curve: ulCurve,
+          note: lanNote.trim(),
+        }),
+      });
+      const saved = recResp?.saved_run || null;
+      setRunningKind(null);
+      setLanLive((prev) => ({
+        ...prev,
+        phase: 'done',
+        progress: 1,
+        pingMs,
+        jitterMs,
+        dlMbps,
+        ulMbps,
+        dlBytes,
+        ulBytes,
+        savedRun: saved,
+        error: '',
+      }));
+      notify(t('speedtest.runCompleted'), 'success');
+      void loadHistoryRef.current();
+    } catch (e) {
+      setRunningKind(null);
+      if (signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) {
+        setLanLive((prev) => ({ ...prev, phase: 'cancelled', error: '' }));
+        notify(t('speedtest.runCancelled'), 'info');
+      } else {
+        const msg = (e as Error).message || 'LAN speedtest error';
+        setLanLive((prev) => ({ ...prev, phase: 'error', error: msg }));
+        notify(msg, 'error');
+      }
+    } finally {
+      if (lanAbortRef.current === ac) lanAbortRef.current = null;
+    }
+  };
+
   const handleStartLan = async () => {
+    if (status?.lan_mode === 'browser') {
+      await runBrowserLanTest();
+      return;
+    }
     try {
       setLanLive({ ...EMPTY_LIVE, phase: 'preparing' });
       setRunningKind('lan');
-      const r = await apiFetch<{ detected_lan?: SpeedtestStatusData['detected_lan'] }>('/api/speedtest/lan/start', {
+      const r = await apiFetch<{ detected_lan?: SpeedtestStatusData['detected_lan']; lan_mode?: string }>('/api/speedtest/lan/start', {
         method: 'POST',
         body: JSON.stringify({
           duration_secs: lanSecs,
@@ -1052,6 +1305,9 @@ export const SpeedtestPage: React.FC = () => {
       if (r?.detected_lan) {
         setStatus((prev) => (prev ? { ...prev, detected_lan: r.detected_lan } : prev));
       }
+      if (r?.lan_mode === 'browser') {
+        await runBrowserLanTest();
+      }
     } catch (e) {
       setRunningKind(null);
       setLanLive((prev) => ({ ...prev, phase: 'error', error: (e as Error).message }));
@@ -1060,6 +1316,10 @@ export const SpeedtestPage: React.FC = () => {
   };
 
   const handleCancel = async () => {
+    if (lanAbortRef.current) {
+      lanAbortRef.current.abort();
+      return;
+    }
     try {
       await apiFetch('/api/speedtest/cancel', { method: 'POST' });
     } catch (e) {
@@ -1665,7 +1925,7 @@ export const SpeedtestPage: React.FC = () => {
                       />
                     </Tooltip>
                   )}
-                  <Chip size="small" variant="outlined" label="LAN TCP" />
+                  <Chip size="small" variant="outlined" label={status?.lan_mode === 'browser' ? 'LAN HTTP' : 'LAN TCP'} />
                 </Stack>
               }
             />
@@ -1761,7 +2021,7 @@ export const SpeedtestPage: React.FC = () => {
                       {phaseLabel(lanLive.phase)}
                     </Typography>
                     <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
-                      {lanLive.iface || detectedLan?.iface || 'auto'} · {lanStreams}× TCP · {lanSecs}s
+                      {lanLive.iface || detectedLan?.iface || 'auto'} · {lanStreams}× {status?.lan_mode === 'browser' ? 'HTTP' : 'TCP'} · {lanSecs}s
                     </Typography>
                   </Stack>
                   <LinearProgress

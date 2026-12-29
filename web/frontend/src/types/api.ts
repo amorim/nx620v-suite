@@ -455,8 +455,49 @@ export interface UbusEvent {
   raw: string;
 }
 
+export interface TlsCertInfo {
+  enabled: boolean;
+  force_https: boolean;
+  sha256_fingerprint: string;
+  spki_sha256_b64: string;
+  sans: string[];
+  not_after: string;
+}
+
+export interface UpdaterStatus {
+  current_version: string;
+  latest_version: string;
+  tag_name: string;
+  update_available: boolean;
+  auto_update: boolean;
+  checking: boolean;
+  applying: boolean;
+  stage: string;
+  release_url: string;
+  release_notes: string;
+  published_at: string;
+  expected_sha256?: string;
+  has_rollback: boolean;
+  last_checked_at: number;
+  error: string;
+}
+
+export interface AcsStatus {
+  enrolled: boolean;
+  device_uid?: string;
+  name?: string;
+  mgmt_ip?: string;
+  gw?: string;
+  has_revoke_token: boolean;
+}
+
 export interface BootstrapData {
   version?: string;
+  pin_required?: boolean;
+  pin_setup_pending?: boolean;
+  tls?: TlsCertInfo;
+  updater?: UpdaterStatus;
+  acs?: AcsStatus;
   settings: Record<string, string>;
   supported_bands: { umts: number[]; lte: number[]; nr: number[] };
   ufs: string[];
@@ -693,6 +734,7 @@ export interface SpeedtestStatusData {
   wan_iface: string;
   router_reachable: boolean;
   csv_catalog_count: number;
+  lan_mode?: string;
   last_server?: OoklaServerItem | null;
   detected_lan?: DetectedLanInfo | null;
   running: boolean;

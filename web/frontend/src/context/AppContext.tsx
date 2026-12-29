@@ -3,6 +3,7 @@ import type { AlertColor } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import { apiFetch, getUiPin, PinRequiredError, registerPinRequiredHandler, setUiPin } from '../api/client';
 import type {
+  AcsStatus,
   AppUpdateInfo,
   BootAllStatus,
   BootReapplyStatus,
@@ -13,6 +14,7 @@ import type {
   SessionItem,
   TelemetryData,
   UbusEvent,
+  UpdaterStatus,
   Wifi160Guard,
 } from '../types/api';
 import { playSatelliteChime } from '../utils/format';
@@ -95,6 +97,17 @@ interface AppContextValue {
   dismissBootProfile: () => Promise<void>;
   updateInfo: AppUpdateInfo | null;
   checkAppUpdate: (force?: boolean) => Promise<void>;
+  updaterStatus: UpdaterStatus | null;
+  checkRouterUpdate: () => Promise<void>;
+  setRouterAutoUpdate: (enabled: boolean) => Promise<void>;
+  applyRouterUpdate: () => Promise<void>;
+  rollbackRouterUpdate: () => Promise<void>;
+  acsStatus: AcsStatus | null;
+  setAcsStatus: React.Dispatch<React.SetStateAction<AcsStatus | null>>;
+  enrollTicketInitial: string;
+  enrollOpen: boolean;
+  openEnrollDialog: (ticket?: string) => void;
+  closeEnrollDialog: () => void;
   antennaCoords: [number, number] | null;
   setAntennaCoords: React.Dispatch<React.SetStateAction<[number, number] | null>>;
   satAudio: boolean;
@@ -211,6 +224,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [wifi160Guard, setWifi160Guard] = useState<Wifi160Guard | null>(null);
   const [rebootPrompt, setRebootPrompt] = useState<RebootPromptState | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
+  const [acsStatus, setAcsStatus] = useState<AcsStatus | null>(null);
+  const [enrollOpen, setEnrollOpen] = useState(false);
+  const [enrollTicketInitial, setEnrollTicketInitial] = useState('');
   const [antennaCoords, setAntennaCoords] = useState<[number, number] | null>(null);
   const [satAudio, setSatAudio] = useState(true);
   const [anatelSearchOverride, setAnatelSearchOverride] = useState('');
@@ -452,6 +469,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (wasDown && !bootstrapRef.current) {
             void reloadBootstrapRef.current(false);
           }
+        } else if (msg.type === 'state_sync') {
+          if (Array.isArray(msg.presets)) setPresets(msg.presets);
+          if (Array.isArray(msg.sessions)) setSessions(msg.sessions);
+          const st = msg.states || {};
+          if ('recording_session_id' in st) setRecordingId(st.recording_session_id ?? null);
+          if (st.boot_all) setBootAll(st.boot_all);
+          if (st.boot_reapply) setBootReapply(st.boot_reapply);
+          if (st.wifi_160_guard) setWifi160Guard(st.wifi_160_guard);
+          if (st.reboot_prompt) setRebootPrompt(st.reboot_prompt);
+          if (msg.updater) setUpdaterStatus(msg.updater);
+          if (msg.acs) setAcsStatus(msg.acs);
+          if (msg.settings || msg.tls || 'pin_setup_pending' in msg || 'pin_required' in msg) {
+            setBootstrap((prev) => {
+              if (!prev) return prev;
+              const next: BootstrapData = {
+                ...prev,
+                ...(msg.settings ? { settings: { ...prev.settings, ...msg.settings } } : {}),
+                ...(msg.tls ? { tls: msg.tls } : {}),
+                ...('pin_required' in msg ? { pin_required: Boolean(msg.pin_required) } : {}),
+                ...('pin_setup_pending' in msg ? { pin_setup_pending: Boolean(msg.pin_setup_pending) } : {}),
+              };
+              bootstrapRef.current = next;
+              return next;
+            });
+            const lat = msg.settings?.antenna_lat;
+            const lon = msg.settings?.antenna_lon;
+            if (typeof lat === 'string' && typeof lon === 'string') {
+              if (lat && lon && !Number.isNaN(Number(lat)) && !Number.isNaN(Number(lon))) {
+                setAntennaCoords([parseFloat(lat), parseFloat(lon)]);
+              } else {
+                setAntennaCoords(null);
+              }
+            }
+          }
         } else if (msg.type === 'ubus' && msg.event) {
           setUbusEvents((prev) => [...prev.slice(-149), msg.event]);
         } else if (msg.type === 'error') {
@@ -494,8 +545,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (data.boot_reapply) setBootReapply(data.boot_reapply);
         if (data.wifi_160_guard) setWifi160Guard(data.wifi_160_guard);
         if (data.reboot_prompt) setRebootPrompt(data.reboot_prompt);
-        const lat = data.settings?.antenna_lat;
-        const lon = data.settings?.antenna_lon;
+        if (data.updater) setUpdaterStatus(data.updater);
+        if (data.acs) setAcsStatus(data.acs);
+        const lat = String(data.settings?.antenna_lat ?? '');
+        const lon = String(data.settings?.antenna_lon ?? '');
         if (lat && lon && !Number.isNaN(Number(lat)) && !Number.isNaN(Number(lon))) {
           setAntennaCoords([parseFloat(lat), parseFloat(lon)]);
         } else {
@@ -528,6 +581,89 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // ignore offline/rate-limit errors silently
     }
   }, []);
+
+  const checkRouterUpdate = useCallback(async () => {
+    try {
+      const st = await apiFetch<UpdaterStatus>('/api/updater/check', { method: 'POST' });
+      if (mountedRef.current) setUpdaterStatus(st);
+      if (st.error) {
+        notify(st.error, 'warning');
+      } else if (st.update_available) {
+        notify(tRef.current('topbar.updateAvailable', { ver: st.latest_version }), 'info');
+      } else {
+        notify(tRef.current('dialogs.updaterUpToDate'), 'success');
+      }
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  }, [notify]);
+
+  const setRouterAutoUpdate = useCallback(
+    async (enabled: boolean) => {
+      try {
+        const st = await apiFetch<UpdaterStatus>('/api/updater/settings', {
+          method: 'POST',
+          body: JSON.stringify({ auto_update: enabled }),
+        });
+        if (mountedRef.current) setUpdaterStatus(st);
+        notify(tRef.current('toast.settingsSaved'), 'success');
+      } catch (e) {
+        notify((e as Error).message, 'error');
+      }
+    },
+    [notify]
+  );
+
+  const applyRouterUpdate = useCallback(async () => {
+    try {
+      const st = await apiFetch<UpdaterStatus>('/api/updater/apply', { method: 'POST' });
+      if (mountedRef.current) setUpdaterStatus(st);
+      notify(tRef.current('dialogs.updaterApplyingToast'), 'info');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  }, [notify]);
+
+  const openEnrollDialog = useCallback((ticket = '') => {
+    setEnrollTicketInitial(ticket);
+    setEnrollOpen(true);
+  }, []);
+
+  const closeEnrollDialog = useCallback(() => {
+    setEnrollOpen(false);
+    setEnrollTicketInitial('');
+  }, []);
+
+  useEffect(() => {
+    const checkHashForEnroll = () => {
+      const combined = `${window.location.search}&${window.location.hash}`;
+      const m = combined.match(/[?&#]t=(nxinv1\.[^&#\s]+)/);
+      if (m && m[1]) {
+        try {
+          setEnrollTicketInitial(decodeURIComponent(m[1]));
+        } catch {
+          setEnrollTicketInitial(m[1]);
+        }
+        setEnrollOpen(true);
+        if (window.location.hash.includes('enroll')) {
+          window.history.replaceState(null, '', window.location.pathname);
+        }
+      }
+    };
+    checkHashForEnroll();
+    window.addEventListener('hashchange', checkHashForEnroll);
+    return () => window.removeEventListener('hashchange', checkHashForEnroll);
+  }, []);
+
+  const rollbackRouterUpdate = useCallback(async () => {
+    try {
+      const st = await apiFetch<UpdaterStatus>('/api/updater/rollback', { method: 'POST' });
+      if (mountedRef.current) setUpdaterStatus(st);
+      notify(tRef.current('dialogs.updaterRollbackToast'), 'info');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  }, [notify]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -762,6 +898,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         dismissBootProfile,
         updateInfo,
         checkAppUpdate,
+        updaterStatus,
+        checkRouterUpdate,
+        setRouterAutoUpdate,
+        applyRouterUpdate,
+        rollbackRouterUpdate,
+        acsStatus,
+        setAcsStatus,
+        enrollTicketInitial,
+        enrollOpen,
+        openEnrollDialog,
+        closeEnrollDialog,
         antennaCoords,
         setAntennaCoords,
         satAudio,
