@@ -1,0 +1,33 @@
+[Unit]
+Description=nx-admin isolated WireGuard Web UI for nx-core
+After=network-online.target nx-core@1.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nxadmin
+Group=nxadmin
+EnvironmentFile=/etc/nx-admin/env
+ExecStart=/usr/local/bin/nx-admin serve
+Restart=always
+RestartSec=2s
+
+# Strict systemd sandboxing — zero access to nx-core SQLite DB or KEK
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

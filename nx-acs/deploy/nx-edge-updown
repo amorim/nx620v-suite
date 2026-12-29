@@ -1,0 +1,20 @@
+#!/bin/sh
+# strongSwan updown hook on nx-edge (non-blocking local notification on CHILD_SA up-client)
+set -u
+case "${PLUTO_VERB:-}" in
+  up-client|up-host)
+    TOKEN=""
+    if [ -r /run/nx-edge/hook.token ]; then
+      TOKEN=$(tr -d '\r\n' < /run/nx-edge/hook.token)
+    fi
+    PEER_ID="${PLUTO_PEER_ID:-}"
+    PEER_IP="${PLUTO_PEER:-}"
+    (
+      curl -fsS --max-time 6 -X POST \
+        -H "X-Hook-Token: ${TOKEN}" \
+        "http://127.0.0.1:7546/internal/sa-up?peer_id=${PEER_ID}&remote_ip=${PEER_IP}" \
+        >/dev/null 2>&1 || true
+    ) &
+    ;;
+esac
+exit 0

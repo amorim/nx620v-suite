@@ -1,0 +1,47 @@
+[Unit]
+Description=nx-core isolated PQC vault & trigger-only replica %i
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+WatchdogSec=30s
+User=nxcore
+Group=nxcore
+EnvironmentFile=/etc/nx-core/env
+EnvironmentFile=/etc/nx-core/replica-%i.env
+ExecStart=/usr/local/bin/nx-core serve
+Restart=always
+RestartSec=2
+
+# Extreme systemd sandboxing (zero root, zero shell, read-only rootfs, zero capabilities)
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nx-core
+ReadOnlyPaths=/etc/nx-core /run/nx-core-kek
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service ~@privileged ~@resources ~@mount ~@raw-io ~@reboot ~@module ~@debug
+UMask=0077
+MemoryMax=256M
+TasksMax=128
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target

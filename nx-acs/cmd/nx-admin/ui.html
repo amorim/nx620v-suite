@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NX-ACS Admin</title>
+<style>
+  :root {
+    --bg: #0f131a; --card: #171d27; --card2: #1f2735; --border: #2a3446;
+    --text: #e6ecf5; --muted: #93a1b8; --accent: #4f8cff; --accent2: #2f6fe8;
+    --ok: #2ecc71; --warn: #f1c40f; --err: #e74c3c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:14px 20px; background:var(--card); border-bottom:1px solid var(--border); position:sticky; top:0; z-index:10; gap:12px; flex-wrap:wrap; }
+  .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:1.05rem; }
+  .logo { width:34px; height:34px; border-radius:10px; background:rgba(79,140,255,.18); color:var(--accent); display:grid; place-items:center; font-weight:800; }
+  .wrap { max-width:1180px; margin:0 auto; padding:20px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; margin-bottom:18px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; }
+  .kpi-label { font-size:.78rem; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .kpi-val { font-size:1.6rem; font-weight:700; margin-top:4px; }
+  .tabs { display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap; }
+  .tab { background:var(--card); color:var(--muted); border:1px solid var(--border); border-radius:999px; padding:8px 16px; cursor:pointer; font-weight:600; font-size:.88rem; }
+  .tab.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button { background:var(--card2); color:var(--text); border:1px solid var(--border); border-radius:9px; padding:7px 13px; cursor:pointer; font-weight:600; font-size:.85rem; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.primary:hover { background:var(--accent2); }
+  button.danger { background:rgba(231,76,60,.15); border-color:rgba(231,76,60,.45); color:#ff8073; }
+  button.warn { background:rgba(241,196,15,.14); border-color:rgba(241,196,15,.4); color:#f7dc6f; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  input, select { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:9px; padding:8px 11px; font-size:.9rem; }
+  input:focus, select:focus { outline:none; border-color:var(--accent); }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  table { width:100%; border-collapse:collapse; font-size:.85rem; }
+  th, td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); vertical-align:middle; }
+  th { color:var(--muted); font-size:.76rem; text-transform:uppercase; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:.8rem; }
+  .pill { display:inline-block; padding:3px 9px; border-radius:999px; font-size:.74rem; font-weight:700; }
+  .pill.ok { background:rgba(46,204,113,.16); color:#58d68d; }
+  .pill.warn { background:rgba(241,196,15,.16); color:#f7dc6f; }
+  .pill.err { background:rgba(231,76,60,.18); color:#ff8073; }
+  .pill.muted { background:rgba(147,161,184,.16); color:var(--muted); }
+  .login-box { max-width:380px; margin:12vh auto; background:var(--card); border:1px solid var(--border); border-radius:16px; padding:26px; }
+  .toast { position:fixed; bottom:18px; right:18px; background:var(--card2); border:1px solid var(--accent); padding:11px 16px; border-radius:11px; font-size:.88rem; display:none; max-width:420px; z-index:99; }
+  .invite-result { margin-top:14px; background:var(--card2); border:1px solid rgba(79,140,255,.45); border-radius:12px; padding:14px; }
+  .codebox { background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:9px; word-break:break-all; font-family:monospace; font-size:.78rem; margin:6px 0; }
+  .muted { color:var(--muted); font-size:.82rem; }
+  .hide { display:none !important; }
+  .table-wrap { overflow-x:auto; }
+</style>
+</head>
+<body>
+
+<div id="loginView" class="login-box hide">
+  <div class="brand" style="margin-bottom:14px"><div class="logo">NX</div><div><div>NX-ACS Admin</div><div class="muted">Painel Privado WireGuard</div></div></div>
+  <form id="loginForm" style="display:flex;flex-direction:column;gap:12px">
+    <input id="loginPass" type="password" placeholder="Senha de administrador" autocomplete="current-password" required>
+    <button class="primary" type="submit">Entrar</button>
+    <div id="loginErr" class="muted" style="color:#ff8073"></div>
+  </form>
+</div>
+
+<div id="appView" class="hide">
+  <header>
+    <div class="brand"><div class="logo">NX</div><div><div>NX-ACS Admin</div><div class="muted" id="hdrMeta">WireGuard · PQC Zero-Trust</div></div></div>
+    <div class="row">
+      <span id="winPill" class="pill muted">Janela: --</span>
+      <button onclick="refreshAll()">Atualizar</button>
+      <button class="danger" onclick="logout()">Sair</button>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="grid">
+      <div class="card"><div class="kpi-label">Dispositivos Ativos</div><div class="kpi-val" id="kActive">-</div></div>
+      <div class="card"><div class="kpi-label">Pausados / Revogados</div><div class="kpi-val" id="kOther">-</div></div>
+      <div class="card"><div class="kpi-label">Janela de Convite (Edge)</div><div class="kpi-val" style="font-size:1.05rem" id="kWindow">-</div><div class="muted" id="kWindowSub"></div></div>
+      <div class="card"><div class="kpi-label">Integridade SHA3-256</div><div class="kpi-val" style="font-size:1.05rem" id="kAudit">-</div><div style="margin-top:6px"><button onclick="verifyAudit()">Verificar Cadeia</button></div></div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="invites" onclick="switchTab('invites')">Convites</button>
+      <button class="tab" data-tab="devices" onclick="switchTab('devices')">Dispositivos</button>
+      <button class="tab" data-tab="audit" onclick="switchTab('audit')">Auditoria</button>
+    </div>
+
+    <!-- INVITES TAB -->
+    <div id="tab-invites" class="card">
+      <h3 style="margin:0 0 10px">Gerar Link de Convite (Zero-Knowledge HPKE)</h3>
+      <p class="muted" style="margin:0 0 12px">A janela HTTPS do edge abre automaticamente durante a validade do convite e volta para Black-Hole (0 bytes) assim que o convite for usado, revogado ou expirar. O amigo clica no link conectado à rede do NX620v dele e digita a senha apenas no próprio roteador.</p>
+      <div class="row">
+        <input id="invLabel" placeholder="Rótulo (ex.: Casa do João)" style="min-width:220px;flex:1">
+        <select id="invTTL">
+          <option value="15m">15 minutos</option>
+          <option value="1h" selected>1 hora</option>
+          <option value="6h">6 horas</option>
+          <option value="24h">24 horas</option>
+          <option value="72h">3 dias</option>
+        </select>
+        <input id="invUses" type="number" min="1" max="50" value="1" style="width:90px" title="Usos máximos">
+        <button class="primary" onclick="createInvite()">Gerar Convite</button>
+      </div>
+
+      <div id="invCreated" class="invite-result hide">
+        <div class="row" style="justify-content:space-between">
+          <strong>Convite gerado com sucesso</strong>
+          <span class="pill ok" id="invExpTag"></span>
+        </div>
+        <div class="muted" style="margin-top:8px">Link clicável para enviar ao amigo (abrir conectado ao Wi-Fi/LAN do NX620v):</div>
+        <div class="codebox" id="invLinkBox"></div>
+        <div class="row">
+          <button class="primary" onclick="copyText('invLinkBox')">Copiar Link</button>
+          <button onclick="copyText('invTicketBox')">Copiar Token (IP customizado / Android)</button>
+        </div>
+        <div class="muted" style="margin-top:10px">Token compacto (<span class="mono">nxinv1.</span>):</div>
+        <div class="codebox" id="invTicketBox"></div>
+      </div>
+
+      <h3 style="margin:20px 0 10px">Convites Emitidos</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID</th><th>Rótulo</th><th>Status</th><th>Usos</th><th>Expira em (UTC)</th><th>Ações</th></tr></thead>
+          <tbody id="invRows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- DEVICES TAB -->
+    <div id="tab-devices" class="card hide">
+      <div class="row" style="justify-content:space-between;margin-bottom:12px">
+        <h3 style="margin:0">Dispositivos Permitidos</h3>
+        <button onclick="toggleManualAdd()">+ Cadastro Manual (próprio)</button>
+      </div>
+
+      <div id="manualAddBox" class="invite-result hide" style="margin-bottom:14px">
+        <div class="row">
+          <input id="addName" placeholder="Nome (ex.: Meu NX620v)">
+          <input id="addLan" value="192.168.1.1" placeholder="IP LAN">
+          <input id="addUser" value="admin" placeholder="Usuário SSH" style="width:110px">
+          <input id="addPass" type="password" placeholder="Senha /superadmin">
+          <button class="primary" onclick="addDeviceManual()">Criar &amp; Baixar .nxacs.json</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Nome / UID</th><th>Status</th><th>Túnel / LAN</th><th>Último SA / Trigger</th><th>Ações</th></tr></thead>
+          <tbody id="devRows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- AUDIT TAB -->
+    <div id="tab-audit" class="card hide">
+      <div class="row" style="justify-content:space-between;margin-bottom:12px">
+        <h3 style="margin:0">Auditoria Encadeada (SHA3-256)</h3>
+        <div class="row">
+          <input id="auditUid" placeholder="Filtrar por UID (opcional)" style="width:200px">
+          <button onclick="loadAudit()">Filtrar</button>
+          <button class="primary" onclick="verifyAudit()">Verificar Integridade</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>#</th><th>Timestamp (UTC)</th><th>UID</th><th>Evento</th><th>Status</th><th>Detalhe</th></tr></thead>
+          <tbody id="auditRows"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+let toastTimer = null;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4000);
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+async function api(path, opts = {}) {
+  const headers = Object.assign({'X-NX-Admin': '1'}, opts.headers || {});
+  if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  const r = await fetch(path, Object.assign({}, opts, {headers}));
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) {
+    showLogin();
+    throw new Error(data.error || 'Sessão expirada');
+  }
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+function showLogin() {
+  document.getElementById('appView').classList.add('hide');
+  document.getElementById('loginView').classList.remove('hide');
+  document.getElementById('loginPass').focus();
+}
+function showApp() {
+  document.getElementById('loginView').classList.add('hide');
+  document.getElementById('appView').classList.remove('hide');
+}
+document.getElementById('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  document.getElementById('loginErr').textContent = '';
+  try {
+    await api('/api/auth/login', {method:'POST', body: JSON.stringify({password: document.getElementById('loginPass').value})});
+    document.getElementById('loginPass').value = '';
+    showApp();
+    await refreshAll();
+  } catch (err) {
+    document.getElementById('loginErr').textContent = err.message;
+  }
+});
+async function logout() {
+  await fetch('/api/auth/logout', {method:'POST', headers:{'X-NX-Admin':'1'}});
+  showLogin();
+}
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  ['invites','devices','audit'].forEach(t => document.getElementById('tab-' + t).classList.toggle('hide', t !== name));
+  if (name === 'audit') loadAudit();
+}
+function toggleManualAdd() {
+  document.getElementById('manualAddBox').classList.toggle('hide');
+}
+async function copyText(id) {
+  const txt = document.getElementById(id).textContent.trim();
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast('Copiado para a área de transferência');
+  } catch {
+    toast('Selecione e copie manualmente');
+  }
+}
+
+async function refreshAll() {
+  try {
+    const [ov, devs, invs] = await Promise.all([api('/api/overview'), api('/api/devices'), api('/api/invites')]);
+    document.getElementById('hdrMeta').textContent = `GW ${ov.public_gw || '-'} · ${ov.peer_domain || ''} · v${ov.version || ''}`;
+    document.getElementById('kActive').textContent = ov.devices_active ?? 0;
+    document.getElementById('kOther').textContent = `${ov.devices_paused ?? 0} / ${ov.devices_revoked ?? 0}`;
+    const win = ov.enroll_window || {};
+    const wp = document.getElementById('winPill');
+    if (win.active) {
+      wp.className = 'pill warn';
+      wp.textContent = `Janela ABERTA (${win.open_count})`;
+      document.getElementById('kWindow').textContent = `ABERTA (${win.open_count} convite(s))`;
+      document.getElementById('kWindowSub').textContent = `Fecha em ${win.until || ''}`;
+    } else {
+      wp.className = 'pill ok';
+      wp.textContent = 'Black-Hole (Fechada)';
+      document.getElementById('kWindow').textContent = 'FECHADA (0 bytes)';
+      document.getElementById('kWindowSub').textContent = 'Porta de cadastro invisível na internet';
+    }
+    renderInvites(invs.invites || []);
+    renderDevices(devs.devices || []);
+  } catch (err) {
+    toast('Erro: ' + err.message);
+  }
+}
+
+function renderInvites(list) {
+  const tb = document.getElementById('invRows');
+  if (!list.length) {
+    tb.innerHTML = '<tr><td colspan="6" class="muted">Nenhum convite criado ainda.</td></tr>';
+    return;
+  }
+  tb.innerHTML = list.map(inv => {
+    let st = '<span class="pill muted">EXPIRADO</span>';
+    if (inv.revoked) st = '<span class="pill err">REVOGADO</span>';
+    else if (inv.active) st = '<span class="pill ok">ATIVO</span>';
+    else if (inv.used_count >= inv.max_uses) st = '<span class="pill muted">USADO</span>';
+    const act = inv.active ? `<button class="danger" onclick="revokeInvite(${inv.id})">Revogar</button>` : '';
+    return `<tr>
+      <td class="mono">#${inv.id}</td>
+      <td>${esc(inv.label || '-')}</td>
+      <td>${st}</td>
+      <td class="mono">${inv.used_count}/${inv.max_uses}</td>
+      <td class="mono">${esc(inv.expires_at)}</td>
+      <td>${act}</td>
+    </tr>`;
+  }).join('');
+}
+
+function renderDevices(list) {
+  const tb = document.getElementById('devRows');
+  if (!list.length) {
+    tb.innerHTML = '<tr><td colspan="5" class="muted">Nenhum dispositivo cadastrado.</td></tr>';
+    return;
+  }
+  tb.innerHTML = list.map(d => {
+    let st = '<span class="pill ok">ATIVO</span>';
+    if (d.revoked) st = '<span class="pill err">REVOGADO</span>';
+    else if (d.paused) st = '<span class="pill warn">PAUSADO</span>';
+    const cb = d.circuit_fails > 0 ? `<div class="muted" style="color:#f7dc6f">CB falhas: ${d.circuit_fails}</div>` : '';
+    const trig = d.last_trigger_status ? `${esc(d.last_trigger_status)} (${esc(d.last_trigger_at || '-')})` : '-';
+    const actions = d.revoked ? '<span class="muted">Credenciais apagadas</span>' : `
+      <div class="row" style="gap:6px">
+        <button onclick="triggerDev('${esc(d.device_uid)}')">Wake</button>
+        <button class="warn" onclick="pauseDev('${esc(d.device_uid)}', ${!d.paused})">${d.paused ? 'Reativar' : 'Pausar'}</button>
+        <button onclick="renameDev('${esc(d.device_uid)}', '${esc(d.name)}')">Renomear</button>
+        ${d.circuit_fails > 0 ? `<button onclick="resetCB('${esc(d.device_uid)}')">Reset CB</button>` : ''}
+        <button onclick="downloadBundle('${esc(d.device_uid)}')">.nxacs.json</button>
+        <button class="danger" onclick="revokeDev('${esc(d.device_uid)}', '${esc(d.name)}')">Revogar</button>
+      </div>`;
+    return `<tr>
+      <td><strong>${esc(d.name)}</strong><div class="mono muted">${esc(d.device_uid)} · ${esc(d.fqdn)}</div></td>
+      <td>${st}${cb}</td>
+      <td class="mono">${esc(d.mgmt_ip)} (xfrm${d.id})<div class="muted">LAN ${esc(d.router_lan_ip)}</div></td>
+      <td class="mono"><div>SA: ${esc(d.last_sa_at || '-')}</div><div class="muted">${trig}</div></td>
+      <td>${actions}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function createInvite() {
+  const label = document.getElementById('invLabel').value.trim() || 'convidado';
+  const ttlVal = document.getElementById('invTTL').value;
+  const maxUses = parseInt(document.getElementById('invUses').value, 10) || 1;
+  const payload = {label, max_uses: maxUses};
+  if (ttlVal.endsWith('m')) payload.ttl_minutes = parseInt(ttlVal, 10);
+  else payload.ttl_hours = parseInt(ttlVal, 10);
+  try {
+    const res = await api('/api/invites', {method:'POST', body: JSON.stringify(payload)});
+    document.getElementById('invLinkBox').textContent = res.enroll_link || '';
+    document.getElementById('invTicketBox').textContent = res.ticket || '';
+    document.getElementById('invExpTag').textContent = 'Expira: ' + (res.invite?.expires_at || '');
+    document.getElementById('invCreated').classList.remove('hide');
+    toast('Convite criado e janela aberta no edge!');
+    await refreshAll();
+  } catch (err) {
+    toast('Erro: ' + err.message);
+  }
+}
+async function revokeInvite(id) {
+  if (!confirm(`Revogar convite #${id}?`)) return;
+  try {
+    await api(`/api/invites/${id}/revoke`, {method:'POST', body:'{}'});
+    toast('Convite revogado');
+    await refreshAll();
+  } catch (err) { toast('Erro: ' + err.message); }
+}
+async function pauseDev(uid, paused) {
+  try {
+    await api(`/api/devices/${uid}/pause`, {method:'POST', body: JSON.stringify({paused})});
+    toast(paused ? 'Dispositivo pausado e removido do edge' : 'Dispositivo reativado no edge');
+    await refreshAll();
+  } catch (err) { toast('Erro: ' + err.message); }
+}
+async function renameDev(uid, cur) {
+  const name = prompt('Novo nome do dispositivo:', cur);
+  if (!name || !name.trim()) return;
+  try {
+    await api(`/api/devices/${uid}/rename`, {method:'POST', body: JSON.stringify({name: name.trim()})});
+    toast('Dispositivo renomeado');
+    await refreshAll();
+  } catch (err) { toast('Erro: ' + err.message); }
+}
+async function resetCB(uid) {
+  try {
+    await api(`/api/devices/${uid}/reset-circuit`, {method:'POST', body:'{}'});
+    toast('Circuit breaker zerado');
+    await refreshAll();
+  } catch (err) { toast('Erro: ' + err.message); }
+}
+async function triggerDev(uid) {
+  toast('Disparando wake para ' + uid + '...');
+  try {
+    const r = await api(`/api/devices/${uid}/trigger`, {method:'POST', body:'{}'});
+    toast(`Wake ${uid}: ${r.status || (r.ok ? 'OK' : 'Falhou')} — ${r.detail || ''}`);
+    await refreshAll();
+  } catch (err) { toast('Wake falhou: ' + err.message); }
+}
+async function revokeDev(uid, name) {
+  if (!confirm(`REVOGAR PERMANENTEMENTE "${name}" (${uid}) e apagar todas as credenciais do cofre?`)) return;
+  try {
+    await api(`/api/devices/${uid}/revoke`, {method:'POST', body:'{}'});
+    toast('Dispositivo revogado e apagado');
+    await refreshAll();
+  } catch (err) { toast('Erro: ' + err.message); }
+}
+async function downloadBundle(uid) {
+  try {
+    const b = await api(`/api/devices/${uid}/bundle`);
+    saveJsonFile(b, `${uid}.nxacs.json`);
+  } catch (err) { toast('Erro: ' + err.message); }
+}
+async function addDeviceManual() {
+  const name = document.getElementById('addName').value.trim();
+  const router_lan_ip = document.getElementById('addLan').value.trim() || '192.168.1.1';
+  const ssh_user = document.getElementById('addUser').value.trim() || 'admin';
+  const ssh_pass = document.getElementById('addPass').value;
+  if (!name || !ssh_pass) { toast('Informe nome e senha'); return; }
+  try {
+    const res = await api('/api/devices', {method:'POST', body: JSON.stringify({name, router_lan_ip, ssh_user, ssh_pass})});
+    document.getElementById('addPass').value = '';
+    if (res.bundle) saveJsonFile(res.bundle, `${res.device.device_uid}.nxacs.json`);
+    toast('Dispositivo criado e .nxacs.json baixado');
+    await refreshAll();
+  } catch (err) { toast('Erro: ' + err.message); }
+}
+function saveJsonFile(obj, filename) {
+  const blob = new Blob([JSON.stringify(obj, null, 2) + '\n'], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+async function loadAudit() {
+  const uid = document.getElementById('auditUid').value.trim();
+  const q = uid ? `?uid=${encodeURIComponent(uid)}&limit=100` : '?limit=100';
+  try {
+    const res = await api('/api/audit' + q);
+    const items = res.audit || [];
+    const tb = document.getElementById('auditRows');
+    if (!items.length) { tb.innerHTML = '<tr><td colspan="6" class="muted">Sem eventos.</td></tr>'; return; }
+    tb.innerHTML = items.map(e => `<tr>
+      <td class="mono">${e.id}</td>
+      <td class="mono">${esc(e.created_at)}</td>
+      <td class="mono">${esc(e.device_uid)}</td>
+      <td class="mono">${esc(e.event)}</td>
+      <td><span class="pill ${e.status==='ok'?'ok':(e.status==='warn'?'warn':'err')}">${esc(e.status)}</span></td>
+      <td class="mono muted">${esc(e.detail)}</td>
+    </tr>`).join('');
+  } catch (err) { toast('Erro: ' + err.message); }
+}
+async function verifyAudit() {
+  try {
+    const r = await api('/api/audit/verify');
+    document.getElementById('kAudit').textContent = `OK (${r.verified_entries} registros)`;
+    toast(`Cadeia SHA3-256 íntegra: ${r.verified_entries} registros verificados`);
+  } catch (err) {
+    document.getElementById('kAudit').textContent = 'FALHA';
+    toast('ERRO na auditoria: ' + err.message);
+  }
+}
+
+(async () => {
+  try {
+    const me = await fetch('/api/auth/me').then(r => r.json());
+    if (me.authenticated) {
+      showApp();
+      await refreshAll();
+      verifyAudit();
+    } else {
+      showLogin();
+    }
+  } catch {
+    showLogin();
+  }
+})();
+</script>
+</body>
+</html>
