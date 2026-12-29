@@ -1,0 +1,50 @@
+// Gerado por tools/gen_from_python.py. Nao editar.
+
+package main
+
+// Trechos de shell somente leitura usados pela telemetria.
+var scriptParts = map[string]string{
+	"UP":       "echo \"__B_UP__\"; _u=\"\"; read -r _u _ < /proc/uptime 2>/dev/null; echo \"$_u\"",
+	"FAN":      "echo \"__B_FAN__\"; grep \"^FAN\" /proc/tp_led 2>/dev/null || true",
+	"FANRPM":   "echo \"__B_FANRPM__\"; for _f in /proc/fan-speed/*/speed; do [ -r \"$_f\" ] || break; _v=$(cat \"$_f\" 2>/dev/null); [ -n \"$_v\" ] && echo \"$_v\"; done",
+	"END":      "echo \"__B_END__\"",
+	"THERM":    "echo \"__B_THERM__\"; for _z in /sys/class/thermal/thermal_zone*; do [ -d \"$_z\" ] || continue; _t=\"\"; _v=\"\"; read -r _t < \"$_z/type\" 2>/dev/null; read -r _v < \"$_z/temp\" 2>/dev/null; echo \"${_z##*/}:$_t:$_v\"; done",
+	"THROT":    "echo \"__B_THROT__\"; for _c in /sys/class/thermal/cooling_device*; do [ -d \"$_c\" ] || continue; _t=\"\"; _cs=\"\"; _ms=\"\"; read -r _t < \"$_c/type\" 2>/dev/null; read -r _cs < \"$_c/cur_state\" 2>/dev/null; read -r _ms < \"$_c/max_state\" 2>/dev/null; echo \"${_c##*/}:$_t:$_cs:$_ms\"; done; _hw=\"\"; _cm=\"\"; read -r _hw < /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null; read -r _cm < /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null; echo \"CPU_MAX_HW:$_hw\"; echo \"CPU_MAX_CUR:$_cm\"; echo \"__B_TRIPS__\"; for _z in /sys/class/thermal/thermal_zone*; do [ -d \"$_z\" ] || continue; _t=\"\"; read -r _t < \"$_z/type\" 2>/dev/null; for _tp in \"$_z\"/trip_point_*_temp; do [ -r \"$_tp\" ] || continue; _v=\"\"; _ty=\"\"; read -r _v < \"$_tp\" 2>/dev/null; read -r _ty < \"${_tp%_temp}_type\" 2>/dev/null; echo \"$_t:${_ty}:$_v\"; done; done",
+	"DEVINFO":  "echo \"__B_DEVINFO__\"; cat /etc/platform_ver 2>/dev/null || true; echo \"---\"; cat /etc/vendor_info 2>/dev/null || true",
+	"EPBSEH":   "echo \"__B_EPBSEH__\"; /usr/sbin/mobile_cli send_at_cmd \"AT+EPBSEH?\"",
+	"WANIF":    "echo \"__B_WANIF__\"; awk '$2==\"00000000\" {print $1; exit}' /proc/net/route 2>/dev/null || true",
+	"IP":       "echo \"__B_IP__\"; for _c in /sys/class/net/ccmni*; do [ -d \"$_c\" ] || continue; _fl=\"\"; read -r _fl < \"$_c/flags\" 2>/dev/null; [ $(( ${_fl:-0} & 1 )) -eq 0 ] && continue; _n=\"${_c##*/}\"; _out=$(/sbin/ifconfig \"$_n\" 2>/dev/null | grep -E \"inet |inet6 \"); [ -n \"$_out\" ] && echo \"IF=$_n\" && echo \"$_out\"; done",
+	"MDOG":     "echo \"__B_MDOG__\"; _p=$(pidof mobiledog 2>/dev/null | awk '{print $1}'); if [ -n \"$_p\" ]; then _st=$(awk '{print $3}' /proc/$_p/stat 2>/dev/null || echo \"?\"); echo \"$_p:$_st\"; fi",
+	"SYS":      "echo \"__B_SYS__\"; _cpu=\"\"; read -r _cpu < /proc/stat 2>/dev/null; echo \"$_cpu\"; grep -E \"^(MemTotal|MemFree|MemAvailable|Buffers|Cached):\" /proc/meminfo; grep -E \"ccmni[0-9]+:\" /proc/net/dev 2>/dev/null || true; _ck=\"\"; _cg=\"\"; read -r _ck < /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null; read -r _cg < /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null; echo \"CPU_KHZ:$_ck\"; echo \"CPU_GOV:$_cg\"; echo \"CT_CNT:$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)\"; echo \"CT_MAX:$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null)\"",
+	"PORTS":    "echo \"__B_PORTS__\"; for _p in eth0 eth1 ra0 rai0 ccmni2 ccmni3; do _o=\"\"; _c=\"\"; _f=\"\"; read -r _o < \"/sys/class/net/$_p/operstate\" 2>/dev/null; read -r _c < \"/sys/class/net/$_p/carrier\" 2>/dev/null; read -r _f < \"/sys/class/net/$_p/flags\" 2>/dev/null; echo \"$_p:$_o:$_c:$_f\"; done",
+	"ETHPHY":   "echo \"__B_ETHPHY__\"; cat /proc/rtl8367s/phy_status 2>/dev/null || true",
+	"ETHBR":    "echo \"__B_ETHBR__\"; cat /proc/rtl8367s/hw_bridge 2>/dev/null || true",
+	"ETH1":     "echo \"__B_ETH1__\"; cat /proc/mtketh/eth1_state 2>/dev/null || true",
+	"WPORTS":   "echo \"__B_WPORTS__\"; _o0=\"\"; _c0=\"\"; _f0=\"\"; read -r _o0 < /sys/class/net/ra0/operstate 2>/dev/null; read -r _c0 < /sys/class/net/ra0/carrier 2>/dev/null; read -r _f0 < /sys/class/net/ra0/flags 2>/dev/null; _o1=\"\"; _c1=\"\"; _f1=\"\"; read -r _o1 < /sys/class/net/rai0/operstate 2>/dev/null; read -r _c1 < /sys/class/net/rai0/carrier 2>/dev/null; read -r _f1 < /sys/class/net/rai0/flags 2>/dev/null; echo \"ra0:$_o0:$_c0:$_f0\"; echo \"rai0:$_o1:$_c1:$_f1\"",
+	"WSTAT0":   "echo \"__B_WSTAT0__\"; if [ $(( ${_f0:-0} & 1 )) -eq 1 ] && [ \"$_o0\" != \"down\" ] && { [ \"$_o0\" = \"up\" ] || [ \"$_c0\" = \"1\" ]; }; then /usr/sbin/iwpriv ra0 stat 2>/dev/null | grep -E \"CurrentTemperature|Channel Utilization|PER=\" || true; fi",
+	"WSTAT1":   "echo \"__B_WSTAT1__\"; if [ $(( ${_f1:-0} & 1 )) -eq 1 ] && [ \"$_o1\" != \"down\" ] && { [ \"$_o1\" = \"up\" ] || [ \"$_c1\" = \"1\" ]; }; then /usr/sbin/iwpriv rai0 stat 2>/dev/null | grep -E \"CurrentTemperature|Channel Utilization|PER=\" || true; fi",
+	"WDAT0":    "echo \"__B_WDAT0__\"; grep -E \"^(Channel|HT_BW|VHT_BW|TxPower|SSID1)=\" /var/Wireless/RT2860AP/mt7915.dbdc.b0.dat 2>/dev/null || true",
+	"WDAT1":    "echo \"__B_WDAT1__\"; grep -E \"^(Channel|HT_BW|VHT_BW|TxPower|SSID1)=\" /var/Wireless/RT2860AP/mt7915.dbdc.b1.dat 2>/dev/null || true",
+	"IWCFG0":   "echo \"__B_IWCFG0__\"; if [ $(( ${_f0:-0} & 1 )) -eq 1 ] && [ \"$_o0\" != \"down\" ] && { [ \"$_o0\" = \"up\" ] || [ \"$_c0\" = \"1\" ]; }; then /usr/sbin/iwconfig ra0 2>/dev/null | grep -E \"ESSID:|Channel=\" || true; fi",
+	"IWCFG1":   "echo \"__B_IWCFG1__\"; if [ $(( ${_f1:-0} & 1 )) -eq 1 ] && [ \"$_o1\" != \"down\" ] && { [ \"$_o1\" = \"up\" ] || [ \"$_c1\" = \"1\" ]; }; then /usr/sbin/iwconfig rai0 2>/dev/null | grep -E \"ESSID:|Channel=\" || true; fi",
+	"ERAT":     "echo \"__B_ERAT__\"; /usr/sbin/mobile_cli send_at_cmd \"AT+ERAT?\"",
+	"E5GOPT":   "echo \"__B_E5GOPT__\"; /usr/sbin/mobile_cli send_at_cmd \"AT+E5GOPT?\"",
+	"LCK":      "echo \"__B_LCK__\"; /usr/sbin/mobile_cli send_at_cmd \"AT+EMMCHLCK?\"",
+	"CEREG":    "echo \"__B_CEREG__\"; /usr/sbin/mobile_cli send_at_cmd \"AT+CEREG?\"",
+	"C5G":      "echo \"__B_C5G__\"; /usr/sbin/mobile_cli send_at_cmd \"AT+C5GREG?\"",
+	"ECELL":    "echo \"__B_ECELL__\"; /usr/sbin/mobile_cli send_at_cmd \"AT+ECELL\"",
+	"LAMBR":    "echo \"__B_LAMBR__\"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG=\"lte_ambr\"'",
+	"NAMBR":    "echo \"__B_NAMBR__\"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG=\"nr5g_ambr\"'",
+	"LTPUT":    "echo \"__B_LTPUT__\"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG=\"lte_throughput_info\"'",
+	"NTPUT":    "echo \"__B_NTPUT__\"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG=\"nr5g_throughput_info\"'",
+	"LRSRP":    "echo \"__B_LRSRP__\"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG=\"lte_rsrp\"'",
+	"NRSRP":    "echo \"__B_NRSRP__\"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG=\"nr5g_ssb_rsrp\"'",
+	"ERRC":     "echo \"__B_ERRC__\"; /usr/sbin/mobile_cli send_at_cmd 'AT+QNWCFG=\"errc_nr_meas\"'",
+	"MIMO4":    "echo \"__B_MIMO4__\"; /usr/sbin/mobile_cli send_at_cmd 'AT+EGMC=0,\"rx_mimo_set\"'",
+	"MIMO5":    "echo \"__B_MIMO5__\"; /usr/sbin/mobile_cli send_at_cmd 'AT+ESBP=8,\"SBP_NR_SA_RX_DOWNGRADE\"'",
+	"EFD":      "echo \"__B_EFD__\"; /usr/sbin/mobile_cli send_at_cmd \"AT+EFD?\"",
+	"EDMFCA":   "echo \"__B_EDMFCA__\"; /usr/sbin/mobile_cli send_at_cmd \"AT+EDMFAPP=6,4\"",
+	"EDMFMEAS": "echo \"__B_EDMFMEAS__\"; /usr/sbin/mobile_cli send_at_cmd \"AT+EDMFAPP=6,10\"",
+}
+
+const mpClntCleanup = "_rm=\"\"; _n=0; for _s in /var/tmp/mp_clnt_*; do [ -e \"$_s\" ] || break; _p=\"${_s#/var/tmp/mp_clnt_}\"; _p=\"${_p%_resp}\"; case \"$_p\" in \"\"|*[!0-9]*) continue;; esac; [ -d \"/proc/$_p\" ] && continue; _rm=\"$_rm $_s\"; _n=$((_n+1)); if [ \"$_n\" -ge 80 ]; then rm -f $_rm; _rm=\"\"; _n=0; fi; done; [ -n \"$_rm\" ] && rm -f $_rm"

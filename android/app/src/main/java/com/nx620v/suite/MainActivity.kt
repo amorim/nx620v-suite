@@ -1,5 +1,6 @@
 package com.nx620v.suite
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -7,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +55,8 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -75,7 +79,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -112,11 +120,23 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        dispatchDeepLink(intent)
         setContent {
             NX620vTheme {
                 NX620vApp()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dispatchDeepLink(intent)
+    }
+
+    private fun dispatchDeepLink(intent: Intent?) {
+        val raw = intent?.dataString ?: return
+        ViewModelProvider(this)[MainViewModel::class.java].handleDeepLinkUri(raw)
     }
 }
 
@@ -177,6 +197,19 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
         vm.onLocalNetworkPermissionChanged(granted || LocalNetworkPermission.isGranted(context))
     }
 
+    val nxAcsPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val raw = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                vm.importNxAcsBundle(raw)
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (LocalNetworkPermission.isRequired()) {
             val granted = LocalNetworkPermission.isGranted(context)
@@ -210,8 +243,12 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
         RouterSettingsDialog(
             initial = state.config,
             detectedGateway = state.detectedGateway,
+            tlsFingerprint = state.tlsFingerprint,
             onDismiss = { vm.openSettings(false) },
             onSave = { vm.saveConfigAndConnect(it) },
+            onWakeViaLan = { vm.wakeNxRouterViaLan() },
+            onImportNxAcs = { nxAcsPickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+            onResetCertPin = { vm.resetPinnedCertificate() },
         )
     }
 
@@ -219,6 +256,105 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
         ReleaseNotesDialog(
             release = rel,
             onDismiss = { releaseNotesTarget = null },
+        )
+    }
+
+    state.pendingEnrollInvite?.let { invite ->
+        var routerName by remember(invite.ticket) {
+            mutableStateOf(invite.label.ifBlank { "NX620v" })
+        }
+        var adminPass by remember(invite.ticket) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { if (!state.routerAcsBusy) vm.dismissPendingEnrollInvite() },
+            title = { Text("Ativar Boot Automático") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Sua senha de administrador é cifrada localmente no NX620v com HPKE pós-quântico (ML-KEM-768 + X25519) antes do envio.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (invite.enrollUrl.isNotBlank()) {
+                        Text(
+                            text = "Servidor: ${invite.enrollUrl}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (invite.expiresAt.isNotBlank()) {
+                        val formattedExp = remember(invite.expiresAt) {
+                            runCatching {
+                                val dt = Instant.parse(invite.expiresAt).atZone(ZoneId.systemDefault())
+                                DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").format(dt)
+                            }.getOrDefault(invite.expiresAt)
+                        }
+                        Text(
+                            text = if (invite.expired) {
+                                "Este convite já expirou."
+                            } else {
+                                "Convite válido até: $formattedExp"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (invite.expired) SignalPoor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (state.nxRouterOffline) {
+                        Text(
+                            text = "O painel embarcado (nx-router) ainda não está ativo na LAN. Acorde-o primeiro e depois conclua a ativação.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        OutlinedButton(
+                            enabled = !state.busy && !state.routerAcsBusy,
+                            onClick = { vm.wakeNxRouterViaLan() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Acordar NX620v na LAN")
+                        }
+                    }
+                    OutlinedTextField(
+                        value = routerName,
+                        onValueChange = { routerName = it },
+                        label = { Text("Nome deste roteador") },
+                        singleLine = true,
+                        enabled = !state.routerAcsBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = adminPass,
+                        onValueChange = { adminPass = it },
+                        label = { Text("Senha Superadmin") },
+                        singleLine = true,
+                        enabled = !state.routerAcsBusy,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (state.routerAcsBusy) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !state.routerAcsBusy,
+                    onClick = { vm.dismissPendingEnrollInvite() },
+                ) { Text("Cancelar") }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !state.routerAcsBusy && !invite.expired && !state.nxRouterOffline,
+                    onClick = {
+                        vm.enrollRouterWithInvite(
+                            ticket = invite.ticket,
+                            name = routerName.ifBlank { "NX620v" },
+                            adminPass = adminPass,
+                        )
+                    },
+                ) { Text("Ativar") }
+            },
         )
     }
 
@@ -428,6 +564,62 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                             onShowNotes = { releaseNotesTarget = it },
                             onDismiss = { vm.dismissUpdateBanner() },
                         )
+                    }
+                    if (state.bootstrapStatus.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = state.bootstrapStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    } else if (state.nxRouterOffline && state.config.useEmbeddedDaemon && state.localNetworkGranted) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "nx-router offline em ${state.config.host}:${state.config.routerPort}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    )
+                                    Text(
+                                        text = "Se o roteador ligou sem internet, inicie o serviço pela LAN.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        if (state.config.password.isNotBlank()) {
+                                            vm.wakeNxRouterViaLan()
+                                        } else {
+                                            vm.openSettings(true)
+                                        }
+                                    },
+                                    enabled = !state.busy,
+                                ) {
+                                    Text(
+                                        text = if (state.config.password.isNotBlank()) "Iniciar via LAN" else "Configurar",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    )
+                                }
+                            }
+                        }
                     }
                     if (!state.localNetworkGranted && LocalNetworkPermission.isRequired()) {
                         val canPromptAgain = !hasPromptedLocalNet ||

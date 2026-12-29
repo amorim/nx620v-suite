@@ -23,6 +23,11 @@ import java.net.Inet4Address
 
 data class RouterConfig(
     val host: String = "192.168.1.1",
+    val routerPort: Int = 8620,
+    val uiPin: String = "",
+    val useHttps: Boolean = true,
+    val pinnedCertSha256: String = "",
+    val useEmbeddedDaemon: Boolean = true,
     val sshPort: Int = 22,
     val username: String = "admin",
     val password: String = "",
@@ -74,6 +79,11 @@ class SettingsStore(private val context: Context) {
         val t3 = maxOf(rawT3, t2 + 1.0).coerceAtMost(92.0)
         return RouterConfig(
             host = effectiveHost,
+            routerPort = prefs.getInt(KEY_ROUTER_PORT, 8620).coerceIn(1, 65535),
+            uiPin = prefs.getString(KEY_UI_PIN, "").orEmpty(),
+            useHttps = prefs.getBoolean(KEY_USE_HTTPS, true),
+            pinnedCertSha256 = prefs.getString(KEY_PINNED_CERT, "").orEmpty(),
+            useEmbeddedDaemon = prefs.getBoolean(KEY_USE_EMBEDDED, true),
             sshPort = prefs.getInt(KEY_SSH_PORT, 22).coerceIn(1, 65535),
             username = prefs.getString(KEY_USER, "admin").orEmpty().ifBlank { "admin" },
             password = prefs.getString(KEY_PASS, "").orEmpty(),
@@ -92,6 +102,11 @@ class SettingsStore(private val context: Context) {
     fun save(config: RouterConfig) {
         prefs.edit()
             .putString(KEY_HOST, config.host.trim())
+            .putInt(KEY_ROUTER_PORT, config.routerPort.coerceIn(1, 65535))
+            .putString(KEY_UI_PIN, config.uiPin.trim())
+            .putBoolean(KEY_USE_HTTPS, config.useHttps)
+            .putString(KEY_PINNED_CERT, config.pinnedCertSha256.trim())
+            .putBoolean(KEY_USE_EMBEDDED, config.useEmbeddedDaemon)
             .putInt(KEY_SSH_PORT, config.sshPort)
             .putString(KEY_USER, config.username.trim())
             .putString(KEY_PASS, config.password)
@@ -155,7 +170,7 @@ class SettingsStore(private val context: Context) {
         return runCatching {
             val o = json.parseToJsonElement(raw).jsonObject
             val rawCh = o["wifi160Channel"]?.jsonPrimitive?.intOrNull ?: 36
-            val safeCh = if (rawCh in com.nx620v.suite.data.WifiRepository.VALID_160_CHANNELS) rawCh else 36
+            val safeCh = if (rawCh in com.nx620v.suite.data.UiCatalogs.VALID_160_CHANNELS) rawCh else 36
             val rawFan = o["fanMode"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "factory" }
             val safeFan = if (rawFan in setOf("factory", "manual", "curve")) rawFan else "factory"
             val safeGear = (o["fanManualGear"]?.jsonPrimitive?.intOrNull ?: 2).coerceIn(0, 3)
@@ -260,6 +275,10 @@ class SettingsStore(private val context: Context) {
         prefs.edit().putString(KEY_SELECTED_SERVER, obj.toString()).apply()
     }
 
+    fun savePinnedCertSha256(sha256: String) {
+        prefs.edit().putString(KEY_PINNED_CERT, sha256.trim()).apply()
+    }
+
     fun loadAutoDownloadUpdates(): Boolean = prefs.getBoolean(KEY_AUTO_DOWNLOAD_UPDATES, false)
     fun saveAutoDownloadUpdates(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_DOWNLOAD_UPDATES, enabled).apply()
@@ -267,6 +286,11 @@ class SettingsStore(private val context: Context) {
 
     companion object {
         private const val KEY_HOST = "host"
+        private const val KEY_ROUTER_PORT = "router_port"
+        private const val KEY_UI_PIN = "ui_pin"
+        private const val KEY_USE_HTTPS = "use_https"
+        private const val KEY_PINNED_CERT = "pinned_cert_sha256"
+        private const val KEY_USE_EMBEDDED = "use_embedded_daemon"
         private const val KEY_SSH_PORT = "ssh_port"
         private const val KEY_USER = "username"
         private const val KEY_PASS = "password"

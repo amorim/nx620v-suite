@@ -1,0 +1,82 @@
+name: nx-acs Self-Hosted Server Release
+
+on:
+  push:
+    tags:
+      - 'nx-acs-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. nx-acs-v2.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-acs:
+    runs-on: ubuntu-latest
+    env:
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      - name: Clonar repositório (SHA-256 compatível)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          rm -rf ./* .[!.]* ..?* 2>/dev/null || true
+          AUTH_HEADER=$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" \
+            clone --depth 1 --branch "${TARGET_REF}" \
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" .
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: nx-acs/go.sum
+
+      - name: Testar nx-acs (pkg/pqc, nx-core, nx-edge, nx-admin)
+        working-directory: nx-acs
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Compilar binários estáticos Linux (amd64 / arm64)
+        working-directory: nx-acs
+        run: |
+          mkdir -p ../release-acs
+          for ARCH in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-acs/nx-edge-linux-$ARCH ./cmd/nx-edge
+            CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-acs/nx-core-linux-$ARCH ./cmd/nx-core
+            CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-acs/nx-admin-linux-$ARCH ./cmd/nx-admin
+          done
+          (cd ../release-acs && sha256sum nx-edge-* nx-core-* nx-admin-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Publicar ou atualizar Release separada do servidor nx-acs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          ASSETS=(
+            release-acs/nx-edge-linux-amd64
+            release-acs/nx-edge-linux-arm64
+            release-acs/nx-core-linux-amd64
+            release-acs/nx-core-linux-arm64
+            release-acs/nx-admin-linux-amd64
+            release-acs/nx-admin-linux-arm64
+            release-acs/SHA256SUMS.txt
+            LICENSE
+          )
+          if gh release view "${TARGET_REF}" >/dev/null 2>&1; then
+            gh release upload "${TARGET_REF}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${TARGET_REF}" --verify-tag \
+              --title "nx-acs Self-Hosted Server ${TARGET_REF#nx-acs-}" \
+              --notes "Binários estáticos opcionais para operadores self-hosted do servidor de boot automático PQC (nx-edge, nx-core e nx-admin). Usuários finais do NX620v não precisam desta release — baixe o NX620v Suite na release principal." \
+              "${ASSETS[@]}"
+          fi

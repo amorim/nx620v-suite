@@ -1,13 +1,13 @@
 # Referência da API HTTP e WebSockets
 
-O servidor FastAPI (`web/run.py`) escuta por padrão em `http://127.0.0.1:8620` (configurável via `NX620V_BIND` e `NX620V_PORT`). Se `NX620V_UI_PIN` estiver configurado, envie o header `X-UI-Pin: <pin>` nas requisições HTTP e `?pin=<pin>` nas conexões WebSocket.
+O servidor embarcado em Go (`nx-router`) roda diretamente no NX620v e escuta em **`http://192.168.1.1:8620`** e **`https://192.168.1.1:8620`** (dual HTTP + HTTPS na mesma porta, vinculado exclusivamente à LAN `br0` + `127.0.0.1`). Quando o PIN opcional (PBKDF2-SHA256) está ativo, envie o header `X-UI-Pin: <pin>` nas requisições HTTP e `?pin=<pin>` nas conexões WebSocket.
 
 ## WebSockets
 
 | Rota | Protocolo | Descrição |
 |---|---|---|
-| `WS /ws/telemetry` | JSON (`{"type":"telemetry","data":{...}}` / `{"type":"ubus","event":{...}}`) | Stream contínuo de telemetria (2s em modo Starlink, 2–15s configurável fora dele; passivo a cada 5s sem UI) + eventos `ubus listen`. |
-| `WS /ws/terminal?cols=120&rows=30` | JSON (`input`, `resize`, `output`, `ready`, `error`, `closed`) | Terminal root SSH interativo (BusyBox `ash`, sem PTY para contornar wrapper Dropbear) via Paramiko. |
+| `WS /ws/telemetry` | JSON (`{"type":"telemetry","data":{...}}`, `{"type":"state_sync",...}`, `{"type":"ubus","event":{...}}`) | Stream contínuo de telemetria + eventos `ubus listen` + sincronização instantânea de estado (`state_sync`) entre Web e app Android. |
+| `WS /ws/terminal?cols=120&rows=30` | JSON (`input`, `resize`, `output`, `ready`, `error`, `closed`) | Terminal root local (`BusyBox ash`) diretamente no roteador. |
 
 ## Core e Configuração
 
@@ -92,7 +92,17 @@ O servidor FastAPI (`web/run.py`) escuta por padrão em `http://127.0.0.1:8620` 
 | `GET /api/hw/hwnat` / `GET /api/hw/interfaces` / `GET /api/hw/pcap` | Entradas FOE HWNAT, `ifconfig` e captura `tcpdump` (`.pcap`, com validação BPF e `-c max_packets`). |
 | `GET /api/sim/info` / `GET /api/sim/ef` / `GET/POST /api/sms/*` / `POST /api/ussd/send` / `POST /api/voice` / `GET /api/gnss/test` | SIM/EF (`AT+CRSM`), SMS, USSD, IMS/Voz (incl. DTMF) e teste GNSS. |
 | `GET /api/esim/info` / `POST /api/esim/enable` / `POST /api/esim/nickname` / `POST /api/esim/delete` | eSIM (eUICC) por `AT+CCHO`/`AT+CGLA`: EID, memória livre e perfis; troca de perfil; apelido (até 64 bytes, vazio remove); exclusão definitiva de perfil desativado (`confirm` = 4 últimos dígitos do ICCID). |
-| `GET /api/esim/lpac` / `POST /api/esim/lpac/install` / `GET /api/esim/notifications` | [lpac](https://github.com/estkme-group/lpac) no computador do painel: estado, download da versão oficial (SHA-256 fixo) e leitura dos avisos pendentes à operadora. |
+| `GET /api/esim/lpac` / `GET /api/esim/notifications` | Compatibilidade de estado do eSIM nativo (`euicc-go`, sem binário externo) e leitura dos avisos pendentes à operadora. |
 | `POST /api/esim/download` / `POST /api/esim/download/decision` / `POST /api/esim/notifications/send` / `GET /api/esim/job` | Tarefa em segundo plano: baixar perfil (`code`, `confirm`, `send_imei`), aceitar ou recusar a prévia (`accept`), enviar avisos (`seqs`) e acompanhar o andamento. |
 | `POST /api/eng/at` / `POST /api/eng/esbp` / `POST /api/eng/tr181` / `GET /api/eng/ubus` | Console AT livre (`mobile_cli send_at_cmd`), `AT+ESBP`, explorador TR-181 e buffer `ubus`. |
-| `GET/POST/DELETE /api/presets/*` / `GET/POST/DELETE /api/sessions/*` / `/api/anatel/*` | Presets salvos, gravação/exclusão/exportação CSV/JSONL (incl. `dl_kbps`/`ul_kbps`) e mapa Anatel SQLite. |
+| `GET/POST/DELETE /api/presets/*` / `GET/POST/DELETE /api/sessions/*` / `/api/anatel/*` | Presets salvos, gravação/exclusão/exportação CSV/JSONL (incl. `dl_kbps`/`ul_kbps`) e mapa Anatel SQLite sob demanda. |
+
+## TLS, Auto-Atualizador e Boot Automático (`nx-acs`)
+
+| Método e Rota | Descrição |
+|---|---|
+| `GET /enroll` | Serve o SPA web abrindo o modal de ativação de Boot Automático quando recebe `?t=nxinv1....`. |
+| `GET /api/tls/info` / `GET /api/tls/cert.pem` | Fingerprint SHA-256 do certificado ECDSA P-256 local (para *TOFU pinning*) e download do certificado PEM. |
+| `GET /api/updater/status` / `POST /api/updater/check` / `POST /api/updater/settings` | Estado de atualizações standalone do `nx-router`, checagem no GitHub Releases e toggle de atualização automática (`OFF` por padrão). |
+| `POST /api/updater/apply` / `POST /api/updater/rollback` | Download com verificação SHA-256 + ELF ARM64, troca atômica em `/data/nx-router/` e rollback para `nx-router.old`. |
+| `GET /api/acs/status` / `POST /api/acs/parse-ticket` / `POST /api/acs/enroll` / `POST /api/acs/revoke` / `POST /api/acs/sync-lan-ip` | Estado do Boot Automático, validação de convite, cadastro HPKE pós-quântico, *Kill Switch* (via túnel IPSec) e auto-reparo de mudança de IP LAN. |

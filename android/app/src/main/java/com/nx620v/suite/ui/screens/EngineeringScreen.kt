@@ -51,7 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nx620v.suite.data.CommandCatalogEntry
 import com.nx620v.suite.data.CommandCatalogs
-import com.nx620v.suite.data.EngineeringRepository
+import com.nx620v.suite.data.UiCatalogs
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.DangerConfirmDialog
@@ -155,7 +155,7 @@ fun EngineeringScreen(
                             icon = Icons.Filled.Code,
                         ) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                EngineeringRepository.SAFE_AT_PRESETS.forEach { preset ->
+                                UiCatalogs.SAFE_AT_PRESETS.forEach { preset ->
                                     AssistChip(
                                         onClick = {
                                             atCmd = preset

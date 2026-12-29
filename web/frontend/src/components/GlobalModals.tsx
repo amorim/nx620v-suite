@@ -3,13 +3,16 @@ import {
   Alert,
   Button,
   Checkbox,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
   FormControlLabel,
   Snackbar,
   Stack,
+  Switch,
   TextField,
   Typography,
 } from '@mui/material';
@@ -27,10 +30,22 @@ export const GlobalModals: React.FC = () => {
     pinOpen,
     submitPin,
     confirmReq,
+    confirmDanger,
     closeConfirm,
     rebootPrompt,
     applyBootProfile,
     dismissBootProfile,
+    updaterStatus,
+    checkRouterUpdate,
+    setRouterAutoUpdate,
+    applyRouterUpdate,
+    rollbackRouterUpdate,
+    acsStatus,
+    setAcsStatus,
+    enrollTicketInitial,
+    enrollOpen,
+    openEnrollDialog,
+    closeEnrollDialog,
     snackbar,
     closeSnackbar,
     notify,
@@ -46,7 +61,118 @@ export const GlobalModals: React.FC = () => {
   const [pinField, setPinField] = useState('');
   const [hasExistingPin, setHasExistingPin] = useState(false);
   const [removePin, setRemovePin] = useState(false);
+  const [statusLedPhone, setStatusLedPhone] = useState(true);
+  const [tlsForceHttps, setTlsForceHttps] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [updaterBusy, setUpdaterBusy] = useState(false);
+
+  // ACS Invite Enroll dialog state
+  const [enrollTicket, setEnrollTicket] = useState('');
+  const [enrollName, setEnrollName] = useState('');
+  const [enrollPass, setEnrollPass] = useState('');
+  const [enrollPreview, setEnrollPreview] = useState<{
+    enroll_url: string;
+    label: string;
+    expires_at: string;
+    expired: boolean;
+    has_saved_pass: boolean;
+  } | null>(null);
+  const [enrollBusy, setEnrollBusy] = useState(false);
+  const [enrollErr, setEnrollErr] = useState('');
+  const isAndroidBrowser = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+  const trimmedEnrollTicket = enrollTicket.trim();
+  const androidAppEnrollHref =
+    isAndroidBrowser && trimmedEnrollTicket.startsWith('nxinv1.')
+      ? `nx620v://enroll?t=${encodeURIComponent(trimmedEnrollTicket)}&host=${encodeURIComponent(
+          window.location.hostname || '192.168.1.1'
+        )}`
+      : '';
+
+  useEffect(() => {
+    if (!enrollOpen) return;
+    setEnrollErr('');
+    setEnrollPass('');
+    const init = enrollTicketInitial.trim();
+    setEnrollTicket(init);
+    if (!init) {
+      setEnrollPreview(null);
+      setEnrollName('');
+      return;
+    }
+    void (async () => {
+      try {
+        const res = await apiFetch<{
+          enroll_url: string;
+          label: string;
+          expires_at: string;
+          expired: boolean;
+          has_saved_pass: boolean;
+        }>('/api/acs/parse-ticket', { method: 'POST', body: JSON.stringify({ ticket: init }) });
+        setEnrollPreview(res);
+        setEnrollName(res.label || 'NX620v');
+      } catch (e) {
+        setEnrollPreview(null);
+        setEnrollErr((e as Error).message);
+      }
+    })();
+  }, [enrollOpen, enrollTicketInitial]);
+
+  const handleParseEnrollTicket = async () => {
+    setEnrollErr('');
+    try {
+      const res = await apiFetch<{
+        enroll_url: string;
+        label: string;
+        expires_at: string;
+        expired: boolean;
+        has_saved_pass: boolean;
+      }>('/api/acs/parse-ticket', { method: 'POST', body: JSON.stringify({ ticket: enrollTicket.trim() }) });
+      setEnrollPreview(res);
+      if (!enrollName) setEnrollName(res.label || 'NX620v');
+    } catch (e) {
+      setEnrollPreview(null);
+      setEnrollErr((e as Error).message);
+    }
+  };
+
+  const handleSubmitEnroll = async () => {
+    setEnrollBusy(true);
+    setEnrollErr('');
+    try {
+      const res = await apiFetch<{ ok: boolean; acs?: any }>('/api/acs/enroll', {
+        method: 'POST',
+        body: JSON.stringify({
+          ticket: enrollTicket.trim(),
+          name: enrollName.trim() || 'NX620v',
+          admin_pass: enrollPass,
+        }),
+      });
+      if (res.acs) setAcsStatus(res.acs);
+      notify(t('dialogs.acsEnrollSuccess'), 'success');
+      closeEnrollDialog();
+    } catch (e) {
+      setEnrollErr((e as Error).message);
+    } finally {
+      setEnrollBusy(false);
+    }
+  };
+
+  const handleRevokeAcs = async () => {
+    try {
+      const res = await apiFetch<{ ok: boolean; remote_revoked?: boolean; acs?: any }>('/api/acs/revoke', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (res.acs) setAcsStatus(res.acs);
+      notify(t('dialogs.acsRevokeSuccess'), 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
+  // First-access optional PIN wizard state
+  const [wizardPin, setWizardPin] = useState('');
+  const [wizardBusy, setWizardBusy] = useState(false);
 
   // PIN unlock state
   const [pinInput, setPinInput] = useState('');
@@ -95,15 +221,17 @@ export const GlobalModals: React.FC = () => {
   useEffect(() => {
     if (settingsOpen && bootstrap?.settings) {
       const s = bootstrap.settings;
-      setHost(s.router_host || '192.168.1.1');
+      setHost(String(s.router_host || '192.168.1.1'));
       setAdminPass('');
-      setLat(s.antenna_lat || '');
-      setLon(s.antenna_lon || '');
-      setPoll(s.poll_interval_sec || '2.0');
+      setLat(String(s.antenna_lat || ''));
+      setLon(String(s.antenna_lon || ''));
+      setPoll(String(s.poll_interval_sec || '2.0'));
       const existing = s.ui_pin === '••••' || Boolean(s.ui_pin);
       setHasExistingPin(existing);
       setPinField('');
       setRemovePin(false);
+      setStatusLedPhone(s.status_led_phone !== '0');
+      setTlsForceHttps(s.tls_force_https === '1');
     }
   }, [settingsOpen, bootstrap]);
 
@@ -126,6 +254,10 @@ export const GlobalModals: React.FC = () => {
         antenna_lon: lon.trim(),
         poll_interval_sec: pollNum,
       };
+      if (bootstrap?.tls !== undefined) {
+        body.status_led_phone = statusLedPhone;
+        body.tls_force_https = tlsForceHttps;
+      }
       if (adminPass) body.admin_pass = adminPass;
       if (removePin) {
         body.ui_pin = '';
@@ -150,6 +282,26 @@ export const GlobalModals: React.FC = () => {
       notify((e as Error).message, 'error');
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleWizardSubmit = async (skip: boolean) => {
+    setWizardBusy(true);
+    try {
+      if (skip) {
+        await apiFetch('/api/settings', { method: 'POST', body: JSON.stringify({ pin_setup_done: true }) });
+      } else {
+        const cleanPin = wizardPin.trim();
+        await apiFetch('/api/settings', { method: 'POST', body: JSON.stringify({ ui_pin: cleanPin }) });
+        setUiPin(cleanPin);
+      }
+      setWizardPin('');
+      notify(t('toast.settingsSaved'), 'success');
+      await reloadBootstrap();
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setWizardBusy(false);
     }
   };
 
@@ -232,6 +384,205 @@ export const GlobalModals: React.FC = () => {
                 label={<Typography variant="caption">{t('dialogs.removePin')}</Typography>}
               />
             )}
+            {bootstrap?.tls !== undefined && (
+              <Stack spacing={0.5} sx={{ pt: 0.5 }}>
+                <FormControlLabel
+                  control={
+                    <Checkbox
+                      size="small"
+                      checked={statusLedPhone}
+                      onChange={(e) => setStatusLedPhone(e.target.checked)}
+                    />
+                  }
+                  label={<Typography variant="caption">{t('dialogs.statusLedPhone')}</Typography>}
+                />
+                {bootstrap.tls.enabled && (
+                  <>
+                    <FormControlLabel
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={tlsForceHttps}
+                          onChange={(e) => setTlsForceHttps(e.target.checked)}
+                        />
+                      }
+                      label={<Typography variant="caption">{t('dialogs.tlsForceHttps')}</Typography>}
+                    />
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ fontFamily: 'monospace', wordBreak: 'break-all', fontSize: '0.7rem', pl: 0.5 }}
+                    >
+                      {t('dialogs.tlsCertFingerprint')}: {bootstrap.tls.sha256_fingerprint}
+                    </Typography>
+                    <Button
+                      size="small"
+                      variant="text"
+                      href="/api/tls/cert.pem"
+                      download="nx-router-cert.pem"
+                      sx={{ alignSelf: 'flex-start', textTransform: 'none', px: 0.5 }}
+                    >
+                      {t('dialogs.downloadCert')}
+                    </Button>
+                  </>
+                )}
+              </Stack>
+            )}
+            {updaterStatus && (
+              <>
+                <Divider sx={{ my: 0.5 }} />
+                <Stack spacing={1}>
+                  <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
+                    <Typography variant="subtitle2" fontWeight={600}>
+                      {t('dialogs.updaterTitle')}
+                    </Typography>
+                    <Chip
+                      size="small"
+                      label={`v${updaterStatus.current_version}`}
+                      color={updaterStatus.update_available ? 'primary' : 'default'}
+                      variant={updaterStatus.update_available ? 'filled' : 'outlined'}
+                    />
+                  </Stack>
+                  <Typography variant="caption" color="text.secondary">
+                    {updaterStatus.applying
+                      ? t('dialogs.updaterApplying')
+                      : updaterStatus.checking
+                        ? t('dialogs.updaterChecking')
+                        : updaterStatus.update_available
+                          ? t('dialogs.updaterAvailableDesc', { ver: updaterStatus.latest_version })
+                          : t('dialogs.updaterUpToDate')}
+                  </Typography>
+                  {updaterStatus.error && (
+                    <Typography variant="caption" color="error">
+                      {updaterStatus.error}
+                    </Typography>
+                  )}
+                  <FormControlLabel
+                    sx={{ m: 0 }}
+                    control={
+                      <Switch
+                        size="small"
+                        checked={Boolean(updaterStatus.auto_update)}
+                        disabled={updaterBusy || updaterStatus.applying}
+                        onChange={async (e) => {
+                          setUpdaterBusy(true);
+                          try {
+                            await setRouterAutoUpdate(e.target.checked);
+                          } finally {
+                            setUpdaterBusy(false);
+                          }
+                        }}
+                      />
+                    }
+                    label={<Typography variant="caption">{t('dialogs.updaterAutoToggle')}</Typography>}
+                  />
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      disabled={updaterBusy || updaterStatus.checking || updaterStatus.applying}
+                      onClick={async () => {
+                        setUpdaterBusy(true);
+                        try {
+                          await checkRouterUpdate();
+                        } finally {
+                          setUpdaterBusy(false);
+                        }
+                      }}
+                    >
+                      {t('dialogs.updaterCheckNow')}
+                    </Button>
+                    {updaterStatus.update_available && (
+                      <Button
+                        size="small"
+                        variant="contained"
+                        disabled={updaterBusy || updaterStatus.applying}
+                        onClick={() =>
+                          confirmDanger(
+                            t('dialogs.updaterApplyConfirm', { ver: updaterStatus.latest_version }),
+                            async () => {
+                              await applyRouterUpdate();
+                            }
+                          )
+                        }
+                      >
+                        {t('dialogs.updaterApplyNow')}
+                      </Button>
+                    )}
+                    {updaterStatus.has_rollback && (
+                      <Button
+                        size="small"
+                        variant="text"
+                        color="warning"
+                        disabled={updaterBusy || updaterStatus.applying}
+                        onClick={() =>
+                          confirmDanger(t('dialogs.updaterRollbackConfirm'), async () => {
+                            await rollbackRouterUpdate();
+                          })
+                        }
+                      >
+                        {t('dialogs.updaterRollback')}
+                      </Button>
+                    )}
+                  </Stack>
+                </Stack>
+              </>
+            )}
+            {acsStatus !== null && (
+              <>
+                <Divider sx={{ my: 0.5 }} />
+                <Stack spacing={1}>
+                  <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
+                    <Typography variant="subtitle2" fontWeight={600}>
+                      {t('dialogs.acsTitle')}
+                    </Typography>
+                    <Chip
+                      size="small"
+                      label={acsStatus.enrolled ? t('common.active') : t('common.inactive')}
+                      color={acsStatus.enrolled ? 'success' : 'default'}
+                      variant={acsStatus.enrolled ? 'filled' : 'outlined'}
+                    />
+                  </Stack>
+                  {acsStatus.enrolled ? (
+                    <>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
+                        {acsStatus.name || acsStatus.device_uid} · {acsStatus.mgmt_ip || '-'}
+                      </Typography>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        color="error"
+                        sx={{ alignSelf: 'flex-start' }}
+                        onClick={() =>
+                          confirmDanger(t('dialogs.acsRevokeConfirm'), async () => {
+                            await handleRevokeAcs();
+                          })
+                        }
+                      >
+                        {t('dialogs.acsRevokeBtn')}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Typography variant="caption" color="text.secondary">
+                        {t('dialogs.acsInactiveHint')}
+                      </Typography>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        sx={{ alignSelf: 'flex-start' }}
+                        onClick={() => {
+                          setSettingsOpen(false);
+                          openEnrollDialog('');
+                        }}
+                      >
+                        {t('dialogs.acsOpenEnrollBtn')}
+                      </Button>
+                    </>
+                  )}
+                </Stack>
+              </>
+            )}
           </Stack>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
@@ -294,6 +645,46 @@ export const GlobalModals: React.FC = () => {
         </DialogActions>
       </Dialog>
 
+      {/* First-Access Optional PIN Wizard */}
+      <Dialog
+        open={Boolean(bootstrap?.pin_setup_pending && !pinOpen && !settingsOpen)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>{t('dialogs.firstAccessPinTitle')}</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            {t('dialogs.firstAccessPinBody')}
+          </Typography>
+          <TextField
+            type="password"
+            size="small"
+            fullWidth
+            label={t('dialogs.uiPin')}
+            value={wizardPin}
+            disabled={wizardBusy}
+            onChange={(e) => setWizardPin(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && wizardPin.trim()) {
+                void handleWizardSubmit(false);
+              }
+            }}
+          />
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => void handleWizardSubmit(true)} disabled={wizardBusy}>
+            {t('dialogs.firstAccessPinSkip')}
+          </Button>
+          <Button
+            variant="contained"
+            disabled={wizardBusy || wizardPin.trim().length < 4}
+            onClick={() => void handleWizardSubmit(false)}
+          >
+            {t('dialogs.firstAccessPinSet')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
       {/* Post-Reboot Confirmation Dialog */}
       <Dialog
         open={Boolean(rebootPrompt?.pending && rebootPrompt.items?.length)}
@@ -341,6 +732,94 @@ export const GlobalModals: React.FC = () => {
             onClick={() => void handleApplyReboot()}
           >
             {t('dialogs.rebootApplySelected')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* ACS Invite Enrollment Dialog */}
+      <Dialog open={enrollOpen} onClose={() => !enrollBusy && closeEnrollDialog()} maxWidth="xs" fullWidth>
+        <DialogTitle>{t('dialogs.acsEnrollTitle')}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={1.5} sx={{ pt: 1 }}>
+            <Typography variant="caption" color="text.secondary">
+              {t('dialogs.acsEnrollPrivacy')}
+            </Typography>
+            <TextField
+              label={t('dialogs.acsTicketLabel')}
+              size="small"
+              value={enrollTicket}
+              disabled={enrollBusy}
+              onChange={(e) => setEnrollTicket(e.target.value)}
+              onBlur={() => {
+                if (enrollTicket.trim() && !enrollPreview) void handleParseEnrollTicket();
+              }}
+              placeholder="nxinv1...."
+              fullWidth
+            />
+            {enrollPreview && (
+              <Alert severity={enrollPreview.expired ? 'error' : 'info'} sx={{ py: 0.5 }}>
+                <Typography variant="caption" display="block">
+                  <strong>{enrollPreview.enroll_url}</strong>
+                </Typography>
+                <Typography variant="caption" display="block">
+                  {enrollPreview.expired
+                    ? t('dialogs.acsInviteExpired')
+                    : `${t('dialogs.acsInviteValidUntil')}: ${
+                        Number.isNaN(Date.parse(enrollPreview.expires_at))
+                          ? enrollPreview.expires_at
+                          : new Date(enrollPreview.expires_at).toLocaleString()
+                      }`}
+                </Typography>
+              </Alert>
+            )}
+            <TextField
+              label={t('dialogs.acsDeviceName')}
+              size="small"
+              value={enrollName}
+              disabled={enrollBusy}
+              onChange={(e) => setEnrollName(e.target.value)}
+              placeholder="NX620v"
+              fullWidth
+            />
+            <TextField
+              label={t('dialogs.acsSuperadminPass')}
+              type="password"
+              size="small"
+              value={enrollPass}
+              disabled={enrollBusy}
+              onChange={(e) => setEnrollPass(e.target.value)}
+              placeholder={enrollPreview?.has_saved_pass ? t('dialogs.keepCurrent') : ''}
+              fullWidth
+            />
+            {enrollErr && (
+              <Typography variant="caption" color="error">
+                {enrollErr}
+              </Typography>
+            )}
+            {androidAppEnrollHref && !enrollPreview?.expired && (
+              <Button
+                component="a"
+                href={androidAppEnrollHref}
+                variant="outlined"
+                size="small"
+                fullWidth
+                disabled={enrollBusy}
+              >
+                {t('dialogs.acsOpenInAndroidApp')}
+              </Button>
+            )}
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={closeEnrollDialog} disabled={enrollBusy}>
+            {t('common.cancel')}
+          </Button>
+          <Button
+            variant="contained"
+            disabled={enrollBusy || !enrollTicket.trim() || Boolean(enrollPreview?.expired)}
+            onClick={() => void handleSubmitEnroll()}
+          >
+            {enrollBusy ? t('common.loading') : t('dialogs.acsEnrollConfirmBtn')}
           </Button>
         </DialogActions>
       </Dialog>

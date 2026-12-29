@@ -25,11 +25,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -269,19 +272,39 @@ fun DangerConfirmDialog(
 fun RouterSettingsDialog(
     initial: RouterConfig,
     detectedGateway: String?,
+    tlsFingerprint: String = initial.pinnedCertSha256,
     onDismiss: () -> Unit,
     onSave: (RouterConfig) -> Unit,
+    onWakeViaLan: (() -> Unit)? = null,
+    onImportNxAcs: (() -> Unit)? = null,
+    onResetCertPin: (() -> Unit)? = null,
 ) {
     var host by remember(initial) { mutableStateOf(initial.host) }
+    var routerPort by remember(initial) { mutableStateOf(initial.routerPort.toString()) }
+    var uiPin by remember(initial) { mutableStateOf(initial.uiPin) }
+    var useHttps by remember(initial) { mutableStateOf(initial.useHttps) }
     var port by remember(initial) { mutableStateOf(initial.sshPort.toString()) }
     var user by remember(initial) { mutableStateOf(initial.username) }
     var pass by remember(initial) { mutableStateOf(initial.password) }
     var poll by remember(initial) { mutableStateOf(initial.pollIntervalSec.toString()) }
     var showPass by remember { mutableStateOf(false) }
+    var showPin by remember { mutableStateOf(false) }
+
+    fun currentConfig(): RouterConfig = initial.copy(
+        host = host.trim().ifEmpty { detectedGateway ?: "192.168.1.1" },
+        routerPort = routerPort.toIntOrNull()?.coerceIn(1, 65535) ?: 8620,
+        uiPin = uiPin.trim(),
+        useHttps = useHttps,
+        useEmbeddedDaemon = true,
+        sshPort = port.toIntOrNull()?.coerceIn(1, 65535) ?: 22,
+        username = user.trim().ifEmpty { "admin" },
+        password = pass,
+        pollIntervalSec = poll.toIntOrNull()?.coerceIn(2, 30) ?: 4,
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Router Connection") },
+        title = { Text("Conexão do Roteador") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -290,57 +313,156 @@ fun RouterSettingsDialog(
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it },
-                    label = { Text("Router IP / Host") },
+                    label = { Text("IP / Host do Roteador") },
                     singleLine = true,
                     trailingIcon = if (!detectedGateway.isNullOrBlank()) {
                         {
                             IconButton(onClick = { host = detectedGateway }) {
-                                Icon(Icons.Filled.MyLocation, contentDescription = "Use Wi-Fi gateway ($detectedGateway)")
+                                Icon(Icons.Filled.MyLocation, contentDescription = "Usar gateway ($detectedGateway)")
                             }
                         }
                     } else null,
                     supportingText = if (!detectedGateway.isNullOrBlank() && host != detectedGateway) {
-                        { Text("Wi-Fi gateway: $detectedGateway") }
+                        { Text("Gateway detectado: $detectedGateway") }
                     } else null,
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = routerPort,
+                        onValueChange = { routerPort = it.filter(Char::isDigit) },
+                        label = { Text("Porta") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.width(104.dp),
+                    )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("HTTPS + Pinning", style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = useHttps, onCheckedChange = { useHttps = it })
+                    }
+                }
+
+                OutlinedTextField(
+                    value = uiPin,
+                    onValueChange = { uiPin = it },
+                    label = { Text("PIN do Painel (opcional)") },
+                    singleLine = true,
+                    visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPin = !showPin }) {
+                            Icon(
+                                if (showPin) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = "Mostrar PIN",
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (tlsFingerprint.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Certificado TLS fixado (SHA-256)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                tlsFingerprint.take(29) + "…",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        if (onResetCertPin != null) {
+                            TextButton(onClick = onResetCertPin) { Text("Limpar") }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Text(
+                    "Bootstrap Offline (LAN) & Perfil ACS",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = user,
                         onValueChange = { user = it },
-                        label = { Text("User") },
+                        label = { Text("Usuário") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
                     OutlinedTextField(
                         value = port,
                         onValueChange = { port = it.filter(Char::isDigit) },
-                        label = { Text("SSH Port") },
+                        label = { Text("SSH") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.width(104.dp),
+                        modifier = Modifier.width(88.dp),
                     )
                 }
                 OutlinedTextField(
                     value = pass,
                     onValueChange = { pass = it },
-                    label = { Text("Superadmin Password") },
+                    label = { Text("Senha Superadmin (p/ LAN offline/ACS)") },
                     singleLine = true,
                     visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { showPass = !showPass }) {
                             Icon(
                                 if (showPass) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = "Toggle password",
+                                contentDescription = "Mostrar senha",
                             )
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                if (onWakeViaLan != null || onImportNxAcs != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (onWakeViaLan != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onSave(currentConfig())
+                                    onWakeViaLan()
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Iniciar via LAN", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (onImportNxAcs != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onSave(currentConfig())
+                                    onImportNxAcs()
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Importar ACS", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = poll,
                     onValueChange = { poll = it.filter(Char::isDigit) },
-                    label = { Text("Poll Interval (sec)") },
+                    label = { Text("Intervalo de atualização (s)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
@@ -348,24 +470,13 @@ fun RouterSettingsDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
         },
         confirmButton = {
             Button(
-                onClick = {
-                    onSave(
-                        initial.copy(
-                            host = host.trim().ifEmpty { detectedGateway ?: "192.168.1.1" },
-                            sshPort = port.toIntOrNull()?.coerceIn(1, 65535) ?: 22,
-                            username = user.trim().ifEmpty { "admin" },
-                            password = pass,
-                            pollIntervalSec = poll.toIntOrNull()?.coerceIn(2, 30) ?: 4,
-                        )
-                    )
-                },
-                enabled = pass.isNotBlank(),
+                onClick = { onSave(currentConfig()) },
             ) {
-                Text("Connect")
+                Text("Conectar")
             }
         },
     )

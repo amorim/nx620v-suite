@@ -1,0 +1,141 @@
+name: NX620v Suite Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'nx-router-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v2.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      - name: Clonar repositório (SHA-256 compatível)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          rm -rf ./* .[!.]* ..?* 2>/dev/null || true
+          AUTH_HEADER=$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" \
+            clone --depth 1 --branch "${TARGET_REF}" \
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" .
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/frontend/package-lock.json
+
+      - name: Compilar Web UI (web/frontend -> web/static)
+        working-directory: web/frontend
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: |
+            nx-router/go.sum
+            nx-wake/go.sum
+
+      - name: Verificar versão no código
+        working-directory: nx-router
+        env:
+          TARGET_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          VER="${TARGET_REF#nx-router-}"
+          VER="${VER#v}"
+          grep -qF "const version = \"${VER}\"" server.go
+
+      - name: Empacotar e testar nx-router
+        working-directory: nx-router
+        run: |
+          go run ./tools/pack
+          go vet .
+          if ! go test -count=1 . > teste.log 2>&1; then
+            cat teste.log
+            grep -E '^ *--- FAIL|_test\.go:[0-9]+:|^panic|^FAIL' teste.log | cut -c1-400 | head -8 | sed 's/^/::error::/'
+            exit 1
+          fi
+
+      - name: Testar launcher desktop (nx-wake)
+        working-directory: nx-wake
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Compilar NX620v Suite (Desktop) e nx-router (NX620v ARM64)
+        run: |
+          mkdir -p release-assets
+          (cd nx-router && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/nx-router-linux-arm64 .)
+          (cd nx-wake && \
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-Windows-x64.exe . && \
+            CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-Windows-arm64.exe . && \
+            CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-macOS-arm64 . && \
+            CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-macOS-x64 . && \
+            CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-Linux-x64 . && \
+            CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-Linux-arm64 .)
+          (cd release-assets && sha256sum NX620v-Suite-* nx-router-linux-arm64 > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Publicar ou atualizar Release (idempotente com Android Release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VER="${TARGET_REF#nx-router-}"
+          ASSETS=(
+            release-assets/NX620v-Suite-Windows-x64.exe
+            release-assets/NX620v-Suite-Windows-arm64.exe
+            release-assets/NX620v-Suite-macOS-arm64
+            release-assets/NX620v-Suite-macOS-x64
+            release-assets/NX620v-Suite-Linux-x64
+            release-assets/NX620v-Suite-Linux-arm64
+            release-assets/nx-router-linux-arm64
+            release-assets/SHA256SUMS.txt
+            nx-router/LICENSE
+            nx-router/THIRD_PARTY_LICENSES.txt
+          )
+          if gh release view "${TARGET_REF}" >/dev/null 2>&1; then
+            gh release upload "${TARGET_REF}" "${ASSETS[@]}" --clobber
+            if [ -f nx-router/RELEASE_NOTES.md ]; then
+              gh release edit "${TARGET_REF}" --title "NX620v Suite ${VER}" --notes-file nx-router/RELEASE_NOTES.md
+            fi
+          else
+            GH_ARGS=(
+              release create "${TARGET_REF}"
+              --verify-tag
+              --title "NX620v Suite ${VER}"
+            )
+            if [ -f nx-router/RELEASE_NOTES.md ]; then
+              GH_ARGS+=(--notes-file nx-router/RELEASE_NOTES.md)
+            else
+              GH_ARGS+=(--generate-notes)
+            fi
+            if [[ "${TARGET_REF}" == *-* ]]; then
+              GH_ARGS+=(--prerelease)
+            fi
+            if ! gh "${GH_ARGS[@]}" "${ASSETS[@]}"; then
+              sleep 3
+              gh release upload "${TARGET_REF}" "${ASSETS[@]}" --clobber
+              if [ -f nx-router/RELEASE_NOTES.md ]; then
+                gh release edit "${TARGET_REF}" --title "NX620v Suite ${VER}" --notes-file nx-router/RELEASE_NOTES.md
+              fi
+            fi
+          fi

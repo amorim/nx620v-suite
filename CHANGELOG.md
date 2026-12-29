@@ -4,6 +4,55 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## v2.0.0 (2026-12-29) — Arquitetura Embarcada Unificada em Go (`nx-router`), Gatilho Pós-Quântico (`nx-acs`), Android Thin-Client e Aposentadoria do Backend Python
+
+### Adicionado — Backend Único em Go (`nx-router/`)
+- **Suíte completa embarcada no NX620v (`/data/nx-router/`):** integração do porte GPL-3.0 `nx-router` (creditando [`diogosilvan/nx620v-suite`](https://github.com/diogosilvan/nx620v-suite)), compilado como binário estático único (`CGO_ENABLED=0`) com frontend React embutido, `euicc-go` nativo e bundle de raízes CA (`golang.org/x/crypto/x509roots/fallback`).
+- **Paridade 100% embarcada no roteador (4 módulos portados para Go):**
+  - **Calibração E0 Wi-Fi 160 MHz (`nx_precal_bridge.ko`):** guarda fail-safe composta (kernel, SHA-256/MD5 do `mt_wifi.ko`, build N9, palavras DLM, símbolos `/proc/kallsyms`, identidade 2048 B em `/tmp` e fallback automático para T4).
+  - **NetLoad em RAM (`nx_netload`):** descompactado em `/var/tmp` (0 B em flash), 63 servidores em 5 regiões + URL personalizada com proteção SSRF.
+  - **Speedtest WAN + LAN (`speedtest.go` + `SpeedtestPage.tsx`):** Ookla CLI local (`/data/nx620v/speedtest`, SHA-256 verificado, catálogo CSV de ~15 mil servidores), LAN HTTP multi-stream no navegador (`/api/speedtest/lan/*`) e daemon embarcado `nx_speedd` + histórico SQLite com exportação CSV/JSON.
+  - **Mapa Anatel sob demanda (`anatel.go` + `datadb.go`):** decodificação streaming LZMA2/XZ → SQLite em `/data/nx-router/nx-data.db` apenas quando solicitado, com guarda de espaço mínimo (`>= 25 MB` livres em `/data`).
+- **Segurança, UX e sincronização na LAN:**
+  - **Dual HTTP + HTTPS na mesma porta (`:8620`):** listener restrito à LAN (`br0` + `127.0.0.1`), certificado ECDSA P-256 persistente em `/data/nx-router/tls/` + `/api/tls/info` e `/api/tls/cert.pem`.
+  - **PIN opcional (PBKDF2-SHA256):** assistente de primeiro acesso (`pin_setup_pending`) + menu em Configurações com rate-limit contra força bruta.
+  - **Indicador nativo no LED Phone (`PHN`, GPIO 5):** controle direto via `/proc/tp_led` acendendo enquanto o `nx-router` está em execução (configurável).
+  - **Sincronização Web ↔ Android (`state_sync` via WebSocket)** e **Modo Privacidade ciente de `nx-acs`** (preservando `cwmp` quando apontado para túnel privado `10.210.x.x`).
+- **Auto-atualização standalone no próprio `nx-router` (`updater.go` + Web UI + Android):**
+  - Verificação periódica no GitHub Releases (45 s após o boot + a cada 6 h + verificação manual) com validação obrigatória de **SHA-256** (`asset.digest` ou `SHA256SUMS.txt`), cabeçalho **ELF AArch64**, espaço mínimo em `/data` (`>= 35 MB`) e guarda de operações ativas (eSIM, Speedtest, NetLoad).
+  - Toggle **Aplicar atualizações automaticamente** desligado (`OFF`) por padrão, badge de nova versão disponível na barra superior, troca atômica (`nx-router.new install`) com rollback automático em falha e botão manual **Reverter versão anterior** (`POST /api/updater/rollback`).
+- **Instalador e Gatilho Offline Universal (`nx-wake/`):** módulo Go dedicado e ultraleve (`~6,8–7,6 MB`, zero Python, zero `ssh` externo, zero servidor rodando no PC) para **Windows (`amd64/arm64`)**, **macOS (`arm64/amd64`)** e **Linux (`amd64/arm64`)**. Auto-detecta o gateway do NX620v na LAN, instala automaticamente o `nx-router` na 1ª execução (online com SHA-256 ou offline via `--file`, upload nativo Go SSH + OpenSSL base64 em ~6,9 s), faz *seed* automático de `admin_pass` quando vazio, acorda `/data/nx-router/nx-router` + watchdog RAM `/tmp/nx-router-wd.sh` (`~4,7 s` frio / `~29 ms` quente) e abre `http://192.168.1.1:8620` por padrão na LAN (`--https` opcional, mantendo HTTPS dual ativo na mesma porta para *pinning* TOFU no Android), com persistência `0600` e modo sentinela `--watch` opcional.
+- **Auditoria de dados reais no NX620v:**
+  - Estabilização das portas Ethernet (`LAN 1`/`LAN 2`) conciliando `/proc/rtl8367s/phy_status` com `/sys/class/net/eth0.{3,4}/carrier` para eliminar oscilações por corrida MDIO.
+  - Remoção de SINR LTE falso derivado da coluna CSQ de `AT+ECELL`, exibindo apenas o SINR real da célula servidora via `AT+EDMFAPP=6,10` (mantendo SS-SINR real em 5G NR).
+  - Correção da sintaxe real do `mobile_cli` no NX620v para SIM (`get_sim_stat`, `get_imsi`, `get_pin_times`), SMS (`read_sms <box> <page>`, `send_sms <num> <msg> <YYYY,MM,DD,HH,MM,SS>`) e Voz (`voice_call`, `end_call`, `start_dtmf`, `stop_dtmf`).
+
+### Adicionado — Servidor de Gatilho Pós-Quântico (`nx-acs/`)
+- **Arquitetura isolada em 2 instâncias (`nx-edge` DMZ stateless + `nx-core` cofre air-gapped em 2 réplicas):**
+  - Perfura **CGNAT 4G/5G** via IPSec NAT-T (`DEV2_IPSEC_CFG` + `xfrm<id>` sem colisão de sub-rede) + TR-069 (`DEV2_MANAGEMENT_SERVER` boot-only), mantendo `DEV2_SSH_CFG` e `DEV2_HTTP_CFG` restritos exclusivamente ao IP privado `/32` do túnel.
+  - **Criptografia Pós-Quântica (FIPS 203 / FIPS 204 / RFC 9180):** mTLS 1.3 PQC (`X25519MLKEM768` / `SecP384r1MLKEM1024`), assinaturas `ML-DSA-65` + anti-replay, auto-cadastro HPKE híbrido (`ML-KEM-768 + X25519`) com convites e Kill Switch, cofre KEK/DEK `AES-256-GCM + AAD` (KEK externa RO) e auditoria encadeada `SHA3-256`.
+  - **Zero Standing Access + Watchdog local em RAM:** pausa imediata de `cwmp` em RAM (`SIGSTOP`), inicialização de `/tmp/nx-router-wd.sh` para recuperação offline de crashes, encerramento automático da SA pós-boot, HTTP/1.1 Keep-Alive no wake GDPR (`~8 s` de wake nuvem e `~31 KB` de tráfego IPSec por boot) e sufixo FQDN configurável (`NX_CORE_PEER_DOMAIN`).
+  - **Painel Web Privado Isolado (`nx-admin`) + Janela de Convite Sob Demanda (*Invite-Gated Black-Hole*) + Enroll 1-Clique:**
+    - Binário separado `nx-admin` (serviço `systemd` isolado sob usuário próprio, login com hash PBKDF2-SHA256, cookie `HttpOnly` + `SameSite=Strict`, CSRF header e token Bearer para `nx-core:7558`), escutando exclusivamente no WireGuard privado para gerenciar dispositivos (pausar/reativar sem apagar, renomear, resetar circuit breaker, testar wake, baixar `.nxacs.json`, revogar), auditar a cadeia `SHA3-256`, emitir links universais clicáveis (`https://<owner>.github.io/nx620v-suite/enroll/#t=nxinv1....`, com fallback local e `nx620v://`) e revogar/apagar convites inativos.
+    - Porta TLS 1.3 de enrollment no `nx-edge` permanece **100% fechada (0 bytes / Black-Hole)** sem convites ativos, abrindo automaticamente apenas durante a validade de convites pendentes e fechando imediatamente ao expirar/consumir/revogar; Kill Switch (`/v1/revoke`) e **auto-reparo automático de mudança de IP LAN** (`/v1/update-lan-ip`) trafegam pelo próprio túnel IPSec (`:7547`, `xfrm+`) sem abrir nenhuma porta pública extra.
+    - Portal estático zero-backend em `pages/enroll/` (GitHub Pages) + *deep links* nativos no Android (`nx620v://enroll` e `/enroll`) e rota `/enroll` no `nx-router`, mantendo o ticket exclusivamente no fragmento `#t=` (nunca enviado a servidores externos).
+    - Fluxo nativo no `nx-router` (`enroll.go`), Web UI e Android para abrir o link de convite na LAN, cifrar a senha Superadmin localmente com HPKE pós-quântico (`ML-KEM-768 + X25519`), validar assinatura `ML-DSA-65` + pinagem TLS SHA-256, provisionar IPSec/TR-069 e desvincular via Kill Switch.
+  - **CI/CD completo em GitHub Actions:** adicionados [`ci.yml`](.github/workflows/ci.yml) (Web, Go `nx-router`/`nx-wake`/`nx-acs` e testes unitários Android) e [`pages.yml`](.github/workflows/pages.yml), além de compatibilidade Git SHA-256 e publicação idempotente (`--clobber`) sem condição de corrida nas releases `v*` e `nx-acs-v*`.
+  - **Releases separadas por público:** trilha principal (`v*`) publica nomes limpos de produto (`NX620v-Suite-Windows/macOS/Linux`, APK Android, `nx-router-linux-arm64` e `SHA256SUMS.txt`); trilha separada (`nx-acs-v*`) publica os binários estáticos self-hosted (`nx-edge`, `nx-core`, `nx-admin`).
+  - **Guia self-hosted completo** em [`docs/how-to/servidor-nx-acs-self-hosted.md`](docs/how-to/servidor-nx-acs-self-hosted.md), incluindo hardening opcional de firewall *black-hole stealth* no kernel e configuração do `nx-admin` via WireGuard.
+
+### Alterado — App Android Thin-Client Puro (`android/` — `v2.0.0`)
+- Refatoração das 11 telas Jetpack Compose + Material 3 para consumir **exclusivamente** a API HTTPS + WebSocket/SSE do `nx-router:8620` (`NxRouterClient.kt`, `NxRouterJsonMapper.kt`, `NxRouterRemoteGateway.kt`), com **TOFU SHA-256 Certificate Pinning**, `state_sync` em tempo real e Speedtest LAN HTTP.
+- Removidos 8 repositórios legados de SSH direto (`~5.259` linhas), `BootProfileDetector.kt` e os binários duplicados em `assets/` (`nx_netload`, `nx_speedd`), mantendo o app ultraleve com R8 + `shrinkResources` + `profileinstaller`.
+- Micro-módulo `OfflineBootstrapHelper.kt` com **1ª instalação automática + gatilho offline pela LAN em 1 toque** (baixando e instalando `nx-router-linux-arm64` verificado por SHA-256 caso ausente em `/data/nx-router/`, iniciando também o watchdog RAM `/tmp/nx-router-wd.sh`) e **importador `.nxacs.json` (SAF)** compatível com o modelo BBA 3.0 (`DEV2_IPSEC_CFG`, `DEV2_MANAGEMENT_SERVER`, `DEV2_SSH_CFG`, `DEV2_HTTP_CFG`).
+- Novo cartão dedicado **Painel no Roteador (`nx-router`)** na aba **Aplicativo** (`AppInfoScreen.kt`) para verificar, aplicar, ativar atualização automática (`OFF` por padrão) e reverter atualizações standalone do `nx-router`.
+
+### Removido / Migrado
+- **Aposentado o backend Python legado (`web/backend/`, `web/run.py`, `web/requirements.txt`, `web/tests/`):** substituído integralmente pelo `nx-router` embarcado no NX620v + gatilho `nx-wake` no PC.
+- `iniciar-suite.bat` (agora aciona `nx-wake`), `.github/workflows/nx-router-release.yml` (`nx-router-linux-arm64` + 6 binários `nx-wake` + `SHA256SUMS.txt`), `nx-acs/provision_router.py`, testes e documentação (`docs/`) atualizados para a arquitetura v2.0.0.
+
+---
+
 ## v1.2.3 (2026-12-27) — Ampliação de Capacidades Avançadas 5G/4G (7 blocos / 22 flags `AT+ESBP`)
 
 ### Adicionado & Melhorado (`web/`, `android/`)

@@ -1,60 +1,38 @@
 # Primeiros passos
 
-Este tutorial vai do repositório recém-clonado até a interface web mostrando telemetria ao vivo do modem, controle da ventoinha funcionando e um shell root aberto na aba Engenharia.
+Este tutorial vai do repositório (ou binários prontos nas Releases) até a interface web rodando diretamente no **NX620v** (`http://192.168.1.1:8620`, com HTTPS dual ativo na mesma porta) com telemetria ao vivo, controle da ventoinha e terminal root na aba Engenharia.
 
-## Pré-requisitos
+A partir da **v2.0.0**, o servidor roda **exclusivamente dentro do NX620v** (`/data/nx-router/nx-router`). No PC e no celular, você usa clientes/gatilhos leves sem servidor Python local:
+1. **Gatilho Offline no PC (`nx-wake`):** binário nativo para **Windows (`amd64/arm64`)**, **macOS (`arm64/amd64`)** e **Linux (`amd64/arm64`)** que acorda o `nx-router` no modem pela LAN (~4,7 s em boot frio / ~29 ms quando já ativo) e abre `http://192.168.1.1:8620` no navegador (`--https` opcional).
+2. **App Android Thin-Client (`android/`):** interface nativa Jetpack Compose + Material 3 sobre `https://192.168.1.1:8620` (com *TOFU cert pinning* e gatilho offline em 1 toque pela LAN).
+3. **Gatilho Automático na Nuvem (opcional — `nx-acs`):** para acordar o modem sozinho após qualquer reboot mesmo sob CGNAT 4G/5G, veja [`docs/how-to/servidor-nx-acs-self-hosted.md`](../how-to/servidor-nx-acs-self-hosted.md).
 
-- Roteador TP-Link NX620v acessível na rede local (normalmente `192.168.1.1`).
-- Senha da conta de administrador (`/superadmin`, usada também no SSH Dropbear).
-- Python 3.12+ (recomendado usar `uv` para criar o ambiente virtual).
-- Cliente `ssh` disponível no `PATH` (no Windows 10/11 o OpenSSH já vem instalado; no Linux/macOS também).
+## 1. Instalar e abrir o painel na 1ª vez (Windows / macOS / Linux / Android — zero Python)
 
-## 1. Preparar o arquivo `.env`
+Você **não precisa** de Python nem de script separado para instalar o `nx-router` no roteador:
 
-Na raiz do projeto, crie o `.env` a partir do modelo:
+- **No PC (binário único universal):**
+  - **Windows:** baixe `NX620v-Suite-Windows-x64.exe` (ou `arm64.exe`) nas Releases, ou dê duplo clique em **`iniciar-suite.bat`**.
+  - **macOS / Linux:** baixe `NX620v-Suite-macOS-arm64` (Apple Silicon), `NX620v-Suite-macOS-x64` (Intel) ou `NX620v-Suite-Linux-x64` / `arm64` e execute.
+  - No **1º uso**, o launcher detecta automaticamente o gateway do NX620v na LAN (`192.168.1.1`), pede a senha `/superadmin` (sem eco) e oferece salvar em `config.json` (`0600`).
+  - Se `/data/nx-router/nx-router` ainda não existir no roteador, ele **baixa automaticamente a última release ARM64 verificada por SHA-256**, instala em `/data/nx-router/` (sem tocar no `rootfs` de fábrica) e abre `http://192.168.1.1:8620`. Para instalação offline a partir de arquivo local, passe `--file ./nx-router-linux-arm64`.
+- **No celular (App Android — sem PC):**
+  - Instale o APK `NX620v Suite`, informe a senha `/superadmin` em **Configurar** e toque em **Acordar pela LAN**. Se o `nx-router` não existir em `/data/nx-router/`, o próprio app baixa o binário verificado por SHA-256 e realiza a instalação inicial no roteador.
 
-```powershell
-Copy-Item .env.example .env
-```
+## 2. Uso diário e atualizações standalone do `nx-router`
 
-Edite o `.env` com os dados do seu equipamento:
-
-```env
-NX620V_HOST=192.168.1.1
-NX620V_ADMIN_PASS=sua_senha_admin
-NX620V_PORT=8620
-NX620V_BIND=127.0.0.1
-NX620V_UI_PIN=
-NX620V_SSH_STRICT_HOST_KEY=0
-```
-
-Por padrão o servidor escuta apenas em `127.0.0.1` (máquina local). Se você pretende acessar o painel a partir de outros aparelhos na LAN, defina `NX620V_BIND=0.0.0.0` **e** configure um `NX620V_UI_PIN` forte para proteger a API e o terminal root. `NX620V_SSH_STRICT_HOST_KEY` vem em `0` porque o Dropbear do NX620v gera uma chave RSA efêmera em RAM a cada reboot/reinício do SSH (use `1` apenas se desejar pinagem TOFU estrita).
-
-## 2. Instalar dependências e iniciar o servidor
-
-```powershell
-uv venv .venv --python 3.12
-uv pip install --python .\.venv\Scripts\python.exe -r web\requirements.txt
-.\.venv\Scripts\python.exe web\run.py
-```
-
-No Windows, você também pode iniciar com um duplo clique em `iniciar-suite.bat`. Quando aparecer `Uvicorn running on http://127.0.0.1:8620`, abra `http://127.0.0.1:8620`.
-
-Na primeira conexão, o backend faz login em `/superadmin` via TR-181 e habilita automaticamente o SSH Dropbear local com `sessionLifeTime=7200` (2 horas). Você não precisa ativar nada manualmente na página original da TP-Link.
+- **Abertura diária:** basta executar `nx-wake` (ou abrir o app Android). Se o painel já estiver rodando no roteador, abre em **< 100 ms**; se o NX620v reiniciou, acorda em ~4,7 s.
+- **Modo sentinela na LAN (opcional, sem nuvem):** `./nx-wake --watch` vigia `/healthz` e re-acorda o roteador automaticamente após qualquer reboot.
+- **Atualizações standalone pelo próprio roteador:** o `nx-router` verifica novas releases no GitHub periodicamente e notifica no painel Web (**Configurações → Atualizações do painel**) e no app Android (**Aplicativo → Painel no Roteador**). Você pode atualizar em 1 clique (com verificação SHA-256, guarda de operações ativas e backup automático para rollback) ou ligar **Aplicar atualizações automaticamente** (desligado por padrão).
 
 ## 3. Conferir telemetria na Visão Geral
 
-Em poucos segundos o indicador de WebSocket no topo muda para **Ao vivo** e os quatro cards principais passam a exibir:
-
-1. **Celular 5G / 4G**: banda, ARFCN, PCI, RSRP, SINR e RSRQ.
-2. **Starlink D2D**: estado do modo caçador no EARFCN 3425.
-3. **Wi-Fi 2.4G (`ra0`)** e **Wi-Fi 5G (`rai0`)**: canal, largura de banda, potência, temperatura do chip e ocupação do canal.
-
-Abaixo deles, o bloco de sistema mostra CPU (uso, MHz, governor e conexões NAT), RAM, temperaturas de SoC/PAs/Wi-Fi e o controle rápido do cooler.
+1. No primeiro acesso em `http://192.168.1.1:8620`, o assistente pergunta se você deseja definir um **PIN opcional** (PBKDF2-SHA256).
+2. Em poucos segundos o indicador de WebSocket muda para **Ao vivo** exibindo **Celular 5G/4G + CA**, **Starlink D2D**, **Wi-Fi 2.4G/5G (160 MHz E0/T4)**, **Sistema e Cooler**.
 
 ## 4. Testar a CLI (opcional)
 
-A CLI em `cli/` roda sem instalar pacotes externos. Com a variável `NX620V_ADMIN_PASS` exportada (ou passando `--admin-pass`):
+A CLI em `cli/` roda em Python puro (stdlib, sem pacotes externos):
 
 ```powershell
 python cli/nx620v_suite.py status
@@ -63,14 +41,8 @@ python cli/nx620v_suite.py cells
 
 ## 5. Abrir o terminal root no navegador
 
-1. No canto superior direito do painel web, marque a caixa **Eng** para destravar a aba de Engenharia.
-2. Clique no último ícone da barra lateral (**Engenharia**).
-3. No card **Terminal Root SSH**, clique em **Conectar**.
-4. Aguarde o prompt `#` e teste um comando simples:
+1. No canto superior direito do painel web, marque **Eng** para destravar a aba de Engenharia.
+2. Clique em **Engenharia** na barra lateral → **Terminal Root** → **Conectar**.
+3. Teste um comando simples (`id`, `cat /proc/uptime`).
 
-```sh
-id
-cat /proc/uptime
-```
-
-Você está em um shell `BusyBox ash` real com `UID 0`. A partir daqui, siga os guias práticos em [`docs/how-to/`](../index.md) para locks de frequência, 160 MHz ou curva de ventoinha.
+Consulte todos os guias práticos em [`docs/index.md`](../index.md).

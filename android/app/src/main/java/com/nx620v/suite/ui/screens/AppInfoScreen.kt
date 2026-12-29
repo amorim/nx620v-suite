@@ -25,9 +25,11 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -35,11 +37,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -114,8 +122,135 @@ fun AppInfoScreen(
 ) {
     val context = LocalContext.current
     val status = state.updateStatus
+    val routerUpd = state.routerUpdateStatus
+    val routerAcs = state.routerAcsStatus
+    var confirmRouterApply by remember { mutableStateOf(false) }
+    var confirmRouterRollback by remember { mutableStateOf(false) }
+    var showAcsEnrollDialog by remember { mutableStateOf(false) }
+    var confirmAcsRevoke by remember { mutableStateOf(false) }
+    var acsTicketInput by remember { mutableStateOf("") }
+    var acsNameInput by remember { mutableStateOf("NX620v") }
     val repoUrl = "https://github.com/${BuildConfig.GITHUB_REPO}"
     val releasesUrl = "$repoUrl/releases"
+
+    LaunchedEffect(state.connected) {
+        if (state.connected) {
+            vm.refreshRouterUpdateStatus()
+            vm.refreshRouterAcsStatus()
+        }
+    }
+
+    if (showAcsEnrollDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!state.routerAcsBusy) showAcsEnrollDialog = false },
+            title = { Text("Ativar Boot Automático") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Cole o link ou token de convite (nxinv1.). Sua senha /superadmin será cifrada localmente no roteador com HPKE pós-quântico antes do envio.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = acsTicketInput,
+                        onValueChange = { acsTicketInput = it },
+                        label = { Text("Link ou token de convite") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = acsNameInput,
+                        onValueChange = { acsNameInput = it },
+                        label = { Text("Nome do roteador") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !state.routerAcsBusy && acsTicketInput.isNotBlank(),
+                    onClick = {
+                        vm.enrollRouterWithInvite(acsTicketInput, acsNameInput, state.config.password)
+                        showAcsEnrollDialog = false
+                        acsTicketInput = ""
+                    },
+                ) { Text("Ativar") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !state.routerAcsBusy,
+                    onClick = { showAcsEnrollDialog = false },
+                ) { Text("Cancelar") }
+            },
+        )
+    }
+
+    if (confirmAcsRevoke) {
+        AlertDialog(
+            onDismissRequest = { confirmAcsRevoke = false },
+            title = { Text("Desvincular Boot Automático") },
+            text = {
+                Text("Remover IPSec/TR-069 deste NX620v e apagar as credenciais do cofre remoto?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmAcsRevoke = false
+                        vm.revokeRouterAcs()
+                    },
+                ) { Text("Desvincular") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmAcsRevoke = false }) { Text("Cancelar") }
+            },
+        )
+    }
+
+    if (confirmRouterApply && routerUpd != null) {
+        AlertDialog(
+            onDismissRequest = { confirmRouterApply = false },
+            title = { Text("Atualizar painel no roteador") },
+            text = {
+                Text(
+                    "Baixar e instalar a versão v${routerUpd.latestVersion} diretamente no NX620v? " +
+                        "O painel será reiniciado por alguns segundos.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRouterApply = false
+                        vm.applyRouterUpdate()
+                    },
+                ) { Text("Atualizar agora") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRouterApply = false }) { Text("Cancelar") }
+            },
+        )
+    }
+
+    if (confirmRouterRollback) {
+        AlertDialog(
+            onDismissRequest = { confirmRouterRollback = false },
+            title = { Text("Reverter versão anterior") },
+            text = {
+                Text("Restaurar a versão anterior do painel salva em /data/nx-router/ no roteador?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRouterRollback = false
+                        vm.rollbackRouterUpdate()
+                    },
+                ) { Text("Reverter") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRouterRollback = false }) { Text("Cancelar") }
+            },
+        )
+    }
 
     fun openUrl(url: String) {
         if (!url.startsWith("https://", ignoreCase = true)) return
@@ -429,7 +564,192 @@ fun AppInfoScreen(
             }
         }
 
-        // Card 3: Atalho de Conexão com o Roteador
+        // Card 3: Painel no Roteador (nx-router) — Atualização Standalone
+        item {
+            val rBusy = state.routerUpdateBusy || (routerUpd?.checking == true) || (routerUpd?.applying == true)
+            val (rPillText, rPillColor) = when {
+                !state.connected || routerUpd == null -> "OFFLINE" to MaterialTheme.colorScheme.outline
+                routerUpd.applying -> "ATUALIZANDO" to MaterialTheme.colorScheme.primary
+                routerUpd.checking -> "VERIFICANDO" to MaterialTheme.colorScheme.primary
+                routerUpd.updateAvailable -> "v${routerUpd.latestVersion}" to SignalFair
+                routerUpd.error.isNotBlank() -> "ERRO" to SignalPoor
+                else -> "v${routerUpd.currentVersion.ifBlank { "-" }}" to SignalGood
+            }
+
+            SectionCard(
+                title = "Painel no Roteador (nx-router)",
+                icon = Icons.Filled.Router,
+                trailing = { StatusPill(rPillText, rPillColor) },
+            ) {
+                if (!state.connected || routerUpd == null) {
+                    Text(
+                        text = "Conecte-se ao nx-router na rede local para gerenciar atualizações do painel embarcado.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            when {
+                                routerUpd.applying -> {
+                                    Text(
+                                        text = "Baixando e aplicando atualização no roteador…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                                routerUpd.checking -> {
+                                    Text(
+                                        text = "Verificando novas versões para o NX620v…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                                routerUpd.updateAvailable -> {
+                                    Text(
+                                        text = "Nova versão v${routerUpd.latestVersion} disponível",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Atual: v${routerUpd.currentVersion} · Download direto pelo roteador com verificação SHA-256.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Button(
+                                        onClick = { confirmRouterApply = true },
+                                        enabled = !rBusy,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Atualizar roteador para v${routerUpd.latestVersion}")
+                                    }
+                                }
+                                else -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = SignalGood, modifier = Modifier.size(20.dp))
+                                        Text(
+                                            text = "Painel atualizado (v${routerUpd.currentVersion})",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                            if (routerUpd.error.isNotBlank()) {
+                                Text(
+                                    text = routerUpd.error,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SignalPoor,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Aplicar atualizações automaticamente", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "O roteador verifica novas versões periodicamente; ative para aplicar sem confirmação",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = routerUpd.autoUpdate,
+                            enabled = !rBusy,
+                            onCheckedChange = { vm.setRouterAutoUpdate(it) },
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = { vm.checkRouterUpdate() },
+                            enabled = !rBusy,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Verificar agora")
+                        }
+                        if (routerUpd.hasRollback) {
+                            OutlinedButton(
+                                onClick = { confirmRouterRollback = true },
+                                enabled = !rBusy,
+                            ) {
+                                Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Reverter")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Card 4: Boot Automático (nx-acs) — Convite HPKE & Kill Switch
+        if (state.connected && routerAcs != null) {
+            item {
+                SectionCard(
+                    title = "Boot Automático (nx-acs)",
+                    icon = Icons.Filled.Router,
+                    trailing = {
+                        StatusPill(
+                            if (routerAcs.enrolled) "ATIVO" else "INATIVO",
+                            if (routerAcs.enrolled) SignalGood else MaterialTheme.colorScheme.outline,
+                        )
+                    },
+                ) {
+                    if (routerAcs.enrolled) {
+                        Text(
+                            text = "${routerAcs.name.ifBlank { routerAcs.deviceUid }} · ${routerAcs.mgmtIp}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        OutlinedButton(
+                            onClick = { confirmAcsRevoke = true },
+                            enabled = !state.routerAcsBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Desvincular (Kill Switch)")
+                        }
+                    } else {
+                        Text(
+                            text = "Ative com um link de convite para despertar a suíte automaticamente após reboots sob CGNAT.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FilledTonalButton(
+                            onClick = { showAcsEnrollDialog = true },
+                            enabled = !state.routerAcsBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Ativar com convite")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Card 5: Atalho de Conexão com o Roteador
         item {
             SectionCard(title = "Conexão do Roteador", icon = Icons.Filled.Router) {
                 Row(

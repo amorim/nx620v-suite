@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-SPEEDD_BIN = REPO_ROOT / "web" / "backend" / "bin" / "nx_speedd"
+SPEEDD_BIN = REPO_ROOT / "nx-router" / "assets" / "bin" / "nx_speedd"
 SPEEDC_BIN = REPO_ROOT / "tools" / "nx_speedd" / "nx_speedc.exe"
 
 # Two-sided t critical values (95% CI, alpha=0.05) for df = 1..30
@@ -270,7 +270,7 @@ def set_fixed_rate_guarded(modem: Any, fixed_rate: Optional[str], watchdog_s: in
 
 
 def ensure_speedd_running(modem: Any, bind_ip: str = "192.168.1.1", port: int = 5201, idle_s: int = 600) -> None:
-    """Upload web/backend/bin/nx_speedd to /tmp/nx_speedd if needed and start it."""
+    """Upload nx-router/assets/bin/nx_speedd to /tmp/nx_speedd if needed and start it."""
     import sys as _sys
     kmod_dir = REPO_ROOT / "tools" / "nx_precal_kmod"
     if str(kmod_dir) not in _sys.path:

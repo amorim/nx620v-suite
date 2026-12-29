@@ -73,7 +73,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.nx620v.suite.data.NetloadRepository
+import com.nx620v.suite.data.UiCatalogs
 import com.nx620v.suite.data.NetloadServer
 import com.nx620v.suite.data.OoklaServer
 import com.nx620v.suite.ui.AppUiState
@@ -299,7 +299,7 @@ fun SpeedtestScreen(
                 }
 
                 item {
-                    val activeSrv = remember(nlServerCode) { NetloadRepository.findServer(nlServerCode) }
+                    val activeSrv = remember(nlServerCode) { UiCatalogs.findNetloadServer(nlServerCode) }
                     SectionCard(
                         title = "Configuração e Controle",
                         icon = Icons.Filled.Memory,
@@ -831,9 +831,9 @@ private fun NetloadServerPickerDialog(
     val filtered = remember(query) {
         val q = query.trim().lowercase(Locale.US)
         if (q.isEmpty()) {
-            NetloadRepository.SERVERS
+            UiCatalogs.NETLOAD_SERVERS
         } else {
-            NetloadRepository.SERVERS.filter {
+            UiCatalogs.NETLOAD_SERVERS.filter {
                 it.city.lowercase(Locale.US).contains(q) ||
                     it.country.lowercase(Locale.US).contains(q) ||
                     it.code.contains(q) ||
@@ -864,7 +864,7 @@ private fun NetloadServerPickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    text = "${filtered.size} de ${NetloadRepository.SERVERS.size} servidores disponíveis",
+                    text = "${filtered.size} de ${UiCatalogs.NETLOAD_SERVERS.size} servidores disponíveis",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

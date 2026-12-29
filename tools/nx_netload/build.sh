@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-OUT_WEB="$ROOT/web/backend/bin/nx_netload"
+OUT_WEB="$ROOT/nx-router/assets/bin/nx_netload"
 OUT_ANDROID="$ROOT/android/app/src/main/assets/nx_netload"
 
 # Must produce a dynamically linked ELF64 AArch64 musl executable (NEEDED: libc.so)

@@ -1,0 +1,25 @@
+[Unit]
+Description=nx-edge stateless DMZ IPSec + PQC scoped proxy
+After=network-online.target strongswan.service
+Wants=network-online.target strongswan.service
+
+[Service]
+Type=notify
+WatchdogSec=30s
+EnvironmentFile=/etc/nx-edge/env
+ExecStart=/usr/local/bin/nx-edge serve
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryMax=256M
+TasksMax=256
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
