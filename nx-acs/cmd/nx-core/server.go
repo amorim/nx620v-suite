@@ -527,7 +527,7 @@ func (a *CoreApp) AdminHandler() http.Handler {
 			Label:       inv.Label,
 		}
 		ticket, _ := pqc.EncodeInviteTicket(ticketObj)
-		enrollLink := "https://192.168.1.1:8620/#/enroll?t=" + url.QueryEscape(ticket)
+		enrollLink := "http://192.168.1.1:8620/#/enroll?t=" + url.QueryEscape(ticket)
 		writeJSON(w, 200, map[string]any{
 			"invite_code":   code,
 			"invite":        inv,

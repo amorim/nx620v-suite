@@ -58,7 +58,7 @@ func probeHealth(host string, port int, timeout time.Duration) bool {
 	}
 	defer tr.CloseIdleConnections()
 	c := &http.Client{Timeout: timeout, Transport: tr}
-	for _, scheme := range []string{"https", "http"} {
+	for _, scheme := range []string{"http", "https"} {
 		resp, err := c.Get(fmt.Sprintf("%s://%s:%d/healthz", scheme, host, port))
 		if err != nil {
 			continue

@@ -307,7 +307,7 @@ sudo -u nxcore env $(sudo grep -v '^#' /etc/nx-core/env | xargs) \
 
 ## 9. Painel Web de Administração Isolado (`nx-admin` · Somente WireGuard)
 
-Para administrar dispositivos, pausar/reativar acessos, verificar a cadeia `SHA3-256` e gerar **links clicáveis de convite HPKE** (`https://192.168.1.1:8620/#/enroll?t=nxinv1....`) pelo navegador sem nunca expor nada na internet pública, implante o binário separado **`nx-admin`** sob usuário próprio sem acesso ao SQLite nem à KEK:
+Para administrar dispositivos, pausar/reativar acessos, verificar a cadeia `SHA3-256` e gerar **links clicáveis de convite HPKE** (`http://192.168.1.1:8620/#/enroll?t=nxinv1....`) pelo navegador sem nunca expor nada na internet pública, implante o binário separado **`nx-admin`** sob usuário próprio sem acesso ao SQLite nem à KEK:
 
 1. Gere um token Bearer compartilhado (`nx-core` ↔ `nx-admin`) e o hash PBKDF2 da senha de login web:
    ```sh
@@ -329,4 +329,4 @@ Para administrar dispositivos, pausar/reativar acessos, verificar a cadeia `SHA3
    NX_ADMIN_PASSWORD_HASH_FILE=/etc/nx-admin/password.hash
    ```
 3. Instale `nx-acs/deploy/nx-admin.service`, libere `7560/tcp` no firewall **exclusivamente para o seu peer WireGuard pessoal** (ex.: `10.14.0.2/32`, bloqueando `10.14.0.10` / `nx-edge`) e acesse `http://10.14.0.1:7560` com o túnel WireGuard ativo.
-4. Ao clicar em **Gerar Convite**, o `nx-admin` abre automaticamente a janela TLS 1.3 no `nx-edge` e exibe o link clicável (`https://192.168.1.1:8620/#/enroll?t=nxinv1....`) e o token compacto com pinagem dupla (`cert_sha256` + `mldsa_sha256`). Quando o convidado clica conectado à LAN do NX620v dele, a suíte embarcada cifra a senha `/superadmin` localmente com HPKE pós-quântico, aplica IPSec/TR-069 e salva o *Kill Switch*. Assim que o convite é usado ou expira, a porta `8443` fecha automaticamente de volta para Black-Hole (0 bytes).
+4. Ao clicar em **Gerar Convite**, o `nx-admin` abre automaticamente a janela TLS 1.3 no `nx-edge` e exibe o link clicável (`http://192.168.1.1:8620/#/enroll?t=nxinv1....`) e o token compacto com pinagem dupla (`cert_sha256` + `mldsa_sha256`). Quando o convidado clica conectado à LAN do NX620v dele, a suíte embarcada cifra a senha `/superadmin` localmente com HPKE pós-quântico, aplica IPSec/TR-069 e salva o *Kill Switch*. Assim que o convite é usado ou expira, a porta `8443` fecha automaticamente de volta para Black-Hole (0 bytes).

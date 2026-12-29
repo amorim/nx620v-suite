@@ -1,6 +1,6 @@
 # `nx-wake` — Instalador e Gatilho Offline Universal para PC (Windows / macOS / Linux)
 
-Binário nativo minimalista (~6,8–7,6 MB, zero Python, zero `ssh` externo, zero servidor rodando no PC) que faz tudo em 1 clique na LAN: **na 1ª execução instala automaticamente o `nx-router` no TP-Link NX620v (com verificação SHA-256 + ELF ARM64); nas execuções seguintes apenas acorda o `nx-router` embarcado e abre `https://192.168.1.1:8620` no navegador padrão.**
+Binário nativo minimalista (~6,8–7,6 MB, zero Python, zero `ssh` externo, zero servidor rodando no PC) que faz tudo em 1 clique na LAN: **na 1ª execução instala automaticamente o `nx-router` no TP-Link NX620v (com verificação SHA-256 + ELF ARM64); nas execuções seguintes apenas acorda o `nx-router` embarcado e abre `http://192.168.1.1:8620` no navegador padrão** (use `--https` se preferir abrir em HTTPS).
 
 ## Como funciona
 1. **Descoberta automática do gateway:** identifica automaticamente o IP do NX620v na LAN (padrão `192.168.1.1`) sondando `:8620/healthz` e `/cgi/getGDPRParm` nas sub-redes privadas locais.

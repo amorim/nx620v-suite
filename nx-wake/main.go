@@ -24,6 +24,7 @@ func main() {
 	sshPortFlag := flag.Int("ssh-port", 0, "Porta SSH local do roteador (padrao: 22)")
 	userFlag := flag.String("user", "", "Usuario admin do roteador (padrao: admin)")
 	passFlag := flag.String("pass", "", "Senha /superadmin (preferir env NX620V_ADMIN_PASS ou config salvo)")
+	useHTTPS := flag.Bool("https", false, "Abrir o painel em HTTPS em vez de HTTP na LAN")
 	noBrowser := flag.Bool("no-browser", false, "Nao abrir o navegador automaticamente")
 	watch := flag.Bool("watch", false, "Modo sentinela na LAN: vigia /healthz e re-acorda apos reboot")
 	interval := flag.Duration("interval", 15*time.Second, "Intervalo do modo --watch")
@@ -110,7 +111,11 @@ func main() {
 		cfg.Host = detectGatewayHost(cfg.Port)
 	}
 
-	panelURL := fmt.Sprintf("https://%s:%d", cfg.Host, cfg.Port)
+	scheme := "http"
+	if *useHTTPS {
+		scheme = "https"
+	}
+	panelURL := fmt.Sprintf("%s://%s:%d", scheme, cfg.Host, cfg.Port)
 
 	// Ultra-fast path: if panel is already alive and we're not forcing install/watching/resetting,
 	// open browser immediately (< 50ms) without even needing credentials!
@@ -129,7 +134,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "erro:", err)
 			os.Exit(1)
 		}
-		panelURL = fmt.Sprintf("https://%s:%d", cfg.Host, cfg.Port)
+		panelURL = fmt.Sprintf("%s://%s:%d", scheme, cfg.Host, cfg.Port)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -148,7 +153,7 @@ func main() {
 	}
 
 	if *watch {
-		runWatch(ctx, cfg, *interval, !*noBrowser)
+		runWatch(ctx, cfg, scheme, *interval, !*noBrowser)
 		return
 	}
 
@@ -184,11 +189,11 @@ func main() {
 	}
 }
 
-func runWatch(ctx context.Context, cfg Config, interval time.Duration, openOnFirst bool) {
+func runWatch(ctx context.Context, cfg Config, scheme string, interval time.Duration, openOnFirst bool) {
 	if interval < 5*time.Second {
 		interval = 5 * time.Second
 	}
-	panelURL := fmt.Sprintf("https://%s:%d", cfg.Host, cfg.Port)
+	panelURL := fmt.Sprintf("%s://%s:%d", scheme, cfg.Host, cfg.Port)
 	fmt.Printf("nx-wake sentinela ativo na LAN (%s, checagem a cada %s). Ctrl+C para sair.\n", panelURL, interval)
 	opened := false
 	check := func() {

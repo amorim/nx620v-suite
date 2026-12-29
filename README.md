@@ -79,14 +79,14 @@ Nenhuma senha fica gravada no código-fonte. O arquivo `.env` e a pasta `web/dat
 
 - **1º uso e abertura diária no PC (Windows / macOS / Linux):**
   - Baixe nas Releases o executável do seu sistema (**`NX620v-Suite-Windows-x64.exe`** / `arm64.exe`, **`NX620v-Suite-macOS-arm64`** / `x64` ou **`NX620v-Suite-Linux-x64`** / `arm64`) — ou no Windows dê duplo clique em `iniciar-suite.bat`.
-  - Na **1ª execução**, se `/data/nx-router/nx-router` ainda não existir no roteador, o próprio aplicativo baixa a última release ARM64 com verificação **SHA-256**, instala atomicamente em `/data/nx-router/` e abre `https://192.168.1.1:8620`. Para instalar a partir de um arquivo local sem internet, passe `--file ./nx-router-linux-arm64`.
+  - Na **1ª execução**, se `/data/nx-router/nx-router` ainda não existir no roteador, o próprio aplicativo baixa a última release ARM64 com verificação **SHA-256**, instala atomicamente em `/data/nx-router/` e abre `http://192.168.1.1:8620` (com `https://` também ativo na mesma porta para o app Android com TOFU pinning ou redirecionamento opcional). Para instalar a partir de um arquivo local sem internet, passe `--file ./nx-router-linux-arm64`.
   - Nas execuções seguintes, apenas acorda o `nx-router` (se o modem reiniciou) e abre o navegador.
 - **Pelo celular (Android — sem precisar de PC):**
   - Instale o APK `NX620v-Suite-Android` (`android/`) e toque em **Acordar pela LAN** — se o `nx-router` ainda não estiver instalado no roteador, o próprio app baixa a última release verificada por SHA-256 e instala diretamente em `/data/nx-router/`.
 - **Atualizações standalone pelo próprio NX620v:**
   - O `nx-router` verifica novas releases periodicamente em segundo plano e notifica no painel Web (Configurações → **Atualizações do painel**) e no app Android (aba **Aplicativo** → **Painel no Roteador**), com **atualização em 1 clique**, opção **Aplicar atualizações automaticamente** (`OFF` por padrão) e **Reverter versão anterior** (`rollback` atômico para `nx-router.old`).
 - **Avançado — Boot 100% autônomo sob CGNAT (`nx-acs`):**
-  - Quem quiser que o modem desperte sozinho após quedas de energia mesmo atrás de CGNAT pode **clicar em um link de convite** (`https://192.168.1.1:8620/#/enroll?t=...`) emitido por um servidor de confiança (a senha `/superadmin` é cifrada localmente com HPKE pós-quântico no próprio roteador, com *Kill Switch* em 1 clique) **ou** subir seu próprio servidor (`nx-edge` + `nx-core` + painel privado `nx-admin` via WireGuard) usando a trilha de releases separada `nx-acs-v*` e o guia [`docs/how-to/servidor-nx-acs-self-hosted.md`](docs/how-to/servidor-nx-acs-self-hosted.md).
+  - Quem quiser que o modem desperte sozinho após quedas de energia mesmo atrás de CGNAT pode **clicar em um link de convite** (`http://192.168.1.1:8620/#/enroll?t=...`) emitido por um servidor de confiança (a senha `/superadmin` é cifrada localmente com HPKE pós-quântico no próprio roteador, com *Kill Switch* em 1 clique) **ou** subir seu próprio servidor (`nx-edge` + `nx-core` + painel privado `nx-admin` via WireGuard) usando a trilha de releases separada `nx-acs-v*` e o guia [`docs/how-to/servidor-nx-acs-self-hosted.md`](docs/how-to/servidor-nx-acs-self-hosted.md).
 - **Compilar do código-fonte (desenvolvimento):**
   ```powershell
   cd web/frontend; npm install; npm run build
