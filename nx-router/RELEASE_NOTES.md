@@ -1,4 +1,11 @@
-Suíte 100% embarcada em Go no TP-Link NX620v — painel web e app Android 1:1 com tema claro/escuro, Mapa Anatel, instalação em ~3 s e Boot Automático pós-quântico.
+Suíte 100% embarcada em Go no TP-Link NX620v — reaplicação automática de configurações no boot, painel web e app Android 1:1, Mapa Anatel e Boot Automático pós-quântico.
+
+## Novidades da v2.0.4 — Reaplicação Automática no Boot & Portal de Convite
+
+- **Reaplicação automática das configurações pessoais no boot (com Boot Automático ativo):** ao reiniciar ou voltar de queda de energia, o `nx-router` agora reaplica automaticamente Wi-Fi 160 MHz, Cooler, CPU Governor, HWNAT, LEDs, Privacidade, MIMO e capacidades 5G/4G salvas — sem exigir abrir a página web para confirmar.
+  - **Ativado por padrão** inclusive para quem já possuía Boot Automático configurado.
+  - Pode ser desativado logo após ativar o convite ou a qualquer momento em **Configurações → Boot Automático** (Web) e **Aplicativo → Boot Automático** (Android).
+- **Portal de convite no GitHub Pages (`enroll/`):** adicionado aviso em destaque lembrando que o dispositivo precisa estar conectado ao Wi-Fi ou cabo do NX620v para concluir a ativação.
 
 ## Novidades da v2.0.3 — App Android 1:1 com a Web & Tema Claro/Escuro
 
@@ -46,7 +53,7 @@ A série **v2.0** substitui completamente o antigo backend Python no PC por um *
 
 ### 1. Instalação inicial (PC ou Android — escolha apenas um)
 - **Computador (Windows / macOS / Linux):** baixe o executável da sua plataforma nos **Assets** abaixo (`NX620v-Suite-Windows-x64.exe` / `arm64.exe`, `NX620v-Suite-macOS-arm64` / `x64` ou `NX620v-Suite-Linux-x64` / `arm64`). Na primeira execução conectado à rede do NX620v, ele detecta o IP LAN do roteador (padrão `192.168.1.1`), baixa o `nx-router-linux-arm64` verificado por SHA-256, instala em `/data/nx-router/`, inicia o painel e abre `http://<IP-do-roteador>:8620` (`http://192.168.1.1:8620` no IP padrão).
-- **Celular Android (opcional):** baixe `nx620v-suite-v2.0.3-release.apk` e toque em **Acordar pela LAN** para fazer a instalação inicial direto do celular, sem precisar de PC.
+- **Celular Android (opcional):** baixe `nx620v-suite-v2.0.4-release.apk` e toque em **Acordar pela LAN** para fazer a instalação inicial direto do celular, sem precisar de PC.
 
 ### 2. Uso diário — 100% pelo navegador
 - Após a instalação inicial, **todo o uso acontece direto no navegador** em `http://192.168.1.1:8620` *(IP padrão de fábrica — ou `http://<IP-do-roteador>:8620`, caso você tenha alterado o IP LAN do NX620v)*, com layout Material 3 responsivo com barra inferior no celular Android/iPhone e painel completo no desktop — inclusive atualizações futuras do próprio `nx-router` em 1 clique.

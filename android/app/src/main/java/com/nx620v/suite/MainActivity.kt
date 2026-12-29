@@ -79,6 +79,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -413,6 +414,50 @@ fun NX620vApp(
                         )
                     },
                 ) { Text("Ativar") }
+            },
+        )
+    }
+
+    if (state.showAcsEnrollSuccessDialog && state.routerAcsStatus?.enrolled == true) {
+        val acsNow = state.routerAcsStatus!!
+        AlertDialog(
+            onDismissRequest = { vm.dismissAcsEnrollSuccessDialog() },
+            title = { Text("Boot Automático ativado") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Este NX620v agora desperta o painel automaticamente após qualquer reinício.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Aplicar configurações pessoais no boot",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "Reaplica Wi-Fi 160 MHz, Cooler, CPU, Privacidade e RF automaticamente sem perguntar na tela.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = acsNow.autoReapplyOnBoot,
+                            onCheckedChange = { vm.setRouterAcsAutoReapply(it) },
+                            enabled = !state.routerAcsBusy,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { vm.dismissAcsEnrollSuccessDialog() }) {
+                    Text("Concluir")
+                }
             },
         )
     }

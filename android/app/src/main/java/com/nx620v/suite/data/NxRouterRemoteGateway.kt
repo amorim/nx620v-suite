@@ -82,6 +82,14 @@ class NxRouterRemoteGateway(
         return NxRouterJsonMapper.parseRouterAcsStatus(r)
     }
 
+    fun setRouterAcsAutoReapply(enabled: Boolean): RouterAcsStatus {
+        val r = client.postJson(
+            "/api/acs/settings",
+            buildJsonObject { put("auto_reapply_on_boot", JsonPrimitive(enabled)) },
+        )
+        return NxRouterJsonMapper.parseRouterAcsStatus(r)
+    }
+
     fun dismissRebootPrompt() {
         client.postJson("/api/boot-profile/dismiss")
     }

@@ -348,6 +348,7 @@ func run(st *Store, sh Runner) error {
 		setPhoneLED(true)
 	}
 	srv.checkBoot()
+	go srv.runAutoReapplyOnBoot(ctx)
 	go srv.updater.StartLoop(ctx)
 	go srv.watchACSLanIP(ctx)
 	go srv.Loop(ctx.Done())

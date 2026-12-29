@@ -89,6 +89,8 @@ export const GlobalModals: React.FC = () => {
   } | null>(null);
   const [enrollBusy, setEnrollBusy] = useState(false);
   const [enrollErr, setEnrollErr] = useState('');
+  const [enrollDone, setEnrollDone] = useState(false);
+  const [acsSettingsBusy, setAcsSettingsBusy] = useState(false);
   const [acsPromptDismissedSession, setAcsPromptDismissedSession] = useState(false);
   const [acsPromptDismissedForever, setAcsPromptDismissedForever] = useState<boolean>(() => {
     try {
@@ -133,6 +135,7 @@ export const GlobalModals: React.FC = () => {
     if (!enrollOpen) return;
     setEnrollErr('');
     setEnrollPass('');
+    setEnrollDone(false);
     const init = enrollTicketInitial.trim();
     setEnrollTicket(init);
     if (!init) {
@@ -189,12 +192,28 @@ export const GlobalModals: React.FC = () => {
         }),
       });
       if (res.acs) setAcsStatus(res.acs);
+      setEnrollDone(true);
       notify(t('dialogs.acsEnrollSuccess'), 'success');
-      closeEnrollDialog();
     } catch (e) {
       setEnrollErr((e as Error).message);
     } finally {
       setEnrollBusy(false);
+    }
+  };
+
+  const handleToggleAcsAutoReapply = async (enabled: boolean) => {
+    setAcsSettingsBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; acs?: any }>('/api/acs/settings', {
+        method: 'POST',
+        body: JSON.stringify({ auto_reapply_on_boot: enabled }),
+      });
+      if (res.acs) setAcsStatus(res.acs);
+      notify(enabled ? t('dialogs.acsAutoReapplyOn') : t('dialogs.acsAutoReapplyOff'), 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setAcsSettingsBusy(false);
     }
   };
 
@@ -589,6 +608,21 @@ export const GlobalModals: React.FC = () => {
                       <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
                         {acsStatus.name || acsStatus.device_uid} · {acsStatus.mgmt_ip || '-'}
                       </Typography>
+                      <FormControlLabel
+                        sx={{ m: 0 }}
+                        control={
+                          <Switch
+                            size="small"
+                            disabled={acsSettingsBusy}
+                            checked={acsStatus.auto_reapply_on_boot !== false}
+                            onChange={(e) => void handleToggleAcsAutoReapply(e.target.checked)}
+                          />
+                        }
+                        label={<Typography variant="body2">{t('dialogs.acsAutoReapplyLabel')}</Typography>}
+                      />
+                      <Typography variant="caption" color="text.secondary">
+                        {t('dialogs.acsAutoReapplyHint')}
+                      </Typography>
                       <Button
                         size="small"
                         variant="outlined"
@@ -793,87 +827,122 @@ export const GlobalModals: React.FC = () => {
       <Dialog open={enrollOpen} onClose={() => !enrollBusy && closeEnrollDialog()} maxWidth="xs" fullWidth>
         <DialogTitle>{t('dialogs.acsEnrollTitle')}</DialogTitle>
         <DialogContent>
-          <Stack spacing={1.5} sx={{ pt: 1 }}>
-            <Typography variant="caption" color="text.secondary">
-              {t('dialogs.acsEnrollPrivacy')}
-            </Typography>
-            <TextField
-              label={t('dialogs.acsTicketLabel')}
-              size="small"
-              value={enrollTicket}
-              disabled={enrollBusy}
-              onChange={(e) => setEnrollTicket(e.target.value)}
-              onBlur={() => {
-                if (enrollTicket.trim() && !enrollPreview) void handleParseEnrollTicket();
-              }}
-              placeholder="nxinv1...."
-              fullWidth
-            />
-            {enrollPreview && (
-              <Alert severity={enrollPreview.expired ? 'error' : 'info'} sx={{ py: 0.5 }}>
-                <Typography variant="caption" display="block">
-                  <strong>{enrollPreview.enroll_url}</strong>
-                </Typography>
-                <Typography variant="caption" display="block">
-                  {enrollPreview.expired
-                    ? t('dialogs.acsInviteExpired')
-                    : `${t('dialogs.acsInviteValidUntil')}: ${
-                        Number.isNaN(Date.parse(enrollPreview.expires_at))
-                          ? enrollPreview.expires_at
-                          : new Date(enrollPreview.expires_at).toLocaleString()
-                      }`}
-                </Typography>
-              </Alert>
-            )}
-            <TextField
-              label={t('dialogs.acsDeviceName')}
-              size="small"
-              value={enrollName}
-              disabled={enrollBusy}
-              onChange={(e) => setEnrollName(e.target.value)}
-              placeholder="NX620v"
-              fullWidth
-            />
-            <TextField
-              label={t('dialogs.acsSuperadminPass')}
-              type="password"
-              size="small"
-              value={enrollPass}
-              disabled={enrollBusy}
-              onChange={(e) => setEnrollPass(e.target.value)}
-              placeholder={enrollPreview?.has_saved_pass ? t('dialogs.keepCurrent') : ''}
-              fullWidth
-            />
-            {enrollErr && (
-              <Typography variant="caption" color="error">
-                {enrollErr}
+          {enrollDone ? (
+            <Stack spacing={1.5} sx={{ pt: 1 }}>
+              <Alert severity="success">{t('dialogs.acsEnrollSuccess')}</Alert>
+              <FormControlLabel
+                sx={{ m: 0 }}
+                control={
+                  <Switch
+                    size="small"
+                    disabled={acsSettingsBusy}
+                    checked={acsStatus?.auto_reapply_on_boot !== false}
+                    onChange={(e) => void handleToggleAcsAutoReapply(e.target.checked)}
+                  />
+                }
+                label={<Typography variant="body2">{t('dialogs.acsAutoReapplyLabel')}</Typography>}
+              />
+              <Typography variant="caption" color="text.secondary">
+                {t('dialogs.acsAutoReapplyHint')}
               </Typography>
-            )}
-            {androidAppEnrollHref && !enrollPreview?.expired && (
-              <Button
-                component="a"
-                href={androidAppEnrollHref}
-                variant="outlined"
+            </Stack>
+          ) : (
+            <Stack spacing={1.5} sx={{ pt: 1 }}>
+              <Typography variant="caption" color="text.secondary">
+                {t('dialogs.acsEnrollPrivacy')}
+              </Typography>
+              <TextField
+                label={t('dialogs.acsTicketLabel')}
                 size="small"
-                fullWidth
+                value={enrollTicket}
                 disabled={enrollBusy}
-              >
-                {t('dialogs.acsOpenInAndroidApp')}
-              </Button>
-            )}
-          </Stack>
+                onChange={(e) => setEnrollTicket(e.target.value)}
+                onBlur={() => {
+                  if (enrollTicket.trim() && !enrollPreview) void handleParseEnrollTicket();
+                }}
+                placeholder="nxinv1...."
+                fullWidth
+              />
+              {enrollPreview && (
+                <Alert severity={enrollPreview.expired ? 'error' : 'info'} sx={{ py: 0.5 }}>
+                  <Typography variant="caption" display="block">
+                    <strong>{enrollPreview.enroll_url}</strong>
+                  </Typography>
+                  <Typography variant="caption" display="block">
+                    {enrollPreview.expired
+                      ? t('dialogs.acsInviteExpired')
+                      : `${t('dialogs.acsInviteValidUntil')}: ${
+                          Number.isNaN(Date.parse(enrollPreview.expires_at))
+                            ? enrollPreview.expires_at
+                            : new Date(enrollPreview.expires_at).toLocaleString()
+                        }`}
+                  </Typography>
+                </Alert>
+              )}
+              <TextField
+                label={t('dialogs.acsDeviceName')}
+                size="small"
+                value={enrollName}
+                disabled={enrollBusy}
+                onChange={(e) => setEnrollName(e.target.value)}
+                placeholder="NX620v"
+                fullWidth
+              />
+              <TextField
+                label={t('dialogs.acsSuperadminPass')}
+                type="password"
+                size="small"
+                value={enrollPass}
+                disabled={enrollBusy}
+                onChange={(e) => setEnrollPass(e.target.value)}
+                placeholder={enrollPreview?.has_saved_pass ? t('dialogs.keepCurrent') : ''}
+                fullWidth
+              />
+              {enrollErr && (
+                <Typography variant="caption" color="error">
+                  {enrollErr}
+                </Typography>
+              )}
+              {androidAppEnrollHref && !enrollPreview?.expired && (
+                <Button
+                  component="a"
+                  href={androidAppEnrollHref}
+                  variant="outlined"
+                  size="small"
+                  fullWidth
+                  disabled={enrollBusy}
+                >
+                  {t('dialogs.acsOpenInAndroidApp')}
+                </Button>
+              )}
+            </Stack>
+          )}
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
-          <Button onClick={closeEnrollDialog} disabled={enrollBusy}>
-            {t('common.cancel')}
-          </Button>
-          <Button
-            variant="contained"
-            disabled={enrollBusy || !enrollTicket.trim() || Boolean(enrollPreview?.expired)}
-            onClick={() => void handleSubmitEnroll()}
-          >
-            {enrollBusy ? t('common.loading') : t('dialogs.acsEnrollConfirmBtn')}
-          </Button>
+          {enrollDone ? (
+            <Button
+              variant="contained"
+              onClick={() => {
+                setEnrollDone(false);
+                closeEnrollDialog();
+              }}
+            >
+              {t('dialogs.acsDoneBtn')}
+            </Button>
+          ) : (
+            <>
+              <Button onClick={closeEnrollDialog} disabled={enrollBusy}>
+                {t('common.cancel')}
+              </Button>
+              <Button
+                variant="contained"
+                disabled={enrollBusy || !enrollTicket.trim() || Boolean(enrollPreview?.expired)}
+                onClick={() => void handleSubmitEnroll()}
+              >
+                {enrollBusy ? t('common.loading') : t('dialogs.acsEnrollConfirmBtn')}
+              </Button>
+            </>
+          )}
         </DialogActions>
       </Dialog>
 

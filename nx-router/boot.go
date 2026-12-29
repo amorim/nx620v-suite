@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"maps"
 	"os"
@@ -8,6 +9,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+)
+
+var (
+	bootAutoApplyDelay = 4 * time.Second
+	bootAutoRetryDelay = 12 * time.Second
 )
 
 // O kernel sorteia um identificador novo a cada boot: detecta reinicios sem gravar o uptime na flash.
@@ -97,8 +103,71 @@ func (s *Server) savedBlocks() map[string]bool {
 
 func (s *Server) rebootPrompt() M {
 	id, items := s.store.S("boot_id"), s.savedItems()
-	return M{"pending": id != "" && id != s.store.S("boot_dismissed") && len(items) > 0, "reboot_detected": false,
+	pending := id != "" && id != s.store.S("boot_dismissed") && len(items) > 0 && !s.bootAutoApplying.Load()
+	return M{"pending": pending, "reboot_detected": false,
 		"boot_epoch": s.bootEp, "uptime_sec": nil, "items": items}
+}
+
+// runAutoReapplyOnBoot reaplica automaticamente as configurações pessoais salvas
+// após um reboot quando o Boot Automático (nx-acs) está ativo e a opção não foi
+// desativada pelo usuário, eliminando a necessidade de abrir a página web para confirmar.
+func (s *Server) runAutoReapplyOnBoot(ctx context.Context) {
+	id := s.store.S("boot_id")
+	if id == "" || id == s.store.S("boot_dismissed") || !s.acsAutoReapplyEnabled() {
+		return
+	}
+	if len(s.savedItems()) == 0 {
+		_ = s.dismissBoot()
+		return
+	}
+	if !s.bootAutoApplying.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.bootAutoApplying.Store(false)
+
+	sleepCtx := func(d time.Duration) bool {
+		if d <= 0 {
+			return ctx.Err() == nil
+		}
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.C:
+			return true
+		}
+	}
+
+	if !sleepCtx(bootAutoApplyDelay) {
+		return
+	}
+	res, err := s.applySaved(nil)
+	if err != nil {
+		log.Printf("boot auto-reapply: erro interno: %v", err)
+		return
+	}
+	if errsMap, _ := res["errors"].(M); len(errsMap) > 0 {
+		failed := make([]string, 0, len(errsMap))
+		for k := range errsMap {
+			failed = append(failed, k)
+		}
+		log.Printf("boot auto-reapply: falhas iniciais (%v), tentando novamente em %s", failed, bootAutoRetryDelay)
+		if sleepCtx(bootAutoRetryDelay) {
+			res2, err2 := s.applySaved(&failed)
+			if err2 != nil {
+				log.Printf("boot auto-reapply: erro na nova tentativa: %v", err2)
+			} else if errs2, _ := res2["errors"].(M); len(errs2) > 0 {
+				log.Printf("boot auto-reapply: itens ainda com erro após nova tentativa: %v", errs2)
+			}
+		}
+	} else {
+		log.Printf("boot auto-reapply: configurações aplicadas automaticamente (%v)", res["applied"])
+	}
+	s.broadcastState("reboot")
+	s.broadcastState("fan")
+	s.broadcastState("wifi")
+	s.broadcastState("hardware")
 }
 
 func (s *Server) dismissBoot() error {

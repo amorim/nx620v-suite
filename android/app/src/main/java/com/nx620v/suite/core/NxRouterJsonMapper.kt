@@ -799,13 +799,15 @@ object NxRouterJsonMapper {
 
     fun parseRouterAcsStatus(o: JsonObject): RouterAcsStatus {
         val obj = o.obj("acs") ?: o
+        val enrolled = obj.boolNull("enrolled") ?: false
         return RouterAcsStatus(
-            enrolled = obj.boolNull("enrolled") ?: false,
+            enrolled = enrolled,
             deviceUid = obj.strOr("device_uid"),
             name = obj.strOr("name"),
             mgmtIp = obj.strOr("mgmt_ip"),
             gw = obj.strOr("gw"),
             hasRevokeToken = obj.boolNull("has_revoke_token") ?: false,
+            autoReapplyOnBoot = obj.boolNull("auto_reapply_on_boot") ?: enrolled,
         )
     }
 

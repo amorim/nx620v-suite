@@ -12,12 +12,14 @@
       --bg: #0f1216; --card: #171c22; --card2: #11161b; --border: #27303b;
       --text: #e8eef5; --muted: #9aa7b8; --accent: #4c9aff; --accent-fg: #071324;
       --ok: #2ecc71; --ok-bg: rgba(46,204,113,.13); --err: #ff6b6b; --err-bg: rgba(255,107,107,.13);
+      --warn: #fbbf24; --warn-bg: rgba(251,191,36,.12); --warn-border: rgba(251,191,36,.42);
     }
     @media (prefers-color-scheme: light) {
       :root {
         --bg: #f3f6fa; --card: #ffffff; --card2: #f7f9fc; --border: #d9e1eb;
         --text: #141920; --muted: #5a6778; --accent: #1a66d9; --accent-fg: #ffffff;
         --ok: #1b8a4b; --ok-bg: rgba(27,138,75,.11); --err: #c9302c; --err-bg: rgba(201,48,44,.11);
+        --warn: #92400e; --warn-bg: #fef3c7; --warn-border: #f59e0b;
       }
     }
     * { box-sizing: border-box; }
@@ -50,6 +52,14 @@
     }
     .pill.ok { background: var(--ok-bg); color: var(--ok); }
     .pill.err { background: var(--err-bg); color: var(--err); }
+    .lan-alert {
+      background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 14px;
+      padding: 12px 14px; display: flex; flex-direction: column; gap: 4px;
+    }
+    .lan-alert-title {
+      font-size: .88rem; font-weight: 700; color: var(--warn); display: flex; align-items: center; gap: 6px;
+    }
+    .lan-alert-body { font-size: .83rem; color: var(--text); line-height: 1.45; margin: 0; }
     .note { font-size: .84rem; color: var(--muted); line-height: 1.48; margin: 0; }
     .actions { display: flex; flex-direction: column; gap: 10px; }
     .btn {
@@ -119,9 +129,15 @@
         <div class="note" id="invExp"></div>
       </div>
 
+      <div class="lan-alert" role="alert">
+        <div class="lan-alert-title">Conecte-se à rede do NX620v antes de continuar</div>
+        <p class="lan-alert-body">
+          Este dispositivo precisa estar conectado ao <strong>Wi-Fi ou cabo de rede do seu NX620v</strong> para fazer o procedimento (não funciona pelos dados móveis ou em outra rede), pois os botões abaixo abrem o painel local do roteador.
+        </p>
+      </div>
+
       <p class="note">
-        Conecte-se ao Wi-Fi ou cabo do seu <strong>NX620v</strong> e escolha como ativar.
-        O convite permanece apenas no seu navegador e a senha do roteador é cifrada localmente com HPKE pós-quântico no próprio NX620v.
+        O convite permanece apenas no seu navegador e a senha Superadmin é cifrada localmente com HPKE pós-quântico no próprio NX620v.
       </p>
 
       <div class="actions">

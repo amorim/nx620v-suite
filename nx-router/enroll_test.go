@@ -283,3 +283,59 @@ func TestStabilizeEthPortsSuppressesMDIORaceFlicker(t *testing.T) {
 		t.Fatalf("expected unplugged LAN 2 to stay down: %+v", ports2[1])
 	}
 }
+
+func TestACSAutoReapplyOnBoot(t *testing.T) {
+	prevDelay, prevRetry := bootAutoApplyDelay, bootAutoRetryDelay
+	bootAutoApplyDelay, bootAutoRetryDelay = 0, 0
+	defer func() { bootAutoApplyDelay, bootAutoRetryDelay = prevDelay, prevRetry }()
+
+	s, _, h := newFull(t)
+	id := "boot-1"
+	s.bootID = func() string { return id }
+	s.checkBoot()
+
+	// Save personal settings (fan manual + CPU governor)
+	okJSON(t, h, "POST", "/api/fan/config", `{"mode":"manual","manual_gear":2}`)
+	okJSON(t, h, "POST", "/api/suites/cpu-governor", `{"governor":"performance"}`)
+
+	// Simulate an already-enrolled user (acs_enrolled="1", acs_auto_reapply="" unset -> default ON!)
+	if err := s.store.Set(map[string]string{"acs_enrolled": "1", "acs_device_uid": "aabbcc112233"}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.acsStatus().AutoReapplyOnBoot {
+		t.Fatal("expected AutoReapplyOnBoot=true by default for enrolled routers")
+	}
+
+	// Simulate reboot -> checkBoot + runAutoReapplyOnBoot must auto-apply without leaving prompt pending
+	id = "boot-2"
+	s.fan = NewFan(s.modem, s.store)
+	s.checkBoot()
+	s.runAutoReapplyOnBoot(context.Background())
+
+	if s.rebootPrompt()["pending"] != false {
+		t.Fatalf("expected reboot prompt dismissed after auto-reapply, got %+v", s.rebootPrompt())
+	}
+	if !s.fan.On() {
+		t.Fatal("expected fan manual mode to be reapplied automatically on boot")
+	}
+
+	// User turns OFF auto_reapply_on_boot via /api/acs/settings
+	res := okJSON(t, h, "POST", "/api/acs/settings", `{"auto_reapply_on_boot":false}`)
+	acsObj, _ := res["acs"].(map[string]any)
+	if acsObj["auto_reapply_on_boot"] != false {
+		t.Fatalf("expected auto_reapply_on_boot=false after toggle, got %+v", res)
+	}
+
+	// On the next reboot, prompt MUST stay pending and NOT auto-apply
+	id = "boot-3"
+	s.fan = NewFan(s.modem, s.store)
+	s.checkBoot()
+	s.runAutoReapplyOnBoot(context.Background())
+
+	if s.rebootPrompt()["pending"] != true {
+		t.Fatalf("expected reboot prompt pending when auto_reapply_on_boot=false, got %+v", s.rebootPrompt())
+	}
+	if s.fan.On() {
+		t.Fatal("expected fan NOT to auto-apply when auto_reapply_on_boot=false")
+	}
+}

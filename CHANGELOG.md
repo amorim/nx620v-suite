@@ -4,6 +4,19 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## v2.0.4 (2026-12-29) — Reaplicação Automática Pós-Boot no Boot Automático & Aviso de Rede LAN no Portal de Convite
+
+### Automação no Boot (`nx-router/`, `web/`, `android/`)
+- **Reaplicação automática das configurações pessoais ao ligar o NX620v:**
+  - Quando o **Boot Automático (`nx-acs`)** está ativo, o `nx-router` agora reaplica automaticamente todas as configurações pessoais salvas em RAM (Wi-Fi 5 GHz 160 MHz, Live TxP, Cooler/Ventoinha, CPU Governor, HWNAT, LEDs, Privacidade, 4G MIMO e blocos `AT+ESBP`) logo após o boot (com nova tentativa automática para itens transitórios), eliminando a necessidade de abrir a página web para confirmar após cada reinício.
+  - **Ativo por padrão** tanto para novas ativações quanto para quem já tinha o Boot Automático configurado anteriormente.
+  - **Controle dedicado (`POST /api/acs/settings`):** exibido imediatamente após concluir a ativação do convite e também em **Configurações → Boot Automático** (Web) e **Aplicativo → Boot Automático** (Android), permitindo desativar a reaplicação automática caso prefira o diálogo manual pós-reboot.
+
+### Portal de Convite (`pages/enroll/`)
+- **Aviso em destaque de rede LAN do NX620v:** o portal de ativação no GitHub Pages agora destaca claramente antes dos botões que o celular ou computador precisa estar conectado ao Wi-Fi ou cabo do NX620v (não funcionando via dados móveis ou outra rede).
+
+---
+
 ## v2.0.3 (2026-12-29) — Paridade Visual e Funcional 1:1 no App Android & Tema Claro/Escuro
 
 ### App Android (`android/`)

@@ -489,6 +489,7 @@ export interface AcsStatus {
   mgmt_ip?: string;
   gw?: string;
   has_revoke_token: boolean;
+  auto_reapply_on_boot?: boolean;
 }
 
 export interface BootstrapData {

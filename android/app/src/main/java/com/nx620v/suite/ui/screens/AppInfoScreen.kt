@@ -725,6 +725,29 @@ fun AppInfoScreen(
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Aplicar configurações pessoais no boot",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "Reaplica Wi-Fi 160 MHz, Cooler, CPU, Privacidade e RF automaticamente ao ligar o roteador, sem perguntar na tela.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = routerAcs.autoReapplyOnBoot,
+                                onCheckedChange = { vm.setRouterAcsAutoReapply(it) },
+                                enabled = !state.routerAcsBusy,
+                            )
+                        }
                         OutlinedButton(
                             onClick = { confirmAcsRevoke = true },
                             enabled = !state.routerAcsBusy,

@@ -559,6 +559,12 @@ const pt: TranslationSchema = {
     acsEnrollConfirmBtn: 'Ativar Boot Automático',
     acsOpenInAndroidApp: 'Abrir no aplicativo Android',
     acsEnrollSuccess: 'Boot automático ativado neste NX620v.',
+    acsAutoReapplyLabel: 'Aplicar configurações pessoais automaticamente no boot',
+    acsAutoReapplyHint:
+      'Reaplica automaticamente suas preferências salvas (Wi-Fi 160 MHz, Cooler, CPU, Privacidade, RF) ao ligar o NX620v, sem perguntar ao abrir o painel.',
+    acsAutoReapplyOn: 'Reaplicação automática no boot ativada.',
+    acsAutoReapplyOff: 'Reaplicação automática no boot desativada (o painel perguntará após reiniciar).',
+    acsDoneBtn: 'Concluir',
     acsRevokeBtn: 'Desvincular (Kill Switch)',
     acsRevokeConfirm: 'Desvincular este NX620v do servidor nx-acs, desativar IPSec/TR-069 local e apagar as credenciais do cofre remoto?',
     acsRevokeSuccess: 'NX620v desvinculado e credenciais removidas.',

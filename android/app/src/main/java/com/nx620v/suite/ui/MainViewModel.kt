@@ -133,6 +133,7 @@ data class AppUiState(
     val routerAcsStatus: RouterAcsStatus? = null,
     val routerAcsBusy: Boolean = false,
     val pendingEnrollInvite: ParsedEnrollInvite? = null,
+    val showAcsEnrollSuccessDialog: Boolean = false,
     val tlsPinMismatch: TlsPinMismatchPrompt? = null,
     val tlsPinMismatchDismissedSha: String = "",
     val acsPromptDismissedForever: Boolean = false,
@@ -578,6 +579,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun dismissAcsEnrollSuccessDialog() {
+        _state.update { it.copy(showAcsEnrollSuccessDialog = false) }
+    }
+
+    fun setRouterAcsAutoReapply(enabled: Boolean) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(routerAcsBusy = true) }
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.setRouterAcsAutoReapply(enabled) }
+                }
+                res.onSuccess { st ->
+                    _state.update {
+                        it.copy(
+                            routerAcsStatus = st,
+                            snackbarMessage = if (st.autoReapplyOnBoot) {
+                                "Reaplicação automática no boot ativada."
+                            } else {
+                                "Reaplicação automática no boot desativada."
+                            },
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao atualizar opção: ${err.message}") }
+                }
+            } finally {
+                _state.update { it.copy(routerAcsBusy = false) }
+            }
+        }
+    }
+
     fun enrollRouterWithInvite(ticket: String, name: String, adminPass: String) {
         if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
@@ -592,6 +625,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         it.copy(
                             routerAcsStatus = st,
                             pendingEnrollInvite = null,
+                            showAcsEnrollSuccessDialog = true,
                             snackbarMessage = "Boot automático ativado no NX620v!",
                         )
                     }

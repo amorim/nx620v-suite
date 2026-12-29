@@ -28,7 +28,7 @@ import (
 //go:embed all:web
 var webFS embed.FS
 
-const version = "2.0.3"
+const version = "2.0.4"
 
 const masked = "••••"
 
@@ -58,8 +58,9 @@ type Server struct {
 	rec     *Sessions
 	ubus  *Ubus
 
-	bootID          func() string
-	bootEp          any
+	bootID           func() string
+	bootEp           any
+	bootAutoApplying atomic.Bool
 	shellBin        string
 	tmp             string
 	pcap            Runner // fora da fila: uma captura longa nao para o resto
@@ -332,6 +333,7 @@ func (s *Server) mux() *http.ServeMux {
 	api("POST /api/acs/parse-ticket", s.acsParseTicket)
 	api("POST /api/acs/enroll", s.acsEnroll)
 	api("POST /api/acs/revoke", s.acsRevoke)
+	api("POST /api/acs/settings", s.acsSettings)
 	api("POST /api/acs/sync-lan-ip", s.acsSyncLanIP)
 	api("GET /api/app/update-check", func(w http.ResponseWriter, r *http.Request) {
 		st := s.updater.Status()

@@ -801,4 +801,5 @@ data class RouterAcsStatus(
     val mgmtIp: String = "",
     val gw: String = "",
     val hasRevokeToken: Boolean = false,
+    val autoReapplyOnBoot: Boolean = true,
 )

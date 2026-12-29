@@ -59,13 +59,14 @@ type acsProvisionBundle struct {
 }
 
 type acsStatusPayload struct {
-	Enrolled       bool   `json:"enrolled"`
-	DeviceUID      string `json:"device_uid,omitempty"`
-	Name           string `json:"name,omitempty"`
-	MgmtIP         string `json:"mgmt_ip,omitempty"`
-	LanIP          string `json:"lan_ip,omitempty"`
-	GW             string `json:"gw,omitempty"`
-	HasRevokeToken bool   `json:"has_revoke_token"`
+	Enrolled          bool   `json:"enrolled"`
+	DeviceUID         string `json:"device_uid,omitempty"`
+	Name              string `json:"name,omitempty"`
+	MgmtIP            string `json:"mgmt_ip,omitempty"`
+	LanIP             string `json:"lan_ip,omitempty"`
+	GW                string `json:"gw,omitempty"`
+	HasRevokeToken    bool   `json:"has_revoke_token"`
+	AutoReapplyOnBoot bool   `json:"auto_reapply_on_boot"`
 }
 
 var detectLanIPv4 = detectBr0IPv4
@@ -86,16 +87,39 @@ func detectBr0IPv4() string {
 	return ""
 }
 
+func (s *Server) acsAutoReapplyEnabled() bool {
+	return s.store.S("acs_enrolled") == "1" && s.store.S("acs_auto_reapply") != "0"
+}
+
 func (s *Server) acsStatus() acsStatusPayload {
 	return acsStatusPayload{
-		Enrolled:       s.store.S("acs_enrolled") == "1",
-		DeviceUID:      s.store.S("acs_device_uid"),
-		Name:           s.store.S("acs_device_name"),
-		MgmtIP:         s.store.S("acs_mgmt_ip"),
-		LanIP:          s.store.S("acs_lan_ip"),
-		GW:             s.store.S("acs_gw"),
-		HasRevokeToken: s.store.S("acs_revoke_token") != "",
+		Enrolled:          s.store.S("acs_enrolled") == "1",
+		DeviceUID:         s.store.S("acs_device_uid"),
+		Name:              s.store.S("acs_device_name"),
+		MgmtIP:            s.store.S("acs_mgmt_ip"),
+		LanIP:             s.store.S("acs_lan_ip"),
+		GW:                s.store.S("acs_gw"),
+		HasRevokeToken:    s.store.S("acs_revoke_token") != "",
+		AutoReapplyOnBoot: s.acsAutoReapplyEnabled(),
 	}
+}
+
+func (s *Server) acsSettings(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		AutoReapplyOnBoot *bool `json:"auto_reapply_on_boot"`
+	}
+	if err := body(r, &q); err != nil {
+		failErr(w, err)
+		return
+	}
+	if q.AutoReapplyOnBoot != nil {
+		if err := s.store.Set(map[string]string{"acs_auto_reapply": bit(*q.AutoReapplyOnBoot)}); err != nil {
+			fail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	s.broadcastState("acs")
+	reply(w, 200, M{"ok": true, "acs": s.acsStatus()})
 }
 
 // extractACSTicket accepts either a raw "nxinv1...." token or a full clickable URL
@@ -568,6 +592,7 @@ func (s *Server) acsEnroll(w http.ResponseWriter, r *http.Request) {
 
 	_ = s.store.Set(map[string]string{
 		"acs_enrolled":     "1",
+		"acs_auto_reapply": "1",
 		"acs_device_uid":   bundle.DeviceUID,
 		"acs_device_name":  bundle.Name,
 		"acs_mgmt_ip":      bundle.IPSec["remoteIPAddress"],
@@ -833,6 +858,7 @@ func (s *Server) acsRevoke(w http.ResponseWriter, r *http.Request) {
 	s.clearLocalACSConfig()
 	_ = s.store.Set(map[string]string{
 		"acs_enrolled":     "",
+		"acs_auto_reapply": "",
 		"acs_device_uid":   "",
 		"acs_device_name":  "",
 		"acs_mgmt_ip":      "",

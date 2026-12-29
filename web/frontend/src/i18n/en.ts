@@ -557,6 +557,12 @@ const en = {
     acsEnrollConfirmBtn: 'Activate Automatic Boot',
     acsOpenInAndroidApp: 'Open in Android app',
     acsEnrollSuccess: 'Automatic boot activated on this NX620v.',
+    acsAutoReapplyLabel: 'Auto-apply personal settings on boot',
+    acsAutoReapplyHint:
+      'Automatically reapplies your saved preferences (Wi-Fi 160 MHz, Cooler, CPU, Privacy, RF) on NX620v startup without prompting in the web panel.',
+    acsAutoReapplyOn: 'Automatic reapply on boot enabled.',
+    acsAutoReapplyOff: 'Automatic reapply on boot disabled (panel will prompt after reboot).',
+    acsDoneBtn: 'Done',
     acsRevokeBtn: 'Unlink (Kill Switch)',
     acsRevokeConfirm: 'Unlink this NX620v from the nx-acs server, disable local IPSec/TR-069, and wipe credentials from the remote vault?',
     acsRevokeSuccess: 'NX620v unlinked and credentials wiped.',
