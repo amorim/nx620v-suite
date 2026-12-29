@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,6 +28,12 @@ func diff(path string, want, got any) []string {
 			gv, has := g[k]
 			if !has {
 				out = append(out, path+"."+k+": ausente")
+				continue
+			}
+			// O backend Python antigo lia a coluna 11 do AT+ECELL LTE (indice CSQ/RSSI)
+			// como se fosse SINR, sobrescrevendo o SINR real do EDMFAPP e inventando SINR
+			// para vizinhas LTE. Aceita a correcao de SINR apenas em celulas LTE.
+			if k == "sinr" && isLegacyLTESinrFix(w, g) {
 				continue
 			}
 			out = append(out, diff(path+"."+k, v, gv)...)
@@ -52,6 +59,31 @@ func diff(path string, want, got any) []string {
 		return []string{fmt.Sprintf("%s: quer %v, veio %v", path, want, got)}
 	}
 	return nil
+}
+
+func isLegacyLTESinrFix(w, g map[string]any) bool {
+	ratF, ok := w["rat"].(float64)
+	if !ok {
+		return false
+	}
+	rat := int(ratF)
+	isLTE := rat == 7 || rat == 9 || rat == 14
+	if rat == 13 {
+		band, _ := w["band"].(string)
+		isLTE = !strings.HasPrefix(band, "n") && band != "NR"
+	}
+	if !isLTE {
+		return false
+	}
+	// Go agora retorna nil (vizinha LTE sem SINR) ou o SINR real do EDMFAPP
+	// em vez do indice CSQ legado do Python.
+	if g["sinr"] == nil {
+		return true
+	}
+	if g["ca_role"] != nil {
+		return true
+	}
+	return false
 }
 
 // TestParidadeComPython exige a mesma saida do backend original para as mesmas respostas.

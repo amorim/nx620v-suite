@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -497,9 +498,61 @@ exit
 
 	for i := 0; i < 30; i++ {
 		if probeHealth(cfg.Host, cfg.Port, 1000*time.Millisecond) {
+			seedRouterAdminPassIfEmpty(ctx, cfg)
 			return nil
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return fmt.Errorf("nx-router instalado mas nao respondeu em https://%s:%d/healthz", cfg.Host, cfg.Port)
+	return fmt.Errorf("nx-router instalado mas nao respondeu em http://%s:%d/healthz", cfg.Host, cfg.Port)
+}
+
+// seedRouterAdminPassIfEmpty preenche admin_pass no nx-router recem-instalado caso esteja vazio
+// e nenhum PIN esteja ativo, evitando que Wi-Fi/DHCP/WAN/Privacidade TR-181 exijam redigitar a senha.
+func seedRouterAdminPassIfEmpty(ctx context.Context, cfg Config) {
+	if strings.TrimSpace(cfg.Pass) == "" {
+		return
+	}
+	tr := &http.Transport{
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		DisableKeepAlives: true,
+	}
+	defer tr.CloseIdleConnections()
+	cli := &http.Client{Timeout: 3 * time.Second, Transport: tr}
+	for _, scheme := range []string{"http", "https"} {
+		base := fmt.Sprintf("%s://%s:%d", scheme, cfg.Host, cfg.Port)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/bootstrap", nil)
+		if err != nil {
+			continue
+		}
+		resp, err := cli.Do(req)
+		if err != nil {
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return
+		}
+		var boot struct {
+			PinRequired bool `json:"pin_required"`
+			Settings    struct {
+				AdminPass string `json:"admin_pass"`
+			} `json:"settings"`
+		}
+		if json.Unmarshal(raw, &boot) != nil || boot.PinRequired || strings.TrimSpace(boot.Settings.AdminPass) != "" {
+			return
+		}
+		payload, _ := json.Marshal(map[string]string{"admin_pass": cfg.Pass})
+		pReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/settings", bytes.NewReader(payload))
+		if err != nil {
+			return
+		}
+		pReq.Header.Set("Content-Type", "application/json")
+		pReq.Header.Set("Origin", base)
+		if pResp, perr := cli.Do(pReq); perr == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(pResp.Body, 4096))
+			pResp.Body.Close()
+		}
+		return
+	}
 }

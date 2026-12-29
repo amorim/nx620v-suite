@@ -177,6 +177,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "erro ao acordar nx-router:", err)
 		os.Exit(1)
 	}
+	seedRouterAdminPassIfEmpty(ctx, cfg)
 	if already {
 		fmt.Printf("nx-router ja estava ativo em %s\n", panelURL)
 	} else {

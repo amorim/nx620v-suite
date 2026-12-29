@@ -63,12 +63,30 @@ func firstDiff(a, b string) string {
 	return fmt.Sprintf("\n   go: %q\n   py: %q", cut(a), cut(b))
 }
 
+// normalizeLegacyMobileCLI traduz os comandos legados do backend Python (que tinham
+// prefixos invalidos "sim"/"sms"/"voice" no mobile_cli do NX620v) para a sintaxe real.
+func normalizeLegacyMobileCLI(sh string) string {
+	sh = strings.ReplaceAll(sh, "/usr/sbin/mobile_cli sim ", "/usr/sbin/mobile_cli ")
+	sh = strings.ReplaceAll(sh, "/usr/sbin/mobile_cli voice ", "/usr/sbin/mobile_cli ")
+	if strings.HasPrefix(sh, "/usr/sbin/mobile_cli sms read_sms ") {
+		sh = strings.Replace(sh, "/usr/sbin/mobile_cli sms read_sms ", "/usr/sbin/mobile_cli read_sms ", 1)
+		sh = strings.Replace(sh, " 2>&1", " 1 2>&1", 1)
+	}
+	if strings.HasPrefix(sh, "/usr/sbin/mobile_cli sms send_sms ") {
+		sh = strings.Replace(sh, "/usr/sbin/mobile_cli sms send_sms ", "/usr/sbin/mobile_cli send_sms ", 1)
+		// clock fixo em TestParity = time.Unix(1_800_000_000, 0)
+		ts := time.Unix(1_800_000_000, 0).Format("2006,01,02,15,04,05")
+		sh = strings.Replace(sh, " 2>&1", " "+shArg(ts)+" 2>&1", 1)
+	}
+	return sh
+}
+
 func (r *pyLog) Run(script string, timeout time.Duration) (string, error) {
 	s, ok := r.next(script[:min(len(script), 150)])
 	if !ok {
 		return "", errors.New("sem resposta")
 	}
-	if s.Sh != script {
+	if s.Sh != script && normalizeLegacyMobileCLI(s.Sh) != script {
 		r.fail = append(r.fail, fmt.Sprintf("comando %d difere (py dm=%s): %s", r.i, s.Dm, firstDiff(script, s.Sh)))
 	}
 	if d := timeout.Seconds() - s.T; d > .01 || d < -.01 {

@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -217,6 +218,7 @@ object OfflineBootstrapHelper {
         nxRouter: NxRouterClient,
         repo: String = BuildConfig.GITHUB_REPO,
         onStatus: (String) -> Unit = {},
+        adminPass: String = "",
     ): Boolean {
         onStatus("Verificando compatibilidade e espaço em /data no NX620v...")
         val chk = ssh.runShell(
@@ -288,11 +290,31 @@ object OfflineBootstrapHelper {
         onStatus("Aguardando painel embarcado responder em :${nxRouter.port}...")
         repeat(24) {
             if (nxRouter.probeHealth(timeoutMs = 1200L)) {
+                seedAdminPassIfEmpty(nxRouter, adminPass)
                 return true
             }
             Thread.sleep(500L)
         }
-        return nxRouter.probeHealth(timeoutMs = 2000L)
+        val ok = nxRouter.probeHealth(timeoutMs = 2000L)
+        if (ok) seedAdminPassIfEmpty(nxRouter, adminPass)
+        return ok
+    }
+
+    private fun seedAdminPassIfEmpty(nxRouter: NxRouterClient, adminPass: String) {
+        if (adminPass.isBlank()) return
+        runCatching {
+            val boot = nxRouter.getJson("/api/bootstrap", timeoutSec = 5L)
+            val pinReq = boot["pin_required"]?.jsonPrimitive?.booleanOrNull ?: false
+            val settings = boot["settings"] as? JsonObject
+            val existing = settings?.get("admin_pass")?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (!pinReq && existing.isBlank()) {
+                nxRouter.postJson(
+                    "/api/settings",
+                    buildJsonObject { put("admin_pass", JsonPrimitive(adminPass)) },
+                    timeoutSec = 5L,
+                )
+            }
+        }
     }
 
     fun wakeNxRouterViaLan(
@@ -325,17 +347,20 @@ object OfflineBootstrapHelper {
         val out = ssh.runShell(wakeCmd, timeoutMs = 25_000L)
         if ("__MISSING__" in out) {
             onStatus("nx-router não encontrado no roteador. Iniciando instalação automática...")
-            return installNxRouterViaLan(ssh, nxRouter, BuildConfig.GITHUB_REPO, onStatus)
+            return installNxRouterViaLan(ssh, nxRouter, BuildConfig.GITHUB_REPO, onStatus, adminPass = api.password)
         }
 
         onStatus("Aguardando painel embarcado responder em :${nxRouter.port}...")
         repeat(20) {
             if (nxRouter.probeHealth(timeoutMs = 1200L)) {
+                seedAdminPassIfEmpty(nxRouter, api.password)
                 return true
             }
             Thread.sleep(500L)
         }
-        return nxRouter.probeHealth(timeoutMs = 2000L)
+        val ok = nxRouter.probeHealth(timeoutMs = 2000L)
+        if (ok) seedAdminPassIfEmpty(nxRouter, api.password)
+        return ok
     }
 
     fun runSafeShell(ssh: SshBridge, command: String): String {

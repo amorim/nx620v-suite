@@ -76,8 +76,12 @@ func parseEcell(raw string) []M {
 			v8, o8 := num(8)
 			v6, o6 := num(6)
 			v9, o9 := num(9)
-			v11, o11 := num(11)
-			if !(v8 == 0 && v9 == 0 && v11 == 0) { // nao numerico tambem vale 0 aqui
+			v11, _ := num(11)
+			// Em LTE no AT+ECELL (MediaTek T750), a coluna 11 e o indice CSQ/RSSI
+			// (equivalente ao AT+CSQ), nao SINR. O SINR LTE real da celula servidora
+			// vem de AT+EDMFAPP=6,10 (mesclado em mergeCarriers); vizinhas LTE nao
+			// reportam SINR no AT+ECELL.
+			if !(v8 == 0 && v9 == 0 && v11 == 0) {
 				if validRaw(v8, o8) && v8 != 0 {
 					if c := roundN(float64(v8)/4, 1); c >= -145 && c < 0 {
 						rsrp = c
@@ -88,11 +92,6 @@ func parseEcell(raw string) []M {
 				if validRaw(v9, o9) && !(v9 == 0 && rsrp == nil) {
 					if c := roundN(float64(v9)/4, 1); between(c, -40, 0) {
 						rsrq = c
-					}
-				}
-				if validRaw(v11, o11) && (v11 != 0 || rsrp != nil) {
-					if c := float64(v11); between(c, -30, 60) {
-						sinr = c
 					}
 				}
 			}

@@ -708,7 +708,7 @@ func (m *Modem) simInfo() (M, error) {
 	for i, k := range keys {
 		r[k] = o[i]
 	}
-	mc, err := m.run("/usr/sbin/mobile_cli sim get_sim_stat 2>&1; /usr/sbin/mobile_cli sim get_imsi 2>&1; /usr/sbin/mobile_cli sim get_pin_times 2>&1", 20)
+	mc, err := m.run("/usr/sbin/mobile_cli get_sim_stat 2>&1; /usr/sbin/mobile_cli get_imsi 2>&1; /usr/sbin/mobile_cli get_pin_times 2>&1", 20)
 	r["mobile_cli"] = strings.TrimSpace(mc)
 	return r, err
 }
@@ -726,7 +726,7 @@ func (m *Modem) smsList(box int) (string, error) {
 	if !inRange(box, 0, 2) {
 		return "", bad("Caixa SMS inválida (use 0=inbox, 1=outbox, 2=draft).")
 	}
-	return m.run(fmt.Sprintf("/usr/sbin/mobile_cli sms read_sms %d 2>&1", box), 20)
+	return m.run(fmt.Sprintf("/usr/sbin/mobile_cli read_sms %d 1 2>&1", box), 20)
 }
 
 var (
@@ -745,7 +745,8 @@ func (m *Modem) smsSend(number, msg string) (string, error) {
 	if msg == "" || strings.ContainsRune(msg, 0) {
 		return "", bad("Texto do SMS não pode ser vazio.")
 	}
-	return m.run(fmt.Sprintf("/usr/sbin/mobile_cli sms send_sms %s %s 2>&1", shArg(n), shArg(msg)), 20)
+	now := m.now().Format("2006,01,02,15,04,05")
+	return m.run(fmt.Sprintf("/usr/sbin/mobile_cli send_sms %s %s %s 2>&1", shArg(n), shArg(msg), shArg(now)), 20)
 }
 
 func (m *Modem) ussd(code string) (string, error) {
@@ -769,15 +770,15 @@ func (m *Modem) voice(action, param string) (string, error) {
 		if n == "" {
 			return "", bad("Número para discagem inválido ou vazio.")
 		}
-		return m.run("/usr/sbin/mobile_cli voice voice_call "+shArg(n)+" 2>&1", 20)
+		return m.run("/usr/sbin/mobile_cli voice_call "+shArg(n)+" 2>&1", 20)
 	case "hangup":
-		return m.run("/usr/sbin/mobile_cli voice end_call 2>&1; mipc_wan_cli --hangup_all 2>&1", 20)
+		return m.run("/usr/sbin/mobile_cli end_call 2>&1; mipc_wan_cli --hangup_all 2>&1", 20)
 	case "dtmf":
 		d := strings.ToUpper(param[:min(1, len(param))])
 		if !reDTMF.MatchString(d) {
 			return "", bad("Tom DTMF inválido (use 0-9, A-D, * ou #).")
 		}
-		return m.run("/usr/sbin/mobile_cli voice start_dtmf "+shArg(d)+" 2>&1; sleep 0.2; /usr/sbin/mobile_cli voice stop_dtmf 2>&1", 20)
+		return m.run("/usr/sbin/mobile_cli start_dtmf "+shArg(d)+" 2>&1; sleep 0.2; /usr/sbin/mobile_cli stop_dtmf 2>&1", 20)
 	}
 	return "", bad("Ação de voz desconhecida: %s", action)
 }

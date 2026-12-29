@@ -870,7 +870,7 @@ func mergeCarriers(cells []M, ca M) []M {
 				hit["band"] = car["band"]
 			}
 			for _, k := range []string{"freq_mhz", "rsrp", "rsrq", "sinr"} {
-				if hit[k] == nil {
+				if hit[k] == nil || (k == "sinr" && tech == "LTE" && car[k] != nil) {
 					hit[k] = car[k]
 				}
 			}
