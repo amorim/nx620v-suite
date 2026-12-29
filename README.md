@@ -1,5 +1,5 @@
 > [!NOTE]
-> **Arquitetura Embarcada em Go (`nx-router` + `nx-wake` + `nx-acs` + Android Thin-Client):** o servidor web **[`nx-router`](nx-router/README.md)** roda **exclusivamente dentro do NX620v** (`/data/nx-router/`, binário único Go ARM64 baseado e creditado no porte GPL-3.0 de [`diogosilvan/nx620v-suite`](https://github.com/diogosilvan/nx620v-suite)). Para acordar o modem sem servidor externo, use o gatilho ultraleve **[`nx-wake`](nx-wake/README.md)** (Windows/macOS/Linux) ou o app **Android Thin-Client** (`android/`); para boot 100% autônomo atravessando CGNAT, use o **[`nx-acs`](nx-acs/README.md)**. Detalhes em [`docs/explanation/arquitetura-nx-router-e-acs.md`](docs/explanation/arquitetura-nx-router-e-acs.md).
+> **Arquitetura 100% Embarcada no NX620v — uso completo pelo navegador (apps opcionais):** o servidor **[`nx-router`](nx-router/README.md)** roda **exclusivamente dentro do NX620v** (`/data/nx-router/`, binário único Go ARM64 baseado e creditado no porte GPL-3.0 de [`diogosilvan/nx620v-suite`](https://github.com/diogosilvan/nx620v-suite)). Tanto os executáveis desktop (**Windows/macOS/Linux**, [`nx-wake`](nx-wake/README.md)) quanto o **app Android** (`android/`) servem apenas para a **instalação inicial** (e para acordar o modem após reboot no modo 100% offline) — com o Boot Automático ([`nx-acs`](nx-acs/README.md)) ativo, eles tornam-se **totalmente desnecessários após a 1ª execução** e todo o uso diário (inclusive atualizações) ocorre direto no navegador responsivo em `http://192.168.1.1:8620` (Android, iPhone/iOS ou PC). Detalhes em [`docs/explanation/arquitetura-nx-router-e-acs.md`](docs/explanation/arquitetura-nx-router-e-acs.md).
 
 # nx620v-suite
 
@@ -59,12 +59,13 @@ nx620v-suite/
 
 ### 1. Instalar, acordar e atualizar o painel no NX620v (zero Python)
 
-- **1º uso e abertura diária no PC (Windows / macOS / Linux):**
-  - Baixe nas Releases o executável do seu sistema (**`NX620v-Suite-Windows-x64.exe`** / `arm64.exe`, **`NX620v-Suite-macOS-arm64`** / `x64` ou **`NX620v-Suite-Linux-x64`** / `arm64`) — ou no Windows dê duplo clique em `iniciar-suite.bat`.
-  - Na **1ª execução**, o launcher pede a senha Superadmin do NX620v (salva com permissão `0600`). Se `/data/nx-router/nx-router` ainda não existir no roteador, ele baixa a última release ARM64 com verificação **SHA-256**, instala atomicamente em `/data/nx-router/`, aplica *seed* automático de `admin_pass` e abre `http://192.168.1.1:8620` (com `https://` também ativo na mesma porta para o app Android com TOFU pinning ou `--https`). Para instalar de um arquivo local sem internet, passe `--file ./nx-router-linux-arm64`.
-  - Nas execuções seguintes, apenas acorda o `nx-router` (se o modem reiniciou) e abre o navegador.
-- **Pelo celular (Android — sem precisar de PC):**
-  - Instale o APK `nx620v-suite-v2.0.0-release.apk` e toque em **Acordar pela LAN** — se o `nx-router` ainda não estiver instalado no roteador, o próprio app baixa a última release verificada por SHA-256 e instala diretamente em `/data/nx-router/`.
+- **Instalação inicial — PC (Windows / macOS / Linux) ou Android (apenas 1ª execução):**
+  - **Pelo PC:** baixe nas Releases o executável do seu sistema (**`NX620v-Suite-Windows-x64.exe`** / `arm64.exe`, **`NX620v-Suite-macOS-arm64`** / `x64` ou **`NX620v-Suite-Linux-x64`** / `arm64`) — ou no Windows dê duplo clique em `iniciar-suite.bat`. Na **1ª execução**, ele baixa a última release ARM64 com verificação **SHA-256**, instala atomicamente em `/data/nx-router/`, aplica *seed* automático de `admin_pass` e abre `http://192.168.1.1:8620` (`--https` opcional; `--file ./nx-router-linux-arm64` para instalação offline).
+  - **Pelo celular Android (opcional):** instale o APK `nx620v-suite-v2.0.0-release.apk` e toque em **Acordar pela LAN** para fazer a mesma instalação inicial sem precisar de PC.
+- **Uso diário — 100% direto no navegador (apps desnecessários após a 1ª execução):**
+  - Após instalado no roteador, basta abrir **`http://192.168.1.1:8620`** em qualquer navegador (Android, iPhone/iOS, Windows, macOS ou Linux — pode inclusive fixar na Tela Inicial do celular). O layout adapta-se automaticamente ao celular com barra inferior Material 3, menu lateral e todos os recursos completos.
+  - **Com Boot Automático ativado**, tanto o executável desktop quanto o app Android tornam-se **desnecessários após a 1ª execução** (o modem desperta sozinho em todo boot e o próprio `nx-router` gerencia suas atualizações futuras pela Web).
+  - **No modo 100% offline** (sem Boot Automático), basta reexecutar o launcher no PC ou o app Android apenas quando o NX620v reiniciar.
 - **Atualizações standalone pelo próprio NX620v:**
   - O `nx-router` verifica novas releases periodicamente em segundo plano e notifica no painel Web (**Configurações → Atualizações do painel**) e no app Android (**Aplicativo → Painel no Roteador**), com **atualização em 1 clique**, opção **Aplicar atualizações automaticamente** (`OFF` por padrão) e **Reverter versão anterior** (`rollback` atômico para `nx-router.old`).
 - **Avançado — Boot 100% autônomo sob CGNAT (`nx-acs`):**

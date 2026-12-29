@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppBar,
   Autocomplete,
+  BottomNavigation,
+  BottomNavigationAction,
   Box,
   Button,
   Chip,
@@ -9,6 +11,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
   Drawer,
   FormControlLabel,
   IconButton,
@@ -16,6 +19,7 @@ import {
   ListItemButton,
   ListItemIcon,
   ListItemText,
+  Paper,
   Stack,
   Switch,
   TextField,
@@ -81,6 +85,7 @@ interface QuickAction {
 }
 
 const RAIL_WIDTH = 84;
+const MOBILE_BOTTOM_TABS: NavTab[] = ['live', 'radio', 'speedtest', 'wifi', 'hardware'];
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t, i18n } = useTranslation();
@@ -386,17 +391,81 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         onClose={() => setDrawerOpen(false)}
         PaperProps={{
           sx: {
-            width: 280,
+            width: 296,
+            maxWidth: '84vw',
             bgcolor: theme.m3.surfaceContainerLow,
             borderRadius: '0 24px 24px 0',
             p: 1.5,
+            display: 'flex',
+            flexDirection: 'column',
           },
         }}
       >
-        <Typography variant="h6" sx={{ px: 2, py: 1.5 }}>
-          NX620v Suite
-        </Typography>
-        <List>
+        <Box sx={{ px: 2, pt: 1, pb: 1.5 }}>
+          <Typography variant="h6" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
+            NX620v Suite
+          </Typography>
+          <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>
+            {modelText}
+          </Typography>
+        </Box>
+
+        <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ px: 1.5, pb: 1.25 }}>
+          <Chip
+            size="small"
+            label={lockText}
+            variant={lock?.enabled ? 'filled' : 'outlined'}
+            sx={lock?.enabled ? { bgcolor: theme.m3.tertiaryContainer, color: theme.m3.onTertiaryContainer } : undefined}
+            onClick={() => {
+              setActiveTab('radio');
+              setDrawerOpen(false);
+            }}
+          />
+          <Chip
+            size="small"
+            label={throtLabel}
+            onClick={() => {
+              setActiveTab('hardware');
+              setDrawerOpen(false);
+            }}
+            sx={{
+              bgcolor:
+                throtState === 'throttling'
+                  ? theme.m3.errorContainer
+                  : throtState === 'warning'
+                    ? theme.m3.warningContainer
+                    : theme.m3.surfaceContainerHigh,
+              color:
+                throtState === 'throttling'
+                  ? theme.m3.onErrorContainer
+                  : throtState === 'warning'
+                    ? theme.m3.onWarningContainer
+                    : theme.m3.onSurfaceVariant,
+            }}
+          />
+          <Chip
+            size="small"
+            clickable
+            onClick={toggleAllBootReapply}
+            label={`${t('topbar.bootLabel')} ${bootAll.active_count}/${bootAll.total}`}
+            sx={{
+              bgcolor: bootAll.all_enabled
+                ? theme.m3.successContainer
+                : bootAll.any_enabled
+                  ? theme.m3.warningContainer
+                  : theme.m3.surfaceContainerHigh,
+              color: bootAll.all_enabled
+                ? theme.m3.onSuccessContainer
+                : bootAll.any_enabled
+                  ? theme.m3.onWarningContainer
+                  : theme.m3.onSurfaceVariant,
+            }}
+          />
+        </Stack>
+
+        <Divider sx={{ mb: 0.75 }} />
+
+        <List sx={{ flexGrow: 1, overflowY: 'auto', py: 0.25 }}>
           {visibleNav.map((item) => {
             const active = activeTab === item.id;
             return (
@@ -409,19 +478,74 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 }}
                 sx={{
                   borderRadius: 9999,
-                  mb: 0.5,
+                  mb: 0.35,
                   '&.Mui-selected': {
                     bgcolor: theme.m3.secondaryContainer,
                     color: theme.m3.onSecondaryContainer,
                   },
                 }}
               >
-                <ListItemIcon sx={{ minWidth: 40, color: 'inherit' }}>{item.icon}</ListItemIcon>
+                <ListItemIcon sx={{ minWidth: 38, color: 'inherit' }}>{item.icon}</ListItemIcon>
                 <ListItemText primary={t(item.labelKey)} />
               </ListItemButton>
             );
           })}
         </List>
+
+        <Divider sx={{ my: 1 }} />
+
+        <Stack spacing={1} sx={{ px: 1, pb: 'env(safe-area-inset-bottom)' }}>
+          <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
+            <FormControlLabel
+              sx={{ m: 0 }}
+              control={<Switch size="small" checked={engMode} onChange={(e) => setEngMode(e.target.checked)} />}
+              label={<Typography variant="body2">{t('topbar.engMode')}</Typography>}
+            />
+            <Stack direction="row" spacing={0.5} alignItems="center">
+              <Button
+                size="small"
+                color="inherit"
+                startIcon={<TranslateRoundedIcon fontSize="small" />}
+                onClick={() => setAppLanguage(nextLang)}
+                sx={{ minWidth: 0, px: 1 }}
+              >
+                {i18n.language.startsWith('pt') ? 'PT' : 'EN'}
+              </Button>
+              <IconButton size="small" color="inherit" onClick={cycleThemePref} aria-label={themeTooltip}>
+                {themeIcon}
+              </IconButton>
+            </Stack>
+          </Stack>
+
+          <Stack direction="row" spacing={1}>
+            <Button
+              size="small"
+              fullWidth
+              variant={recordingId ? 'contained' : 'outlined'}
+              color={recordingId ? 'error' : 'inherit'}
+              startIcon={recordingId ? <StopRoundedIcon /> : <FiberManualRecordRoundedIcon />}
+              onClick={() => {
+                setDrawerOpen(false);
+                void handleToggleRecord();
+              }}
+            >
+              {recordingId ? `${t('topbar.stopRec')} #${recordingId}` : t('topbar.record')}
+            </Button>
+            <Button
+              size="small"
+              variant="outlined"
+              color="error"
+              onClick={() => {
+                setDrawerOpen(false);
+                confirmRevertAllMods();
+              }}
+              sx={{ minWidth: 40, px: 1 }}
+              aria-label={t('topbar.revertMods')}
+            >
+              <RestartAltRoundedIcon fontSize="small" />
+            </Button>
+          </Stack>
+        </Stack>
       </Drawer>
 
       {/* Main Content Area */}
@@ -436,69 +560,81 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             borderBottom: `1px solid ${theme.m3.outlineVariant}`,
           }}
         >
-          <Toolbar sx={{ gap: 1, minHeight: 60, flexWrap: 'wrap', py: 0.75 }}>
+          <Toolbar
+            sx={{
+              gap: isMobile ? 0.75 : 1,
+              minHeight: isMobile ? 56 : 60,
+              flexWrap: isMobile ? 'nowrap' : 'wrap',
+              py: isMobile ? 0.5 : 0.75,
+              px: isMobile ? 1.25 : 2,
+            }}
+          >
             {isMobile && (
-              <IconButton edge="start" onClick={() => setDrawerOpen(true)} color="inherit">
+              <IconButton edge="start" onClick={() => setDrawerOpen(true)} color="inherit" aria-label="Menu">
                 <MenuRoundedIcon />
               </IconButton>
             )}
 
-            <Box sx={{ mr: 1 }}>
-              <Typography variant="subtitle1" sx={{ fontWeight: 600, lineHeight: 1.15 }}>
-                NX620v Suite
+            <Box sx={{ mr: 1, minWidth: 0, flexShrink: isMobile ? 1 : 0 }}>
+              <Typography variant="subtitle1" noWrap sx={{ fontWeight: 600, lineHeight: 1.15 }}>
+                {isMobile ? t(NAV_ITEMS.find((n) => n.id === activeTab)?.labelKey || 'nav.live') : 'NX620v Suite'}
               </Typography>
-              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.1 }}>
-                {modelText}
-              </Typography>
+              {!isMobile && (
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.1 }}>
+                  {modelText}
+                </Typography>
+              )}
             </Box>
 
-            {/* Quick Jump */}
-            <Autocomplete<QuickAction, false, false, true>
-              freeSolo
-              size="small"
-              options={quickActions}
-              getOptionLabel={(o) => (typeof o === 'string' ? o : o.label)}
-              onChange={(_e, val) => {
-                if (!val) return;
-                if (typeof val === 'string') {
-                  const q = val.trim();
-                  if (q) {
-                    setAnatelSearchOverride(q);
-                    setActiveTab('anatel');
+            {/* Quick Jump (desktop/tablet) */}
+            {!isMobile && (
+              <Autocomplete<QuickAction, false, false, true>
+                freeSolo
+                size="small"
+                options={quickActions}
+                getOptionLabel={(o) => (typeof o === 'string' ? o : o.label)}
+                onChange={(_e, val) => {
+                  if (!val) return;
+                  if (typeof val === 'string') {
+                    const q = val.trim();
+                    if (q) {
+                      setAnatelSearchOverride(q);
+                      setActiveTab('anatel');
+                    }
+                  } else {
+                    val.run();
                   }
-                } else {
-                  val.run();
-                }
-              }}
-              sx={{ width: { xs: '100%', sm: 230, lg: 260 }, order: { xs: 10, sm: 0 } }}
-              renderOption={(props, opt) => {
-                const { key, ...rest } = props;
-                return (
-                  <Box component="li" key={key} {...rest} sx={{ display: 'flex', justifyContent: 'space-between', gap: 1 }}>
-                    <Typography variant="body2">{opt.label}</Typography>
-                    <Chip size="small" label={opt.category} sx={{ height: 20, fontSize: '0.68rem' }} />
-                  </Box>
-                );
-              }}
-              renderInput={(params) => (
-                <TextField
-                  {...params}
-                  inputRef={searchInputRef}
-                  placeholder={t('topbar.searchPlaceholder')}
-                  slotProps={{
-                    input: {
-                      ...params.InputProps,
-                      startAdornment: <SearchRoundedIcon sx={{ fontSize: 18, color: 'text.secondary', mr: 0.5 }} />,
-                    },
-                  }}
-                />
-              )}
-            />
+                }}
+                sx={{ width: { sm: 220, lg: 260 } }}
+                renderOption={(props, opt) => {
+                  const { key, ...rest } = props;
+                  return (
+                    <Box component="li" key={key} {...rest} sx={{ display: 'flex', justifyContent: 'space-between', gap: 1 }}>
+                      <Typography variant="body2">{opt.label}</Typography>
+                      <Chip size="small" label={opt.category} sx={{ height: 20, fontSize: '0.68rem' }} />
+                    </Box>
+                  );
+                }}
+                renderInput={(params) => (
+                  <TextField
+                    {...params}
+                    inputRef={searchInputRef}
+                    placeholder={t('topbar.searchPlaceholder')}
+                    slotProps={{
+                      input: {
+                        ...params.InputProps,
+                        startAdornment: <SearchRoundedIcon sx={{ fontSize: 18, color: 'text.secondary', mr: 0.5 }} />,
+                      },
+                    }}
+                  />
+                )}
+              />
+            )}
 
             <Box sx={{ flexGrow: 1 }} />
 
             {/* Status & Controls */}
-            <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+            <Stack direction="row" spacing={0.75} alignItems="center" flexWrap={isMobile ? 'nowrap' : 'wrap'} useFlexGap>
               <Chip
                 size="small"
                 icon={
@@ -519,37 +655,41 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 onClick={wsStatus !== 'live' ? () => void refreshNow() : undefined}
               />
 
-              <Chip
-                size="small"
-                label={lockText}
-                variant={lock?.enabled ? 'filled' : 'outlined'}
-                sx={
-                  lock?.enabled
-                    ? { bgcolor: theme.m3.tertiaryContainer, color: theme.m3.onTertiaryContainer }
-                    : undefined
-                }
-                onClick={() => setActiveTab('radio')}
-              />
+              {!isMobile && (
+                <>
+                  <Chip
+                    size="small"
+                    label={lockText}
+                    variant={lock?.enabled ? 'filled' : 'outlined'}
+                    sx={
+                      lock?.enabled
+                        ? { bgcolor: theme.m3.tertiaryContainer, color: theme.m3.onTertiaryContainer }
+                        : undefined
+                    }
+                    onClick={() => setActiveTab('radio')}
+                  />
 
-              <Chip
-                size="small"
-                label={throtLabel}
-                onClick={() => setActiveTab('hardware')}
-                sx={{
-                  bgcolor:
-                    throtState === 'throttling'
-                      ? theme.m3.errorContainer
-                      : throtState === 'warning'
-                        ? theme.m3.warningContainer
-                        : theme.m3.surfaceContainerHigh,
-                  color:
-                    throtState === 'throttling'
-                      ? theme.m3.onErrorContainer
-                      : throtState === 'warning'
-                        ? theme.m3.onWarningContainer
-                        : theme.m3.onSurfaceVariant,
-                }}
-              />
+                  <Chip
+                    size="small"
+                    label={throtLabel}
+                    onClick={() => setActiveTab('hardware')}
+                    sx={{
+                      bgcolor:
+                        throtState === 'throttling'
+                          ? theme.m3.errorContainer
+                          : throtState === 'warning'
+                            ? theme.m3.warningContainer
+                            : theme.m3.surfaceContainerHigh,
+                      color:
+                        throtState === 'throttling'
+                          ? theme.m3.onErrorContainer
+                          : throtState === 'warning'
+                            ? theme.m3.onWarningContainer
+                            : theme.m3.onSurfaceVariant,
+                    }}
+                  />
+                </>
+              )}
 
               {updaterStatus?.update_available ? (
                 <Tooltip title={t('topbar.updateTooltip')}>
@@ -558,7 +698,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     clickable
                     onClick={() => setSettingsOpen(true)}
                     icon={<SystemUpdateAltRoundedIcon sx={{ fontSize: '15px !important' }} />}
-                    label={t('topbar.updateAvailable', { ver: updaterStatus.latest_version })}
+                    label={isMobile ? `v${updaterStatus.latest_version}` : t('topbar.updateAvailable', { ver: updaterStatus.latest_version })}
                     sx={{
                       bgcolor: theme.m3.primaryContainer,
                       color: theme.m3.onPrimaryContainer,
@@ -579,7 +719,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       target="_blank"
                       rel="noopener noreferrer"
                       icon={<SystemUpdateAltRoundedIcon sx={{ fontSize: '15px !important' }} />}
-                      label={t('topbar.updateAvailable', { ver: updateInfo.latest_version })}
+                      label={isMobile ? `v${updateInfo.latest_version}` : t('topbar.updateAvailable', { ver: updateInfo.latest_version })}
                       sx={{
                         bgcolor: theme.m3.primaryContainer,
                         color: theme.m3.onPrimaryContainer,
@@ -591,69 +731,73 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 )
               )}
 
-              <Tooltip title="System · Wi-Fi 160M · Cooler">
-                <Chip
-                  size="small"
-                  clickable
-                  onClick={toggleAllBootReapply}
-                  label={`${t('topbar.bootLabel')} ${bootAll.active_count}/${bootAll.total}`}
-                  sx={{
-                    bgcolor: bootAll.all_enabled
-                      ? theme.m3.successContainer
-                      : bootAll.any_enabled
-                        ? theme.m3.warningContainer
-                        : theme.m3.surfaceContainerHigh,
-                    color: bootAll.all_enabled
-                      ? theme.m3.onSuccessContainer
-                      : bootAll.any_enabled
-                        ? theme.m3.onWarningContainer
-                        : theme.m3.onSurfaceVariant,
-                  }}
-                />
-              </Tooltip>
+              {!isMobile && (
+                <>
+                  <Tooltip title="System · Wi-Fi 160M · Cooler">
+                    <Chip
+                      size="small"
+                      clickable
+                      onClick={toggleAllBootReapply}
+                      label={`${t('topbar.bootLabel')} ${bootAll.active_count}/${bootAll.total}`}
+                      sx={{
+                        bgcolor: bootAll.all_enabled
+                          ? theme.m3.successContainer
+                          : bootAll.any_enabled
+                            ? theme.m3.warningContainer
+                            : theme.m3.surfaceContainerHigh,
+                        color: bootAll.all_enabled
+                          ? theme.m3.onSuccessContainer
+                          : bootAll.any_enabled
+                            ? theme.m3.onWarningContainer
+                            : theme.m3.onSurfaceVariant,
+                      }}
+                    />
+                  </Tooltip>
 
-              <Button
-                size="small"
-                variant={recordingId ? 'contained' : 'outlined'}
-                color={recordingId ? 'error' : 'inherit'}
-                startIcon={recordingId ? <StopRoundedIcon /> : <FiberManualRecordRoundedIcon />}
-                onClick={handleToggleRecord}
-              >
-                {recordingId ? `${t('topbar.stopRec')} #${recordingId}` : t('topbar.record')}
-              </Button>
+                  <Button
+                    size="small"
+                    variant={recordingId ? 'contained' : 'outlined'}
+                    color={recordingId ? 'error' : 'inherit'}
+                    startIcon={recordingId ? <StopRoundedIcon /> : <FiberManualRecordRoundedIcon />}
+                    onClick={handleToggleRecord}
+                  >
+                    {recordingId ? `${t('topbar.stopRec')} #${recordingId}` : t('topbar.record')}
+                  </Button>
 
-              <Tooltip title={t('topbar.revertMods')}>
-                <IconButton size="small" color="error" onClick={confirmRevertAllMods}>
-                  <RestartAltRoundedIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
+                  <Tooltip title={t('topbar.revertMods')}>
+                    <IconButton size="small" color="error" onClick={confirmRevertAllMods}>
+                      <RestartAltRoundedIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
 
-              <FormControlLabel
-                sx={{ m: 0, ml: 0.5 }}
-                control={<Switch size="small" checked={engMode} onChange={(e) => setEngMode(e.target.checked)} />}
-                label={<Typography variant="caption">{t('topbar.engMode')}</Typography>}
-              />
+                  <FormControlLabel
+                    sx={{ m: 0, ml: 0.5 }}
+                    control={<Switch size="small" checked={engMode} onChange={(e) => setEngMode(e.target.checked)} />}
+                    label={<Typography variant="caption">{t('topbar.engMode')}</Typography>}
+                  />
 
-              <Tooltip title={`${t('topbar.language')}: ${nextLang.toUpperCase()}`}>
-                <Button
-                  size="small"
-                  color="inherit"
-                  startIcon={<TranslateRoundedIcon fontSize="small" />}
-                  onClick={() => setAppLanguage(nextLang)}
-                  sx={{ minWidth: 0, px: 1 }}
-                >
-                  {i18n.language.startsWith('pt') ? 'PT' : 'EN'}
-                </Button>
-              </Tooltip>
+                  <Tooltip title={`${t('topbar.language')}: ${nextLang.toUpperCase()}`}>
+                    <Button
+                      size="small"
+                      color="inherit"
+                      startIcon={<TranslateRoundedIcon fontSize="small" />}
+                      onClick={() => setAppLanguage(nextLang)}
+                      sx={{ minWidth: 0, px: 1 }}
+                    >
+                      {i18n.language.startsWith('pt') ? 'PT' : 'EN'}
+                    </Button>
+                  </Tooltip>
 
-              <Tooltip title={themeTooltip}>
-                <IconButton size="small" color="inherit" onClick={cycleThemePref}>
-                  {themeIcon}
-                </IconButton>
-              </Tooltip>
+                  <Tooltip title={themeTooltip}>
+                    <IconButton size="small" color="inherit" onClick={cycleThemePref}>
+                      {themeIcon}
+                    </IconButton>
+                  </Tooltip>
+                </>
+              )}
 
               {isMobile && (
-                <IconButton size="small" color="inherit" onClick={() => setSettingsOpen(true)}>
+                <IconButton size="small" color="inherit" onClick={() => setSettingsOpen(true)} aria-label={t('nav.settings')}>
                   <SettingsRoundedIcon fontSize="small" />
                 </IconButton>
               )}
@@ -662,9 +806,62 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </AppBar>
 
         {/* Page Container */}
-        <Box component="main" sx={{ flexGrow: 1, p: { xs: 1.5, sm: 2.5 }, maxWidth: 1640, width: '100%', mx: 'auto' }}>
+        <Box
+          component="main"
+          sx={{
+            flexGrow: 1,
+            p: { xs: 1.5, sm: 2.5 },
+            pb: { xs: 'calc(80px + env(safe-area-inset-bottom))', md: 2.5 },
+            maxWidth: 1640,
+            width: '100%',
+            mx: 'auto',
+          }}
+        >
           {children}
         </Box>
+
+        {/* Mobile M3 Bottom Navigation Bar */}
+        {isMobile && (
+          <Paper
+            elevation={3}
+            sx={{
+              position: 'fixed',
+              bottom: 0,
+              left: 0,
+              right: 0,
+              zIndex: 1200,
+              bgcolor: theme.m3.surfaceContainerLow,
+              borderTop: `1px solid ${theme.m3.outlineVariant}`,
+              pb: 'env(safe-area-inset-bottom)',
+            }}
+          >
+            <BottomNavigation
+              showLabels
+              value={MOBILE_BOTTOM_TABS.includes(activeTab) ? activeTab : false}
+              onChange={(_e, next: NavTab) => setActiveTab(next)}
+              sx={{
+                bgcolor: 'transparent',
+                height: 64,
+                '& .MuiBottomNavigationAction-root': {
+                  minWidth: 0,
+                  px: 0.5,
+                  color: theme.m3.onSurfaceVariant,
+                  '&.Mui-selected': { color: theme.palette.primary.main },
+                  '& .MuiBottomNavigationAction-label': {
+                    fontSize: '0.68rem',
+                    mt: 0.25,
+                    '&.Mui-selected': { fontSize: '0.7rem', fontWeight: 600 },
+                  },
+                },
+              }}
+            >
+              {MOBILE_BOTTOM_TABS.map((id) => {
+                const nav = NAV_ITEMS.find((n) => n.id === id)!;
+                return <BottomNavigationAction key={id} value={id} label={t(nav.labelKey)} icon={nav.icon} />;
+              })}
+            </BottomNavigation>
+          </Paper>
+        )}
       </Box>
 
       {/* Start Recording Session Dialog */}

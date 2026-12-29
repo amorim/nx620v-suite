@@ -2,10 +2,15 @@
 
 Este tutorial vai do repositório (ou binários prontos nas Releases) até a interface web rodando diretamente no **NX620v** (`http://192.168.1.1:8620`, com HTTPS dual ativo na mesma porta) com telemetria ao vivo, controle da ventoinha e terminal root na aba Engenharia.
 
-A partir da **v2.0.0**, o servidor roda **exclusivamente dentro do NX620v** (`/data/nx-router/nx-router`). No PC e no celular, você usa clientes/gatilhos leves sem servidor Python local:
-1. **Gatilho Offline no PC (`nx-wake`):** binário nativo para **Windows (`amd64/arm64`)**, **macOS (`arm64/amd64`)** e **Linux (`amd64/arm64`)** que acorda o `nx-router` no modem pela LAN (~4,7 s em boot frio / ~29 ms quando já ativo) e abre `http://192.168.1.1:8620` no navegador (`--https` opcional).
-2. **App Android Thin-Client (`android/`):** interface nativa Jetpack Compose + Material 3 sobre `https://192.168.1.1:8620` (com *TOFU cert pinning* e gatilho offline em 1 toque pela LAN).
-3. **Gatilho Automático na Nuvem (opcional — `nx-acs`):** para acordar o modem sozinho após qualquer reboot mesmo sob CGNAT 4G/5G, veja [`docs/how-to/servidor-nx-acs-self-hosted.md`](../how-to/servidor-nx-acs-self-hosted.md).
+A partir da **v2.0.0**, o servidor roda **exclusivamente dentro do NX620v** (`/data/nx-router/nx-router`). A interface web em `http://192.168.1.1:8620` já é **totalmente responsiva para celular (Android e iPhone/iOS) e PC**, com barra inferior Material 3 no mobile.
+
+> **Importante:** tanto os executáveis desktop (**Windows / macOS / Linux**) quanto o **app Android** servem apenas para a **instalação inicial** (e para re-acordar o roteador após reboots no modo offline). Com o Boot Automático ativado, eles são **totalmente desnecessários após a 1ª execução** — todo o restante do uso (incluindo atualizações futuras) pode ser feito 100% pelo navegador.
+
+Você escolhe como prefere instalar e acessar:
+1. **Navegador (Android, iPhone/iOS, PC — sem instalar app):** após a instalação inicial, basta abrir `http://192.168.1.1:8620` conectado à rede do NX620v (pode inclusive fixar na Tela Inicial do celular).
+2. **Instalador / Gatilho Desktop (`nx-wake`):** binário nativo para **Windows (`amd64/arm64`)**, **macOS (`arm64/amd64`)** e **Linux (`amd64/arm64`)** para a 1ª instalação automática (e wake offline após reboot, caso não use Boot Automático).
+3. **App Android Thin-Client (opcional — `android/`):** interface nativa Jetpack Compose + Material 3 sobre `https://192.168.1.1:8620` (com *TOFU cert pinning* e instalação inicial / gatilho offline em 1 toque pela LAN sem precisar de PC).
+4. **Boot Automático sob CGNAT (opcional — `nx-acs`):** desperta o modem sozinho após qualquer reboot, dispensando completamente os apps de PC/Android depois da 1ª instalação; veja [`docs/how-to/servidor-nx-acs-self-hosted.md`](../how-to/servidor-nx-acs-self-hosted.md).
 
 ## 1. Instalar e abrir o painel na 1ª vez (Windows / macOS / Linux / Android — zero Python)
 
@@ -21,8 +26,8 @@ Você **não precisa** de Python nem de script separado para instalar o `nx-rout
 
 ## 2. Uso diário e atualizações standalone do `nx-router`
 
-- **Abertura diária:** basta executar `nx-wake` (ou abrir o app Android). Se o painel já estiver rodando no roteador, abre em **< 100 ms**; se o NX620v reiniciou, acorda em ~4,7 s.
-- **Modo sentinela na LAN (opcional, sem nuvem):** `./nx-wake --watch` vigia `/healthz` e re-acorda o roteador automaticamente após qualquer reboot.
+- **100% pelo navegador:** após a instalação inicial, basta abrir `http://192.168.1.1:8620` no celular ou PC — **não é necessário abrir nenhum app no PC ou Android** enquanto o `nx-router` estiver ativo (e, com o Boot Automático configurado, eles se tornam totalmente desnecessários após a 1ª execução).
+- **Re-acordar no modo offline (sem Boot Automático):** caso o NX620v reinicie, basta executar o launcher no PC (`nx-wake`) ou tocar em **Acordar pela LAN** no app Android (~4,7 s), ou rodar `./nx-wake --watch` como sentinela na LAN.
 - **Atualizações standalone pelo próprio roteador:** o `nx-router` verifica novas releases no GitHub periodicamente e notifica no painel Web (**Configurações → Atualizações do painel**) e no app Android (**Aplicativo → Painel no Roteador**). Você pode atualizar em 1 clique (com verificação SHA-256, guarda de operações ativas e backup automático para rollback) ou ligar **Aplicar atualizações automaticamente** (desligado por padrão).
 
 ## 3. Conferir telemetria na Visão Geral

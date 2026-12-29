@@ -16,6 +16,7 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 - **Segurança, UX e sincronização na LAN:**
   - **Dual HTTP + HTTPS na mesma porta (`:8620`):** listener restrito à LAN (`br0` + `127.0.0.1`), certificado ECDSA P-256 persistente em `/data/nx-router/tls/` + `/api/tls/info` e `/api/tls/cert.pem`.
   - **PIN opcional (PBKDF2-SHA256):** assistente de primeiro acesso (`pin_setup_pending`) + menu em Configurações com rate-limit contra força bruta.
+  - **Interface Web Mobile Responsiva (Material 3):** barra superior compacta de 1 linha, barra de navegação inferior fixa (espelhando o app Android), menu lateral reorganizado com status/toggles rápidos e meta tags de Web App (`viewport-fit=cover`, `theme-color`, suporte a fixar na Tela Inicial no Android e iOS) — tornando o uso diário 100% completo no navegador sem obrigar instalação de app no PC ou celular.
   - **Indicador nativo no LED Phone (`PHN`, GPIO 5):** controle direto via `/proc/tp_led` acendendo enquanto o `nx-router` está em execução (configurável).
   - **Sincronização Web ↔ Android (`state_sync` via WebSocket)** e **Modo Privacidade ciente de `nx-acs`** (preservando `cwmp` quando apontado para túnel privado `10.210.x.x`).
 - **Auto-atualização standalone no próprio `nx-router` (`updater.go` + Web UI + Android):**

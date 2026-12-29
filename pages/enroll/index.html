@@ -125,8 +125,8 @@
       </p>
 
       <div class="actions">
-        <a id="appBtn" class="btn primary" href="#">Abrir no App NX620v Suite (Android)</a>
-        <a id="webBtn" class="btn secondary" href="#">Abrir no Painel Web do NX620v</a>
+        <a id="webBtn" class="btn primary" href="#">Abrir no Painel Web do NX620v</a>
+        <a id="appBtn" class="btn secondary" href="#">Abrir no App Android (opcional)</a>
       </div>
 
       <div class="ip-box">
@@ -205,13 +205,7 @@
           : `nx620v://enroll?t=${enc}`;
         appBtn.href = appUrl;
         webBtn.href = `http://${host}:8620/enroll?t=${enc}`;
-
-        if (!isAndroid) {
-          appBtn.classList.remove('primary');
-          appBtn.classList.add('secondary');
-          webBtn.classList.remove('secondary');
-          webBtn.classList.add('primary');
-        }
+        appBtn.classList.toggle('hide', !isAndroid);
       }
 
       function renderTicket(ticket) {
