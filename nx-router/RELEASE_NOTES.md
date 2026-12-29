@@ -24,7 +24,7 @@
 A série **v2.0** substitui completamente o antigo backend Python no PC por um **binário único em Go (`nx-router`)** rodando diretamente dentro da partição `/data` do TP-Link NX620v, com **100% de paridade de recursos** e interface Web responsiva para celular (Android/iOS) e PC.
 
 > [!IMPORTANT]
-> **Apps opcionais — use tudo direto no navegador:** tanto o executável desktop (**Windows / macOS / Linux**) quanto o **app Android** são **desnecessários após a 1ª instalação** (com o Boot Automático ativado, você pode usá-los apenas uma única vez para instalar a suíte no NX620v — todo o restante do uso diário e até futuras atualizações do painel acontecem diretamente no navegador em `http://192.168.1.1:8620` — onde `192.168.1.1` é o IP padrão de fábrica; caso tenha alterado o IP da LAN, use o IP configurado no seu roteador — no celular ou no PC; no modo 100% offline sem nuvem, eles só precisam ser abertos novamente para acordar o roteador após um reboot).
+> **Apps opcionais com Boot Automático:** o executável desktop (**Windows / macOS / Linux**) e o **app Android** só se tornam desnecessários após a 1ª execução **se você configurar o Boot Automático** — nesse caso, o NX620v desperta sozinho em todo boot (mesmo sob CGNAT) e todo o uso diário e futuras atualizações acontecem direto no navegador em `http://192.168.1.1:8620` *(IP padrão de fábrica — use o IP LAN configurado no seu roteador se tiver alterado)*. Caso prefira ficar no **modo 100% offline** (sem Boot Automático), o executável desktop ou o app Android continua necessário para acordar o painel sempre que o roteador reiniciar.
 
 ### O que está incluído no binário embarcado (`nx-router`)
 - **Monitoramento e controle completo de Rádio 5G/4G:** RSRP/RSRQ/SINR reais, agregação CA/EN-DC, trava de bandas/EARFCN/NR-ARFCN/PCI, Capacidades Avançadas 5G/4G (`AT+ESBP`), Starlink D2D, eSIM (`euicc-go` nativo) e SIM/SMS/Voz/USSD.
@@ -45,10 +45,10 @@ A série **v2.0** substitui completamente o antigo backend Python no PC por um *
 - **Computador (Windows / macOS / Linux):** baixe o executável da sua plataforma nos **Assets** abaixo (`NX620v-Suite-Windows-x64.exe` / `arm64.exe`, `NX620v-Suite-macOS-arm64` / `x64` ou `NX620v-Suite-Linux-x64` / `arm64`). Na primeira execução conectado à rede do NX620v, ele detecta o IP LAN do roteador (padrão `192.168.1.1`), baixa o `nx-router-linux-arm64` verificado por SHA-256, instala em `/data/nx-router/`, inicia o painel e abre `http://<IP-do-roteador>:8620` (`http://192.168.1.1:8620` no IP padrão).
 - **Celular Android (opcional):** baixe `nx620v-suite-v2.0.1-release.apk` e toque em **Acordar pela LAN** para fazer a instalação inicial direto do celular, sem precisar de PC.
 
-### 2. Uso diário — 100% pelo navegador (sem obrigar app no PC ou celular)
+### 2. Uso diário — 100% pelo navegador
 - Após a instalação inicial, **todo o uso acontece direto no navegador** em `http://192.168.1.1:8620` *(IP padrão de fábrica — ou `http://<IP-do-roteador>:8620`, caso você tenha alterado o IP LAN do NX620v)*, com layout Material 3 responsivo com barra inferior no celular Android/iPhone e painel completo no desktop — inclusive atualizações futuras do próprio `nx-router` em 1 clique.
-- **Com Boot Automático ativado** (via link de convite ou `nx-acs` self-hosted), o executável desktop e o app Android tornam-se **totalmente dispensáveis** depois da 1ª execução.
-- **No modo 100% offline** (sem Boot Automático), o executável desktop ou o app Android só precisa ser executado novamente quando o NX620v for reiniciado.
+- **Se você configurar o Boot Automático** (via convite ou `nx-acs` self-hosted), o executável desktop e o app Android tornam-se **totalmente desnecessários após a 1ª instalação**, pois o NX620v desperta sozinho a cada boot.
+- **Sem Boot Automático (modo 100% offline):** enquanto o roteador estiver ligado, tudo continua rodando no navegador, mas o executável desktop ou o app Android continua necessário para re-acordar o painel sempre que o NX620v reiniciar.
 
 *(Operadores que desejarem hospedar o servidor opcional de boot automático sob CGNAT encontram os binários e guia separados na release `nx-acs-v*`.)*
 

@@ -4,7 +4,7 @@ Este tutorial vai do repositório (ou binários prontos nas Releases) até a int
 
 A partir da **v2.0**, o servidor roda **exclusivamente dentro do NX620v** (`/data/nx-router/nx-router`). A interface web em `http://192.168.1.1:8620` *(onde `192.168.1.1` é o IP padrão de fábrica — use o IP LAN do seu roteador se você o tiver alterado)* já é **totalmente responsiva para celular (Android e iPhone/iOS) e PC**, com barra inferior Material 3 no mobile.
 
-> **Importante:** tanto os executáveis desktop (**Windows / macOS / Linux**) quanto o **app Android** servem apenas para a **instalação inicial** (e para re-acordar o roteador após reboots no modo offline). Com o Boot Automático ativado, eles são **totalmente desnecessários após a 1ª execução** — todo o restante do uso (incluindo atualizações futuras) pode ser feito 100% pelo navegador.
+> **Importante:** o executável desktop (**Windows / macOS / Linux**) e o **app Android** só se tornam desnecessários após a 1ª execução **se você configurar o Boot Automático** — nesse caso o NX620v desperta sozinho em todo boot e todo o uso diário (inclusive atualizações) ocorre direto no navegador. Sem Boot Automático (modo 100% offline), eles continuam necessários para re-acordar o painel sempre que o roteador reiniciar.
 
 Você escolhe como prefere instalar e acessar:
 1. **Navegador (Android, iPhone/iOS, PC — sem instalar app):** após a instalação inicial, basta abrir `http://192.168.1.1:8620` conectado à rede do NX620v (pode inclusive fixar na Tela Inicial do celular).
