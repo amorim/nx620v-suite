@@ -124,6 +124,8 @@ data class AppUiState(
     val routerAcsStatus: RouterAcsStatus? = null,
     val routerAcsBusy: Boolean = false,
     val pendingEnrollInvite: ParsedEnrollInvite? = null,
+    val acsPromptDismissedForever: Boolean = false,
+    val acsPromptDismissedSession: Boolean = false,
     val smsOutput: String = "",
     val ussdOutput: String = "",
     val simInfo: SimInfo? = null,
@@ -207,6 +209,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 selectedOoklaServer = savedServer,
                 selectedOoklaServerId = savedServer?.id,
                 autoDownloadUpdates = autoDl,
+                acsPromptDismissedForever = settingsStore.loadAcsPromptDismissed(),
             )
         }
         if (hasLocalNetwork) {
@@ -481,6 +484,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissPendingEnrollInvite() {
         _state.update { it.copy(pendingEnrollInvite = null) }
+    }
+
+    fun dismissAcsPrompt(forever: Boolean) {
+        if (forever) {
+            settingsStore.saveAcsPromptDismissed(true)
+        }
+        _state.update {
+            it.copy(
+                acsPromptDismissedSession = true,
+                acsPromptDismissedForever = it.acsPromptDismissedForever || forever,
+            )
+        }
     }
 
     fun enrollRouterWithInvite(ticket: String, name: String, adminPass: String) {
@@ -819,6 +834,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pollJob?.cancel()
         if (!hasLocalNetworkAccess()) return
         startTelemetryWebSocket()
+        if (_state.value.routerAcsStatus == null) {
+            refreshRouterAcsStatus()
+        }
         pollJob = viewModelScope.launch {
             while (isActive) {
                 val cur = _state.value

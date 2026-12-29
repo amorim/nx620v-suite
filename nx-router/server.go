@@ -28,7 +28,7 @@ import (
 //go:embed all:web
 var webFS embed.FS
 
-const version = "2.0.0"
+const version = "2.0.1"
 
 const masked = "••••"
 
@@ -58,13 +58,15 @@ type Server struct {
 	rec     *Sessions
 	ubus  *Ubus
 
-	bootID   func() string
-	bootEp   any
-	shellBin string
-	tmp      string
-	pcap     Runner // fora da fila: uma captura longa nao para o resto
-	terms    atomic.Int32
-	tlsInfo  TLSInfo
+	bootID          func() string
+	bootEp          any
+	shellBin        string
+	tmp             string
+	pcap            Runner // fora da fila: uma captura longa nao para o resto
+	terms           atomic.Int32
+	tlsInfo         TLSInfo
+	enforceLanGuard bool
+	fwPort          int
 
 	mu      sync.Mutex
 	clients map[*client]bool
@@ -108,6 +110,9 @@ func (s *Server) Close() {
 	}
 	if s.store.S("status_led_phone") == "1" {
 		setPhoneLED(false)
+	}
+	if s.fwPort > 0 && s.modem != nil && s.modem.sh != nil {
+		removeLANFirewall(s.modem.sh, s.fwPort)
 	}
 }
 
@@ -357,6 +362,20 @@ func (s *Server) mux() *http.ServeMux {
 func (s *Server) Handler() http.Handler {
 	mux := s.mux()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.enforceLanGuard {
+			blockedMgmt := ""
+			if s.store != nil {
+				blockedMgmt = s.store.S("acs_mgmt_ip")
+			}
+			if !isAllowedLanClient(r.RemoteAddr, blockedMgmt) {
+				fail(w, http.StatusForbidden, "Acesso permitido apenas na rede local (LAN).")
+				return
+			}
+			if !allowedHostHeader(r.Host) {
+				fail(w, http.StatusForbidden, "Cabeçalho Host não permitido.")
+				return
+			}
+		}
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")

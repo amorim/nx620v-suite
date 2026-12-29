@@ -4,6 +4,22 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## v2.0.1 (2026-12-29) — Blindagem LAN em 4 Camadas no NX620v, Web Mobile M3 & Convite de Boot Automático
+
+### Segurança (`nx-router/`)
+- **Isolamento estrito à LAN em 4 camadas (defesa em profundidade):**
+  1. Listener vinculado apenas ao IPv4 de `br0` + `127.0.0.1` (nunca `0.0.0.0` nem WAN IPv6).
+  2. **`SO_BINDTODEVICE("br0")` / `SO_BINDTODEVICE("lo")`** (`net_linux.go`), impedindo que o modelo *weak host* do Linux entregue pacotes de interfaces WAN/celular/IPSec ao socket da porta `:8620`.
+  3. **Firewall no kernel (`firewall.go` — `iptables NX_ROUTER_GUARD` + `ip6tables NX_ROUTER_GUARD6`):** descarta silenciosamente (`DROP`, 0 bytes) qualquer pacote TCP destinado à porta `:8620` vindo de fora de `br0`/`lo`, removendo as chains automaticamente no shutdown limpo.
+  4. **Guarda HTTP de origem + proteção contra DNS Rebinding:** rejeita (`403`) qualquer cliente público ou o IP remoto de gerência IPSec (`acs_mgmt_ip`) e valida o cabeçalho `Host` (bloqueando domínios externos tentando DNS rebinding contra o roteador).
+
+### UX (`web/`, `android/`)
+- **Descoberta do Boot Automático + solicitação de convite via Telegram (`@rfsystems`):**
+  - Novo diálogo de boas-vindas na Web UI e no app Android quando o Boot Automático ainda não está ativo (com **Lembrar depois** e **Não mostrar novamente**, explicação zero-knowledge HPKE, botão direto para o Telegram com mensagem pré-preenchida, atalho **Já tenho um convite** e link para o guia self-hosted).
+  - Botão **Solicitar convite no Telegram (`@rfsystems`)** adicionado também em **Configurações → Boot Automático** (Web) e na aba **Aplicativo → Boot Automático** (Android).
+
+---
+
 ## v2.0.0 (2026-12-29) — Arquitetura Embarcada Unificada em Go (`nx-router`), Gatilho Pós-Quântico (`nx-acs`), Android Thin-Client e Aposentadoria do Backend Python
 
 ### Adicionado — Backend Único em Go (`nx-router/`)

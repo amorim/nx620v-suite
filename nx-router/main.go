@@ -236,12 +236,14 @@ func listen(ctx context.Context, c Config) (net.Listener, error) {
 	var last error
 	for range 120 { // logo apos ligar, a rede local pode demorar
 		ip := c.Listen
+		iface := ""
 		if ip == "" {
 			ip, last = lanIP()
+			iface = "br0"
 		}
 		if ip != "" {
 			var l net.Listener
-			if l, last = net.Listen("tcp4", net.JoinHostPort(ip, strconv.Itoa(c.Port))); last == nil {
+			if l, last = listenBound(ctx, "tcp4", net.JoinHostPort(ip, strconv.Itoa(c.Port)), iface); last == nil {
 				return l, nil
 			}
 		}
@@ -303,6 +305,11 @@ func run(st *Store, sh Runner) error {
 	if err != nil {
 		return err
 	}
+	srv.enforceLanGuard = true
+	if isLinuxHost() && c.Listen == "" {
+		srv.fwPort = c.Port
+		installLANFirewall(sh, c.Port)
+	}
 	srv.fan.guard = func() {
 		_, _ = sh.Run(fmt.Sprintf("(trap '' HUP; while kill -0 %d 2>/dev/null; do sleep 5; done; killall -CONT thermal_engine) </dev/null >/dev/null 2>&1 &", os.Getpid()), 5*time.Second)
 	}
@@ -331,7 +338,7 @@ func run(st *Store, sh Runner) error {
 	}
 	serve(lan)
 	if ip := lan.Addr().(*net.TCPAddr).IP; !ip.IsLoopback() && !ip.IsUnspecified() {
-		lo, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(c.Port))
+		lo, err := listenBound(ctx, "tcp4", "127.0.0.1:"+strconv.Itoa(c.Port), "lo")
 		if err != nil {
 			return err
 		}

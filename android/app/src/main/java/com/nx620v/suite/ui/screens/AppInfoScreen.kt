@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
@@ -743,6 +744,19 @@ fun AppInfoScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text("Ativar com convite")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                openUrl(
+                                    "https://t.me/rfsystems?text=Ol%C3%A1!%20Instalei%20o%20NX620v%20Suite%20no%20meu%20roteador%20e%20gostaria%20de%20solicitar%20um%20convite%20para%20ativar%20o%20Boot%20Autom%C3%A1tico.",
+                                )
+                            },
+                            enabled = !state.routerAcsBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Solicitar convite no Telegram (@rfsystems)")
                         }
                     }
                 }

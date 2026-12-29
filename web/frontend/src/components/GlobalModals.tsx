@@ -20,6 +20,16 @@ import { useTranslation } from 'react-i18next';
 import { apiFetch, setUiPin } from '../api/client';
 import { useApp } from '../context/AppContext';
 
+const SELF_HOSTED_GUIDE_URL =
+  'https://github.com/londresarthur/nx620v-suite/blob/main/docs/how-to/servidor-nx-acs-self-hosted.md';
+const ACS_PROMPT_DISMISSED_KEY = 'nx_acs_prompt_dismissed';
+
+const TelegramIcon: React.FC = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z" />
+  </svg>
+);
+
 export const GlobalModals: React.FC = () => {
   const { t } = useTranslation();
   const {
@@ -79,6 +89,37 @@ export const GlobalModals: React.FC = () => {
   } | null>(null);
   const [enrollBusy, setEnrollBusy] = useState(false);
   const [enrollErr, setEnrollErr] = useState('');
+  const [acsPromptDismissedSession, setAcsPromptDismissedSession] = useState(false);
+  const [acsPromptDismissedForever, setAcsPromptDismissedForever] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ACS_PROMPT_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const telegramInviteHref = `https://t.me/rfsystems?text=${encodeURIComponent(t('dialogs.acsTelegramPrefill'))}`;
+  const showAcsWelcomePrompt =
+    acsStatus !== null &&
+    !acsStatus.enrolled &&
+    !acsPromptDismissedSession &&
+    !acsPromptDismissedForever &&
+    !pinOpen &&
+    !bootstrap?.pin_setup_pending &&
+    !enrollOpen &&
+    !settingsOpen &&
+    !(rebootPrompt?.pending && rebootPrompt.items?.length);
+
+  const dismissAcsPrompt = (forever: boolean) => {
+    setAcsPromptDismissedSession(true);
+    if (forever) {
+      setAcsPromptDismissedForever(true);
+      try {
+        localStorage.setItem(ACS_PROMPT_DISMISSED_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
   const isAndroidBrowser = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
   const trimmedEnrollTicket = enrollTicket.trim();
   const androidAppEnrollHref =
@@ -567,17 +608,29 @@ export const GlobalModals: React.FC = () => {
                       <Typography variant="caption" color="text.secondary">
                         {t('dialogs.acsInactiveHint')}
                       </Typography>
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        sx={{ alignSelf: 'flex-start' }}
-                        onClick={() => {
-                          setSettingsOpen(false);
-                          openEnrollDialog('');
-                        }}
-                      >
-                        {t('dialogs.acsOpenEnrollBtn')}
-                      </Button>
+                      <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          onClick={() => {
+                            setSettingsOpen(false);
+                            openEnrollDialog('');
+                          }}
+                        >
+                          {t('dialogs.acsOpenEnrollBtn')}
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="contained"
+                          component="a"
+                          href={telegramInviteHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          startIcon={<TelegramIcon />}
+                        >
+                          {t('dialogs.acsRequestTelegramBtn')}
+                        </Button>
+                      </Stack>
                     </>
                   )}
                 </Stack>
@@ -820,6 +873,59 @@ export const GlobalModals: React.FC = () => {
             onClick={() => void handleSubmitEnroll()}
           >
             {enrollBusy ? t('common.loading') : t('dialogs.acsEnrollConfirmBtn')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* ACS Automatic Boot Welcome / Discovery Dialog */}
+      <Dialog open={showAcsWelcomePrompt} onClose={() => dismissAcsPrompt(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>{t('dialogs.acsPromptTitle')}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={1.5} sx={{ pt: 0.5 }}>
+            <Typography variant="body2">{t('dialogs.acsPromptBody')}</Typography>
+            <Typography variant="caption" color="text.secondary">
+              {t('dialogs.acsPromptPrivacy')}
+            </Typography>
+            <Button
+              variant="contained"
+              fullWidth
+              component="a"
+              href={telegramInviteHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              startIcon={<TelegramIcon />}
+            >
+              {t('dialogs.acsRequestTelegramBtn')}
+            </Button>
+            <Button
+              variant="outlined"
+              fullWidth
+              onClick={() => {
+                dismissAcsPrompt(false);
+                openEnrollDialog('');
+              }}
+            >
+              {t('dialogs.acsPromptHaveInvite')}
+            </Button>
+            <Button
+              size="small"
+              variant="text"
+              fullWidth
+              component="a"
+              href={SELF_HOSTED_GUIDE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {t('dialogs.acsPromptSelfHosted')}
+            </Button>
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2, justifyContent: 'space-between' }}>
+          <Button size="small" color="inherit" onClick={() => dismissAcsPrompt(true)}>
+            {t('dialogs.acsPromptDontShow')}
+          </Button>
+          <Button size="small" onClick={() => dismissAcsPrompt(false)}>
+            {t('dialogs.acsPromptRemindLater')}
           </Button>
         </DialogActions>
       </Dialog>

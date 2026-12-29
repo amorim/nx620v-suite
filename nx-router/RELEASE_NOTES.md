@@ -9,12 +9,22 @@
 >
 > Sem vínculo com a TP-Link, a Quectel, a MediaTek ou as operadoras. Valem também as seções 15 e 16 da GNU GPL 3.0 (arquivo `LICENSE`).
 
-## Novidades da v2.0.0 — Suíte 100% Embarcada no NX620v
+## Novidades da v2.0.1 — Blindagem LAN no NX620v & Web Mobile Material 3
 
-A **v2.0.0** substitui completamente o antigo backend Python no PC por um **binário único em Go (`nx-router`)** rodando diretamente dentro da partição `/data` do TP-Link NX620v, com **100% de paridade de recursos** e interface Web responsiva para celular (Android/iOS) e PC.
+- **Blindagem LAN em 4 camadas no NX620v (`nx-router`):**
+  1. `bind()` estrito no IPv4 de `br0` + `127.0.0.1` (nunca `0.0.0.0` nem WAN IPv6).
+  2. **`SO_BINDTODEVICE("br0")` / `SO_BINDTODEVICE("lo")`** no socket TCP, eliminando o modelo *weak host* do Linux.
+  3. **Chains de firewall dedicadas no kernel (`iptables` `NX_ROUTER_GUARD` + `ip6tables` `NX_ROUTER_GUARD6`):** descartam silenciosamente (`DROP`, 0 bytes) qualquer pacote para a porta `:8620` vindo de fora de `br0`/`lo` (WAN IPv4/IPv6, `ccmni*`, Ethernet WAN ou túnel IPSec), com limpeza automática ao encerrar.
+  4. **Guarda de origem LAN + proteção contra DNS Rebinding** na camada HTTP (bloqueia IPs públicos, o IP remoto de gerência IPSec e cabeçalhos `Host` externos).
+- **Interface Web Mobile Material 3:** barra superior compacta de 1 linha, barra de navegação inferior fixa no celular (Android/iOS) e meta tags de Web App.
+- **Descoberta do Boot Automático & Convite via Telegram (`@rfsystems`):** aviso opcional ao entrar sem Boot Automático ativo (com *Lembrar depois* / *Não mostrar novamente*) e botão permanente nas Configurações (Web) e aba Aplicativo (Android) para solicitar convite diretamente no Telegram com mensagem pré-preenchida ou acessar o guia self-hosted.
+
+## Arquitetura da v2.0.x — Suíte 100% Embarcada no NX620v
+
+A série **v2.0** substitui completamente o antigo backend Python no PC por um **binário único em Go (`nx-router`)** rodando diretamente dentro da partição `/data` do TP-Link NX620v, com **100% de paridade de recursos** e interface Web responsiva para celular (Android/iOS) e PC.
 
 > [!IMPORTANT]
-> **Apps opcionais — use tudo direto no navegador:** tanto o executável desktop (**Windows / macOS / Linux**) quanto o **app Android** são **desnecessários após a 1ª instalação** (com o Boot Automático ativado, você pode usá-los apenas uma única vez para instalar a suíte no NX620v — todo o restante do uso diário e até futuras atualizações do painel acontecem diretamente no navegador em `http://192.168.1.1:8620`, no celular ou no PC; no modo 100% offline sem nuvem, eles só precisam ser abertos novamente para acordar o roteador após um reboot).
+> **Apps opcionais — use tudo direto no navegador:** tanto o executável desktop (**Windows / macOS / Linux**) quanto o **app Android** são **desnecessários após a 1ª instalação** (com o Boot Automático ativado, você pode usá-los apenas uma única vez para instalar a suíte no NX620v — todo o restante do uso diário e até futuras atualizações do painel acontecem diretamente no navegador em `http://192.168.1.1:8620` — onde `192.168.1.1` é o IP padrão de fábrica; caso tenha alterado o IP da LAN, use o IP configurado no seu roteador — no celular ou no PC; no modo 100% offline sem nuvem, eles só precisam ser abertos novamente para acordar o roteador após um reboot).
 
 ### O que está incluído no binário embarcado (`nx-router`)
 - **Monitoramento e controle completo de Rádio 5G/4G:** RSRP/RSRQ/SINR reais, agregação CA/EN-DC, trava de bandas/EARFCN/NR-ARFCN/PCI, Capacidades Avançadas 5G/4G (`AT+ESBP`), Starlink D2D, eSIM (`euicc-go` nativo) e SIM/SMS/Voz/USSD.
@@ -32,11 +42,11 @@ A **v2.0.0** substitui completamente o antigo backend Python no PC por um **bin�
 ## Como instalar e usar (sem Python, 1 clique)
 
 ### 1. Instalação inicial (PC ou Android — escolha apenas um)
-- **Computador (Windows / macOS / Linux):** baixe o executável da sua plataforma nos **Assets** abaixo (`NX620v-Suite-Windows-x64.exe` / `arm64.exe`, `NX620v-Suite-macOS-arm64` / `x64` ou `NX620v-Suite-Linux-x64` / `arm64`). Na primeira execução conectado à rede do NX620v, ele baixa o `nx-router-linux-arm64` verificado por SHA-256, instala em `/data/nx-router/`, inicia o painel e abre `http://192.168.1.1:8620`.
-- **Celular Android (opcional):** baixe `nx620v-suite-v2.0.0-release.apk` e toque em **Acordar pela LAN** para fazer a instalação inicial direto do celular, sem precisar de PC.
+- **Computador (Windows / macOS / Linux):** baixe o executável da sua plataforma nos **Assets** abaixo (`NX620v-Suite-Windows-x64.exe` / `arm64.exe`, `NX620v-Suite-macOS-arm64` / `x64` ou `NX620v-Suite-Linux-x64` / `arm64`). Na primeira execução conectado à rede do NX620v, ele detecta o IP LAN do roteador (padrão `192.168.1.1`), baixa o `nx-router-linux-arm64` verificado por SHA-256, instala em `/data/nx-router/`, inicia o painel e abre `http://<IP-do-roteador>:8620` (`http://192.168.1.1:8620` no IP padrão).
+- **Celular Android (opcional):** baixe `nx620v-suite-v2.0.1-release.apk` e toque em **Acordar pela LAN** para fazer a instalação inicial direto do celular, sem precisar de PC.
 
 ### 2. Uso diário — 100% pelo navegador (sem obrigar app no PC ou celular)
-- Após a instalação inicial, **todo o uso acontece direto no navegador** em `http://192.168.1.1:8620` (layout Material 3 responsivo com barra inferior no celular Android/iPhone e painel completo no desktop — inclusive atualizações futuras do próprio `nx-router` em 1 clique).
+- Após a instalação inicial, **todo o uso acontece direto no navegador** em `http://192.168.1.1:8620` *(IP padrão de fábrica — ou `http://<IP-do-roteador>:8620`, caso você tenha alterado o IP LAN do NX620v)*, com layout Material 3 responsivo com barra inferior no celular Android/iPhone e painel completo no desktop — inclusive atualizações futuras do próprio `nx-router` em 1 clique.
 - **Com Boot Automático ativado** (via link de convite ou `nx-acs` self-hosted), o executável desktop e o app Android tornam-se **totalmente dispensáveis** depois da 1ª execução.
 - **No modo 100% offline** (sem Boot Automático), o executável desktop ou o app Android só precisa ser executado novamente quando o NX620v for reiniciado.
 

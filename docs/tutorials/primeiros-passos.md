@@ -2,7 +2,7 @@
 
 Este tutorial vai do repositório (ou binários prontos nas Releases) até a interface web rodando diretamente no **NX620v** (`http://192.168.1.1:8620`, com HTTPS dual ativo na mesma porta) com telemetria ao vivo, controle da ventoinha e terminal root na aba Engenharia.
 
-A partir da **v2.0.0**, o servidor roda **exclusivamente dentro do NX620v** (`/data/nx-router/nx-router`). A interface web em `http://192.168.1.1:8620` já é **totalmente responsiva para celular (Android e iPhone/iOS) e PC**, com barra inferior Material 3 no mobile.
+A partir da **v2.0**, o servidor roda **exclusivamente dentro do NX620v** (`/data/nx-router/nx-router`). A interface web em `http://192.168.1.1:8620` *(onde `192.168.1.1` é o IP padrão de fábrica — use o IP LAN do seu roteador se você o tiver alterado)* já é **totalmente responsiva para celular (Android e iPhone/iOS) e PC**, com barra inferior Material 3 no mobile.
 
 > **Importante:** tanto os executáveis desktop (**Windows / macOS / Linux**) quanto o **app Android** servem apenas para a **instalação inicial** (e para re-acordar o roteador após reboots no modo offline). Com o Boot Automático ativado, eles são **totalmente desnecessários após a 1ª execução** — todo o restante do uso (incluindo atualizações futuras) pode ser feito 100% pelo navegador.
 

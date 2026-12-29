@@ -284,6 +284,11 @@ class SettingsStore(private val context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_DOWNLOAD_UPDATES, enabled).apply()
     }
 
+    fun loadAcsPromptDismissed(): Boolean = prefs.getBoolean(KEY_ACS_PROMPT_DISMISSED, false)
+    fun saveAcsPromptDismissed(dismissed: Boolean) {
+        prefs.edit().putBoolean(KEY_ACS_PROMPT_DISMISSED, dismissed).apply()
+    }
+
     companion object {
         private const val KEY_HOST = "host"
         private const val KEY_ROUTER_PORT = "router_port"
@@ -310,5 +315,6 @@ class SettingsStore(private val context: Context) {
         private const val KEY_DISMISSED_BOOT_EPOCH = "dismissed_boot_epoch_sec"
         private const val KEY_SELECTED_SERVER = "selected_ookla_server_v1"
         private const val KEY_AUTO_DOWNLOAD_UPDATES = "auto_download_updates_v1"
+        private const val KEY_ACS_PROMPT_DISMISSED = "acs_prompt_dismissed_v1"
     }
 }

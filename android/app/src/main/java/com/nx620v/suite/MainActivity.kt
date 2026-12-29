@@ -1,6 +1,7 @@
 package com.nx620v.suite
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -19,9 +20,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Info
@@ -159,6 +163,11 @@ private val DRAWER_SECTIONS: List<Pair<String, List<Destination>>> = listOf(
     "Celular & Rádio" to listOf(Destination.RADIO, Destination.ANTENNA, Destination.STARLINK, Destination.ESIM, Destination.COMMS),
     "Rede & Sistema" to listOf(Destination.WIFI, Destination.HARDWARE, Destination.ENGINEERING),
 )
+
+private const val TELEGRAM_INVITE_URL =
+    "https://t.me/rfsystems?text=Ol%C3%A1!%20Instalei%20o%20NX620v%20Suite%20no%20meu%20roteador%20e%20gostaria%20de%20solicitar%20um%20convite%20para%20ativar%20o%20Boot%20Autom%C3%A1tico."
+private const val SELF_HOSTED_GUIDE_URL =
+    "https://github.com/londresarthur/nx620v-suite/blob/main/docs/how-to/servidor-nx-acs-self-hosted.md"
 
 private val BOTTOM_DESTINATIONS = listOf(
     Destination.OVERVIEW,
@@ -354,6 +363,81 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                         )
                     },
                 ) { Text("Ativar") }
+            },
+        )
+    }
+
+    val acsStatus = state.routerAcsStatus
+    val showAcsWelcomePrompt =
+        state.connected &&
+            acsStatus != null &&
+            !acsStatus.enrolled &&
+            !state.acsPromptDismissedForever &&
+            !state.acsPromptDismissedSession &&
+            state.pendingEnrollInvite == null &&
+            !state.showSettingsDialog &&
+            !state.rebootPrompt.pending
+
+    if (showAcsWelcomePrompt) {
+        AlertDialog(
+            onDismissRequest = { vm.dismissAcsPrompt(forever = false) },
+            title = { Text("Ativar Boot Automático no NX620v") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Com o Boot Automático ativo, o painel desperta sozinho após qualquer reboot ou queda de energia — mesmo sob CGNAT — dispensando reabrir aplicativos no PC ou celular.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "Sua senha Superadmin é cifrada localmente no roteador com HPKE pós-quântico, o túnel abre por poucos segundos no boot e você pode desvincular em 1 clique (Kill Switch). Se não pretende hospedar um servidor próprio, solicite um convite gratuito (sujeito à disponibilidade) diretamente ao autor no Telegram.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_INVITE_URL)))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Solicitar convite no Telegram (@rfsystems)")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            vm.dismissAcsPrompt(forever = false)
+                            vm.selectDestination(Destination.APP)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Já tenho um convite")
+                    }
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SELF_HOSTED_GUIDE_URL)))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Hospedar servidor próprio (self-hosted)")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissAcsPrompt(forever = true) }) {
+                    Text("Não mostrar novamente")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.dismissAcsPrompt(forever = false) }) {
+                    Text("Lembrar depois")
+                }
             },
         )
     }
