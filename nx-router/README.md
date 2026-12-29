@@ -16,7 +16,7 @@ A página é a mesma do projeto (`web/static`), embutida no programa.
 
 ## Instalar ou atualizar (zero Python)
 
-A instalação inicial e abertura diária são feitas automaticamente pelo launcher multiplataforma **`nx-wake`** (`NX620v-Suite-Windows/macOS/Linux` nas Releases) ou pelo **app Android** (toque em **Acordar pela LAN**):
+A instalação inicial e o gatilho offline são feitos pelo **executável único das [Releases](https://github.com/londresarthur/nx620v-suite/releases/latest)** (`NX620v-Suite-Windows/macOS/Linux`) ou pelo **app Android** (toque em **Acordar pela LAN**):
 
 ```sh
 # 1a execução (instala automaticamente com verificação SHA-256) e uso diário:
@@ -49,8 +49,8 @@ Dependências diretas em Go: [euicc-go](https://github.com/damonto/euicc-go) (eS
 /data/nx-router/nx-router status
 /data/nx-router/nx-router stop
 
-# Ou no PC (Windows/macOS/Linux), use o gatilho dedicado nx-wake (acorda o modem e abre o navegador):
-./nx-wake
+# Ou no PC (Windows/macOS/Linux), basta abrir o mesmo executável das Releases (acorda o modem e abre o navegador):
+./NX620v-Suite-Linux-x64
 ```
 
 - `start` se solta da sessão SSH, espera o painel abrir e só então termina. Se já estiver rodando, não faz nada.

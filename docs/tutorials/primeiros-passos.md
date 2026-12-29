@@ -8,7 +8,7 @@ A partir da **v2.0.0**, o servidor roda **exclusivamente dentro do NX620v** (`/d
 
 Você escolhe como prefere instalar e acessar:
 1. **Navegador (Android, iPhone/iOS, PC — sem instalar app):** após a instalação inicial, basta abrir `http://192.168.1.1:8620` conectado à rede do NX620v (pode inclusive fixar na Tela Inicial do celular).
-2. **Instalador / Gatilho Desktop (`nx-wake`):** binário nativo para **Windows (`amd64/arm64`)**, **macOS (`arm64/amd64`)** e **Linux (`amd64/arm64`)** para a 1ª instalação automática (e wake offline após reboot, caso não use Boot Automático).
+2. **Executável Desktop das [Releases](https://github.com/londresarthur/nx620v-suite/releases/latest):** binário único (`NX620v-Suite-Windows-x64.exe` / `arm64.exe`, `NX620v-Suite-macOS-*` ou `NX620v-Suite-Linux-*`) que faz a 1ª instalação automática — e é o mesmo arquivo usado como gatilho offline após reboot, caso não use Boot Automático.
 3. **App Android Thin-Client (opcional — `android/`):** interface nativa Jetpack Compose + Material 3 sobre `https://192.168.1.1:8620` (com *TOFU cert pinning* e instalação inicial / gatilho offline em 1 toque pela LAN sem precisar de PC).
 4. **Boot Automático sob CGNAT (opcional — `nx-acs`):** desperta o modem sozinho após qualquer reboot, dispensando completamente os apps de PC/Android depois da 1ª instalação; veja [`docs/how-to/servidor-nx-acs-self-hosted.md`](../how-to/servidor-nx-acs-self-hosted.md).
 
@@ -27,7 +27,7 @@ Você **não precisa** de Python nem de script separado para instalar o `nx-rout
 ## 2. Uso diário e atualizações standalone do `nx-router`
 
 - **100% pelo navegador:** após a instalação inicial, basta abrir `http://192.168.1.1:8620` no celular ou PC — **não é necessário abrir nenhum app no PC ou Android** enquanto o `nx-router` estiver ativo (e, com o Boot Automático configurado, eles se tornam totalmente desnecessários após a 1ª execução).
-- **Re-acordar no modo offline (sem Boot Automático):** caso o NX620v reinicie, basta executar o launcher no PC (`nx-wake`) ou tocar em **Acordar pela LAN** no app Android (~4,7 s), ou rodar `./nx-wake --watch` como sentinela na LAN.
+- **Re-acordar no modo offline (sem Boot Automático):** caso o NX620v reinicie, basta abrir novamente o **mesmo executável das Releases** (`NX620v-Suite-Windows-x64.exe` / `macOS` / `Linux`) ou tocar em **Acordar pela LAN** no app Android (~4,7 s). Também é possível rodar com `--watch` para vigiar e re-acordar automaticamente na LAN.
 - **Atualizações standalone pelo próprio roteador:** o `nx-router` verifica novas releases no GitHub periodicamente e notifica no painel Web (**Configurações → Atualizações do painel**) e no app Android (**Aplicativo → Painel no Roteador**). Você pode atualizar em 1 clique (com verificação SHA-256, guarda de operações ativas e backup automático para rollback) ou ligar **Aplicar atualizações automaticamente** (desligado por padrão).
 
 ## 3. Conferir telemetria na Visão Geral

@@ -1,11 +1,11 @@
 > [!NOTE]
-> **Arquitetura 100% Embarcada no NX620v — uso completo pelo navegador (apps opcionais):** o servidor **[`nx-router`](nx-router/README.md)** roda **exclusivamente dentro do NX620v** (`/data/nx-router/`, binário único Go ARM64 baseado e creditado no porte GPL-3.0 de [`diogosilvan/nx620v-suite`](https://github.com/diogosilvan/nx620v-suite)). Tanto os executáveis desktop (**Windows/macOS/Linux**, [`nx-wake`](nx-wake/README.md)) quanto o **app Android** (`android/`) servem apenas para a **instalação inicial** (e para acordar o modem após reboot no modo 100% offline) — com o Boot Automático ([`nx-acs`](nx-acs/README.md)) ativo, eles tornam-se **totalmente desnecessários após a 1ª execução** e todo o uso diário (inclusive atualizações) ocorre direto no navegador responsivo em `http://192.168.1.1:8620` (Android, iPhone/iOS ou PC). Detalhes em [`docs/explanation/arquitetura-nx-router-e-acs.md`](docs/explanation/arquitetura-nx-router-e-acs.md).
+> **Arquitetura 100% Embarcada no NX620v — uso completo pelo navegador (apps opcionais):** o servidor **[`nx-router`](nx-router/README.md)** roda **exclusivamente dentro do NX620v** (`/data/nx-router/`, binário único Go ARM64 baseado e creditado no porte GPL-3.0 de [`diogosilvan/nx620v-suite`](https://github.com/diogosilvan/nx620v-suite)). Tanto o executável desktop fornecido nas **[Releases](https://github.com/londresarthur/nx620v-suite/releases/latest)** (`NX620v-Suite-Windows/macOS/Linux`) quanto o **app Android** servem apenas para a **instalação inicial** — e o mesmo executável serve de gatilho caso o modem reinicie no modo 100% offline. Com o Boot Automático ([`nx-acs`](nx-acs/README.md)) ativo, ambos tornam-se **totalmente desnecessários após a 1ª execução** e todo o uso diário (inclusive atualizações) ocorre direto no navegador responsivo em `http://192.168.1.1:8620` (Android, iPhone/iOS ou PC). Detalhes em [`docs/explanation/arquitetura-nx-router-e-acs.md`](docs/explanation/arquitetura-nx-router-e-acs.md).
 
 # nx620v-suite
 
 Suíte embarcada em Go, aplicativo Android cliente leve e CLI para controle de rádio, telemetria, Wi-Fi 6 (160 MHz E0), refrigeração, Speedtest, NetLoad, Mapa Anatel e acesso root no roteador **TP-Link NX620v** (plataforma MediaTek MT6890/T750 + módulo Quectel RG500L-EU + dois rádios MediaTek MT7915).
 
-O firmware original (BBA 3.0) esconde ou limita boa parte do que o hardware entrega: o cell lock 4G pela interface web exige PCI obrigatório, o Wi-Fi 5 GHz fica travado em 80 MHz apesar do MT7915 suportar 160 MHz, a ventoinha interna só dispara em temperaturas altas e o baseband não expõe telemetria fina de cadeias RX, CA, AMBR ou eventos `ubus`. Este projeto roda o servidor completo em um **binário Go único (`nx-router`) direto na partição `/data` do NX620v**, acompanhado pelo gatilho offline ultraleve **`nx-wake`** (Windows/macOS/Linux, só acorda o modem e abre o navegador), pelo servidor PQC opcional **`nx-acs`** (boot autônomo sob CGNAT), pelo **app Android Thin-Client puro** (`android/`) e pela **CLI sem dependências externas** (`cli/`).
+O firmware original (BBA 3.0) esconde ou limita boa parte do que o hardware entrega: o cell lock 4G pela interface web exige PCI obrigatório, o Wi-Fi 5 GHz fica travado em 80 MHz apesar do MT7915 suportar 160 MHz, a ventoinha interna só dispara em temperaturas altas e o baseband não expõe telemetria fina de cadeias RX, CA, AMBR ou eventos `ubus`. Este projeto roda o servidor completo em um **binário Go único (`nx-router`) direto na partição `/data` do NX620v**, acompanhado pelo executável multiplataforma nas **[Releases](https://github.com/londresarthur/nx620v-suite/releases/latest)** (`NX620v-Suite-Windows/macOS/Linux`, que faz a instalação inicial e o gatilho offline em um único arquivo), pelo servidor PQC opcional **`nx-acs`** (boot autônomo sob CGNAT), pelo **app Android opcional** (`android/`) e pela **CLI sem dependências externas** (`cli/`).
 
 ## O que funciona hoje
 
@@ -41,17 +41,17 @@ O firmware original (BBA 3.0) esconde ou limita boa parte do que o hardware entr
 ```text
 nx620v-suite/
 ├── nx-router/          # Servidor único Go ARM64 embarcado no NX620v (/data/nx-router/)
-├── nx-wake/            # Gatilho offline ultraleve para PC (Windows/macOS/Linux: instala/acorda e abre o navegador)
+├── nx-wake/            # Código-fonte do executável desktop das Releases (NX620v-Suite-Windows/macOS/Linux)
 ├── nx-acs/             # Servidor opcional trigger-only PQC Zero-Trust (nx-edge DMZ + nx-core cofre + nx-admin)
-├── android/            # App Android nativo Jetpack Compose + M3 (thin-client puro HTTPS/WS + bootstrap offline/ACS)
+├── android/            # App Android nativo Jetpack Compose + M3 (opcional: thin-client HTTPS/WS + bootstrap LAN)
 ├── web/                # Frontend React/TypeScript/MUI M3 (bundle estático em web/static/ embutido no nx-router)
 ├── pages/              # Portal estático zero-backend no GitHub Pages (links clicáveis de convite #t=...)
 ├── cli/                # Suíte CLI Python opcional (stdlib pura, sem dependências externas)
 ├── tools/              # Ferramentas C/kernel (nx_netload, nx_speedd, nx_precal_kmod, wifi_bench)
 ├── docs/               # Documentação organizada em Diátaxis
-├── iniciar-suite.bat   # Atalho Windows que aciona NX620v-Suite (nx-wake) e abre http://192.168.1.1:8620
+├── iniciar-suite.bat   # Atalho Windows para executar o NX620v-Suite e abrir http://192.168.1.1:8620
 ├── CHANGELOG.md        # Histórico detalhado de alterações por versão
-├── .env.example        # Modelo opcional para uso com cli/ ou nx-wake (credenciais nunca vão pro Git)
+├── .env.example        # Modelo opcional para uso com cli/ ou executável desktop (credenciais nunca vão pro Git)
 └── LICENSE             # GNU GPL-3.0
 ```
 
