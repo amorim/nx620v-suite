@@ -31,6 +31,7 @@ type CoreApp struct {
 	publicGW        string
 	serverID        string
 	enrollPublicURL string
+	inviteBaseURL   string
 	adminToken      string
 
 	metaMu         sync.RWMutex
@@ -295,6 +296,31 @@ func (a *CoreApp) InternalHandler() http.Handler {
 		writeJSON(w, 200, map[string]any{"ok": true, "revoked": dev.UID})
 	}))
 
+	// Self-repair: enrolled router notifies a changed br0 LAN IP over its existing IPSec tunnel
+	mux.HandleFunc("POST /core/update-lan-ip", a.verifyEdge(func(w http.ResponseWriter, r *http.Request, body []byte) {
+		var req pqc.UpdateLanIPReq
+		if err := pqc.DecodeStrictJSON(bytes.NewReader(body), 2<<10, &req); err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+		dev, err := a.store.VerifyRevokeToken(req.DeviceUID, req.RevokeToken)
+		if err != nil {
+			writeJSON(w, 403, map[string]any{"error": err.Error()})
+			return
+		}
+		newIP := strings.TrimSpace(req.NewLanIP)
+		if err := a.store.UpdateDeviceLanIP(dev.UID, newIP); err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+		// Reply 200 FIRST so the HTTP response cleanly crosses the old IPSec SA before edge swaps remote_ts!
+		writeJSON(w, 200, map[string]any{"ok": true, "uid": dev.UID, "router_lan_ip": newIP})
+		go func() {
+			time.Sleep(1500 * time.Millisecond)
+			a.syncEdgeAsync()
+		}()
+	}))
+
 	return mux
 }
 
@@ -527,13 +553,20 @@ func (a *CoreApp) AdminHandler() http.Handler {
 			Label:       inv.Label,
 		}
 		ticket, _ := pqc.EncodeInviteTicket(ticketObj)
-		enrollLink := "http://192.168.1.1:8620/#/enroll?t=" + url.QueryEscape(ticket)
+		lanEnrollLink := "http://192.168.1.1:8620/enroll?t=" + url.QueryEscape(ticket)
+		appEnrollLink := "nx620v://enroll?t=" + url.QueryEscape(ticket)
+		enrollLink := lanEnrollLink
+		if base := strings.TrimSpace(a.inviteBaseURL); base != "" && !strings.EqualFold(base, "local") {
+			enrollLink = strings.TrimRight(base, "/") + "/#t=" + url.QueryEscape(ticket)
+		}
 		writeJSON(w, 200, map[string]any{
-			"invite_code":   code,
-			"invite":        inv,
-			"ticket":        ticket,
-			"enroll_link":   enrollLink,
-			"enroll_window": a.currentEnrollWindow(),
+			"invite_code":     code,
+			"invite":          inv,
+			"ticket":          ticket,
+			"enroll_link":     enrollLink,
+			"lan_enroll_link": lanEnrollLink,
+			"app_enroll_link": appEnrollLink,
+			"enroll_window":   a.currentEnrollWindow(),
 		})
 	}))
 
@@ -553,6 +586,28 @@ func (a *CoreApp) AdminHandler() http.Handler {
 			"revoked_id":    id,
 			"enroll_window": a.currentEnrollWindow(),
 		})
+	}))
+
+	mux.HandleFunc("POST /api/invites/{id}/delete", auth(func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": "invalid invite id"})
+			return
+		}
+		if err := a.store.DeleteInvite(id); err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "deleted_id": id})
+	}))
+
+	mux.HandleFunc("POST /api/invites/purge", auth(func(w http.ResponseWriter, r *http.Request) {
+		n, err := a.store.PurgeInactiveInvites()
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "deleted": n})
 	}))
 
 	mux.HandleFunc("POST /api/devices/{uid}/trigger", auth(func(w http.ResponseWriter, r *http.Request) {

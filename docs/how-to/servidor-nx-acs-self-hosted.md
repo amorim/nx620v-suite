@@ -284,9 +284,7 @@ sudo -u nxcore env $(sudo grep -v '^#' /etc/nx-core/env | xargs) \
   /usr/local/bin/nx-core device export-json --uid <UID> --out casa.nxacs.json
 ```
 
-Aplique o `.nxacs.json` no NX620v conectado à LAN (`192.168.1.1`) por **qualquer um** dos dois métodos:
-- **Pelo app Android:** abra *Conexão do Roteador → Importar `.nxacs.json`* (sem precisar de PC).
-- **Pelo PC:** `python nx-acs/provision_router.py casa.nxacs.json`.
+Aplique o `.nxacs.json` no NX620v conectado à LAN (`192.168.1.1`) pelo **app Android** (*Conexão do Roteador → Importar `.nxacs.json`*), ou prefira o fluxo recomendado de **convite 1-clique HPKE** via `nx-admin` abaixo (sem precisar exportar arquivos manualmente).
 
 ### Operação Diária, Convites HPKE e Auditoria
 ```sh
@@ -307,7 +305,7 @@ sudo -u nxcore env $(sudo grep -v '^#' /etc/nx-core/env | xargs) \
 
 ## 9. Painel Web de Administração Isolado (`nx-admin` · Somente WireGuard)
 
-Para administrar dispositivos, pausar/reativar acessos, verificar a cadeia `SHA3-256` e gerar **links clicáveis de convite HPKE** (`http://192.168.1.1:8620/#/enroll?t=nxinv1....`) pelo navegador sem nunca expor nada na internet pública, implante o binário separado **`nx-admin`** sob usuário próprio sem acesso ao SQLite nem à KEK:
+Para administrar dispositivos, pausar/reativar acessos, verificar a cadeia `SHA3-256`, apagar convites antigos e gerar **links universais clicáveis de convite HPKE** (`https://<usuario>.github.io/nx620v-suite/enroll/#t=nxinv1....`, customizável via `NX_CORE_INVITE_BASE_URL` ou `local` para `http://192.168.1.1:8620/enroll?t=...`) pelo navegador sem nunca expor nada na internet pública, implante o binário separado **`nx-admin`** sob usuário próprio sem acesso ao SQLite nem à KEK:
 
 1. Gere um token Bearer compartilhado (`nx-core` ↔ `nx-admin`) e o hash PBKDF2 da senha de login web:
    ```sh
@@ -329,4 +327,5 @@ Para administrar dispositivos, pausar/reativar acessos, verificar a cadeia `SHA3
    NX_ADMIN_PASSWORD_HASH_FILE=/etc/nx-admin/password.hash
    ```
 3. Instale `nx-acs/deploy/nx-admin.service`, libere `7560/tcp` no firewall **exclusivamente para o seu peer WireGuard pessoal** (ex.: `10.14.0.2/32`, bloqueando `10.14.0.10` / `nx-edge`) e acesse `http://10.14.0.1:7560` com o túnel WireGuard ativo.
-4. Ao clicar em **Gerar Convite**, o `nx-admin` abre automaticamente a janela TLS 1.3 no `nx-edge` e exibe o link clicável (`http://192.168.1.1:8620/#/enroll?t=nxinv1....`) e o token compacto com pinagem dupla (`cert_sha256` + `mldsa_sha256`). Quando o convidado clica conectado à LAN do NX620v dele, a suíte embarcada cifra a senha `/superadmin` localmente com HPKE pós-quântico, aplica IPSec/TR-069 e salva o *Kill Switch*. Assim que o convite é usado ou expira, a porta `8443` fecha automaticamente de volta para Black-Hole (0 bytes).
+4. Ao clicar em **Gerar Convite**, o `nx-admin` abre automaticamente a janela TLS 1.3 no `nx-edge` e exibe o link universal clicável (`https://<usuario>.github.io/nx620v-suite/enroll/#t=nxinv1....` — clicável no WhatsApp/Telegram com o ticket mantido 100% local no fragmento `#t=`), o link direto LAN (`/enroll?t=...`), o link direto do App Android (`nx620v://enroll?t=...`) e o token compacto com pinagem dupla (`cert_sha256` + `mldsa_sha256`). Quando o convidado abre conectado à LAN do NX620v dele, a suíte embarcada cifra a senha Superadmin localmente com HPKE pós-quântico, aplica IPSec/TR-069 e salva o *Kill Switch*. Assim que o convite é usado ou expira, a porta `8443` fecha automaticamente de volta para Black-Hole (0 bytes).
+5. **Auto-reparo de mudança de IP LAN:** se o proprietário alterar o IP LAN do NX620v depois do cadastro, o `nx-router` detecta a mudança em `br0` e sincroniza automaticamente `nx-core`, `nx-edge` e `DEV2_IPSEC_CFG` via `POST /v1/update-lan-ip` pelo próprio túnel IPSec (`:7547`), mantendo a porta `8443` fechada.

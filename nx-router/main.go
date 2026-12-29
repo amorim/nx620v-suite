@@ -342,6 +342,7 @@ func run(st *Store, sh Runner) error {
 	}
 	srv.checkBoot()
 	go srv.updater.StartLoop(ctx)
+	go srv.watchACSLanIP(ctx)
 	go srv.Loop(ctx.Done())
 	select {
 	case <-ctx.Done():

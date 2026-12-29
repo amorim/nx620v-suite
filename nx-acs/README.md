@@ -39,6 +39,7 @@ go test -v -count=1 ./...
 
 # Escolha GOARCH=amd64 ou GOARCH=arm64 conforme cada instância
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o dist/nx-core ./cmd/nx-core
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o dist/nx-admin ./cmd/nx-admin
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o dist/nx-edge ./cmd/nx-edge
 ```
 

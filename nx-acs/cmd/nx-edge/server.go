@@ -273,6 +273,36 @@ func (e *EdgeApp) CWMPHandler() http.Handler {
 		w.WriteHeader(code)
 		_, _ = w.Write(respBody)
 	})
+	mux.HandleFunc("POST /v1/update-lan-ip", func(w http.ResponseWriter, r *http.Request) {
+		localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+		mgmtIP := ""
+		if ta, ok := localAddr.(*net.TCPAddr); ok && ta.IP != nil {
+			mgmtIP = ta.IP.String()
+		}
+		peer, ok := e.ipsec.LookupByMgmtIP(mgmtIP)
+		if !ok {
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		var req pqc.UpdateLanIPReq
+		if err := pqc.DecodeStrictJSON(r.Body, 2<<10, &req); err != nil {
+			http.Error(w, `{"error":"invalid request"}`, http.StatusBadRequest)
+			return
+		}
+		if req.DeviceUID != peer.UID {
+			http.Error(w, `{"error":"uid mismatch"}`, http.StatusForbidden)
+			return
+		}
+		raw, _ := json.Marshal(req)
+		code, respBody, err := e.core.doFailover(r.Context(), http.MethodPost, "/core/update-lan-ip", raw)
+		if err != nil {
+			http.Error(w, `{"error":"core unavailable"}`, http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_, _ = w.Write(respBody)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -362,6 +392,22 @@ func (e *EdgeApp) PublicEnrollHandler() http.Handler {
 		}
 		raw, _ := json.Marshal(req)
 		code, respBody, err := e.core.doFailover(r.Context(), http.MethodPost, "/core/revoke", raw)
+		if err != nil {
+			http.Error(w, `{"error":"core unavailable"}`, http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_, _ = w.Write(respBody)
+	}))
+	mux.HandleFunc("POST /v1/update-lan-ip", limit(func(w http.ResponseWriter, r *http.Request) {
+		var req pqc.UpdateLanIPReq
+		if err := pqc.DecodeStrictJSON(r.Body, 2<<10, &req); err != nil {
+			http.Error(w, `{"error":"invalid request"}`, http.StatusBadRequest)
+			return
+		}
+		raw, _ := json.Marshal(req)
+		code, respBody, err := e.core.doFailover(r.Context(), http.MethodPost, "/core/update-lan-ip", raw)
 		if err != nil {
 			http.Error(w, `{"error":"core unavailable"}`, http.StatusBadGateway)
 			return

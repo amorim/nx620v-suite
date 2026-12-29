@@ -123,6 +123,9 @@ func ensureXFRM(parent string, d pqc.PeerSpec) error {
 			return fmt.Errorf("ip rule add %s: %v (%s)", d.MgmtIP, err, out)
 		}
 	}
+	if existing, err := runCmd("ip", "route", "show", "table", table); err == nil && existing != "" && !strings.HasPrefix(existing, d.RouterLanIP+" ") {
+		_, _ = runCmd("ip", "route", "flush", "table", table)
+	}
 	if out, err := runCmd("ip", "route", "replace", d.RouterLanIP+"/32", "dev", ifName, "src", d.MgmtIP, "table", table); err != nil {
 		return fmt.Errorf("ip route replace table %s: %v (%s)", table, err, out)
 	}

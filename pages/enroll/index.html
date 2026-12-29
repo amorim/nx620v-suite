@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:;">
+  <title>Ativar Boot Automático · NX620v Suite</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0f1216; --card: #171c22; --card2: #11161b; --border: #27303b;
+      --text: #e8eef5; --muted: #9aa7b8; --accent: #4c9aff; --accent-fg: #071324;
+      --ok: #2ecc71; --ok-bg: rgba(46,204,113,.13); --err: #ff6b6b; --err-bg: rgba(255,107,107,.13);
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f3f6fa; --card: #ffffff; --card2: #f7f9fc; --border: #d9e1eb;
+        --text: #141920; --muted: #5a6778; --accent: #1a66d9; --accent-fg: #ffffff;
+        --ok: #1b8a4b; --ok-bg: rgba(27,138,75,.11); --err: #c9302c; --err-bg: rgba(201,48,44,.11);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 18px;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text);
+    }
+    .card {
+      width: 100%; max-width: 480px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 20px; padding: 24px; display: flex; flex-direction: column; gap: 16px;
+      box-shadow: 0 12px 32px rgba(0,0,0,.22);
+    }
+    .hdr { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 44px; height: 44px; border-radius: 13px; flex-shrink: 0;
+      display: grid; place-items: center; font-weight: 800; font-size: 1rem;
+      background: linear-gradient(135deg, #2563eb, #06b6d4); color: #fff;
+    }
+    h1 { margin: 0; font-size: 1.2rem; line-height: 1.25; }
+    .sub { font-size: .85rem; color: var(--muted); margin-top: 2px; }
+    .meta {
+      background: var(--card2); border: 1px solid var(--border); border-radius: 14px;
+      padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; font-size: .88rem;
+    }
+    .meta-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .pill {
+      display: inline-block; padding: 3px 10px; border-radius: 999px;
+      font-size: .76rem; font-weight: 700; letter-spacing: .01em;
+    }
+    .pill.ok { background: var(--ok-bg); color: var(--ok); }
+    .pill.err { background: var(--err-bg); color: var(--err); }
+    .note { font-size: .84rem; color: var(--muted); line-height: 1.48; margin: 0; }
+    .actions { display: flex; flex-direction: column; gap: 10px; }
+    .btn {
+      display: flex; align-items: center; justify-content: center; gap: 8px;
+      width: 100%; padding: 13px 16px; border-radius: 13px; border: 1px solid transparent;
+      font-size: .95rem; font-weight: 700; text-decoration: none; cursor: pointer;
+      text-align: center; transition: opacity .15s;
+    }
+    .btn:active { opacity: .82; }
+    .btn.primary { background: var(--accent); color: var(--accent-fg); }
+    .btn.secondary { background: var(--card2); color: var(--text); border-color: var(--border); }
+    .btn.disabled { opacity: .45; pointer-events: none; }
+    .ip-box {
+      background: var(--card2); border: 1px solid var(--border); border-radius: 14px;
+      padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+    }
+    label { font-size: .8rem; color: var(--muted); font-weight: 600; }
+    input {
+      width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--card); color: var(--text); font-size: .92rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    details {
+      border-top: 1px solid var(--border); padding-top: 12px; font-size: .84rem; color: var(--muted);
+    }
+    summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    .token-box {
+      margin-top: 8px; padding: 10px; border-radius: 10px; background: var(--card2);
+      border: 1px solid var(--border); word-break: break-all; font-size: .76rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text);
+    }
+    .copy-btn {
+      margin-top: 8px; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--card2); color: var(--text); font-weight: 600; font-size: .82rem; cursor: pointer;
+    }
+    .hide { display: none !important; }
+    .toast {
+      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+      background: #1f2937; color: #f8fafc; padding: 9px 15px; border-radius: 10px;
+      font-size: .85rem; box-shadow: 0 8px 24px rgba(0,0,0,.35); display: none;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="hdr">
+      <div class="logo">NX</div>
+      <div>
+        <h1>Ativar Boot Automático</h1>
+        <div class="sub">NX620v Suite · Convite Zero-Knowledge</div>
+      </div>
+    </div>
+
+    <div id="missingBox" class="meta hide">
+      <span class="pill err">Convite ausente ou inválido</span>
+      <p class="note">Cole um token <span style="font-family:monospace">nxinv1.</span> abaixo ou abra o link completo enviado pelo administrador.</p>
+      <input id="manualTicket" placeholder="nxinv1....">
+      <button class="btn primary" id="manualApplyBtn" type="button">Carregar convite</button>
+    </div>
+
+    <div id="validBox" class="hide" style="display:flex;flex-direction:column;gap:14px">
+      <div class="meta">
+        <div class="meta-row">
+          <strong id="invLabel">NX620v</strong>
+          <span id="invStatus" class="pill ok">Convite válido</span>
+        </div>
+        <div class="note" id="invExp"></div>
+      </div>
+
+      <p class="note">
+        Conecte-se ao Wi-Fi ou cabo do seu <strong>NX620v</strong> e escolha como ativar.
+        O convite permanece apenas no seu navegador e a senha do roteador é cifrada localmente com HPKE pós-quântico no próprio NX620v.
+      </p>
+
+      <div class="actions">
+        <a id="appBtn" class="btn primary" href="#">Abrir no App NX620v Suite (Android)</a>
+        <a id="webBtn" class="btn secondary" href="#">Abrir no Painel Web do NX620v</a>
+      </div>
+
+      <div class="ip-box">
+        <label for="routerIp">IP do NX620v na LAN (para o Painel Web)</label>
+        <input id="routerIp" value="192.168.1.1" inputmode="decimal" autocomplete="off" spellcheck="false">
+        <div class="note">Padrão de fábrica: <code>192.168.1.1</code>. Se você alterou o IP do roteador, ajuste aqui antes de abrir no Painel Web (o App Android detecta o gateway automaticamente).</div>
+      </div>
+
+      <details>
+        <summary>Copiar token manualmente (nxinv1.)</summary>
+        <div class="token-box" id="tokenText"></div>
+        <button class="copy-btn" id="copyTokenBtn" type="button">Copiar token</button>
+      </details>
+    </div>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    (function () {
+      const PREFIX = 'nxinv1.';
+      const IP_KEY = 'nx620v_enroll_lan_ip';
+      const HOST_RE = /^[A-Za-z0-9.-]{1,128}$/;
+
+      function toast(msg) {
+        const el = document.getElementById('toast');
+        el.textContent = msg;
+        el.style.display = 'block';
+        clearTimeout(el._t);
+        el._t = setTimeout(() => { el.style.display = 'none'; }, 3200);
+      }
+
+      function extractTicket(raw) {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        if (s.startsWith(PREFIX)) return s.split(/[&#\s]/)[0];
+        const idx = s.indexOf(PREFIX);
+        if (idx < 0) return '';
+        const part = s.slice(idx).split(/[&#\s]/)[0];
+        try { return decodeURIComponent(part); } catch { return part; }
+      }
+
+      function decodeTicket(ticket) {
+        try {
+          let b64 = ticket.slice(PREFIX.length).replace(/-/g, '+').replace(/_/g, '/');
+          while (b64.length % 4) b64 += '=';
+          const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+          return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+        } catch {
+          return null;
+        }
+      }
+
+      function sanitizeHost(v) {
+        const s = String(v || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').replace(/:.*$/, '');
+        return HOST_RE.test(s) ? s : '192.168.1.1';
+      }
+
+      const isAndroid = /Android/i.test(navigator.userAgent || '');
+      const ipInput = document.getElementById('routerIp');
+      const savedIp = (() => { try { return localStorage.getItem(IP_KEY) || ''; } catch { return ''; } })();
+      if (savedIp && HOST_RE.test(savedIp)) ipInput.value = savedIp;
+
+      let activeTicket = '';
+
+      function updateLinks() {
+        const host = sanitizeHost(ipInput.value);
+        const enc = encodeURIComponent(activeTicket);
+        const appBtn = document.getElementById('appBtn');
+        const webBtn = document.getElementById('webBtn');
+
+        // Custom scheme works across Chrome, Firefox, Samsung Internet and Edge on Android.
+        // Do not force host in the app link if user left default so Android auto-detects Wi-Fi gateway.
+        const appUrl = host && host !== '192.168.1.1'
+          ? `nx620v://enroll?t=${enc}&host=${encodeURIComponent(host)}`
+          : `nx620v://enroll?t=${enc}`;
+        appBtn.href = appUrl;
+        webBtn.href = `http://${host}:8620/enroll?t=${enc}`;
+
+        if (!isAndroid) {
+          appBtn.classList.remove('primary');
+          appBtn.classList.add('secondary');
+          webBtn.classList.remove('secondary');
+          webBtn.classList.add('primary');
+        }
+      }
+
+      function renderTicket(ticket) {
+        const clean = extractTicket(ticket);
+        const meta = clean ? decodeTicket(clean) : null;
+        const missing = document.getElementById('missingBox');
+        const valid = document.getElementById('validBox');
+
+        if (!clean || !meta || meta.v !== 2 || !meta.code) {
+          missing.classList.remove('hide');
+          valid.classList.add('hide');
+          return;
+        }
+
+        activeTicket = clean;
+        missing.classList.add('hide');
+        valid.classList.remove('hide');
+
+        document.getElementById('invLabel').textContent = meta.label || 'NX620v';
+        document.getElementById('tokenText').textContent = clean;
+
+        const statusEl = document.getElementById('invStatus');
+        const expEl = document.getElementById('invExp');
+        let expired = false;
+        if (meta.exp) {
+          const dt = new Date(meta.exp);
+          if (!isNaN(dt.getTime())) {
+            expired = dt.getTime() < Date.now();
+            expEl.textContent = (expired ? 'Convite expirou em: ' : 'Convite válido até: ') + dt.toLocaleString();
+          } else {
+            expEl.textContent = 'Convite válido até: ' + meta.exp;
+          }
+        }
+        statusEl.className = 'pill ' + (expired ? 'err' : 'ok');
+        statusEl.textContent = expired ? 'Convite expirado' : 'Convite válido';
+        document.getElementById('appBtn').classList.toggle('disabled', expired);
+        document.getElementById('webBtn').classList.toggle('disabled', expired);
+
+        updateLinks();
+      }
+
+      ipInput.addEventListener('input', () => {
+        const h = sanitizeHost(ipInput.value);
+        try { localStorage.setItem(IP_KEY, h); } catch {}
+        if (activeTicket) updateLinks();
+      });
+
+      document.getElementById('manualApplyBtn').addEventListener('click', () => {
+        const t = extractTicket(document.getElementById('manualTicket').value);
+        if (!t) {
+          toast('Token inválido (esperado nxinv1.)');
+          return;
+        }
+        window.location.hash = 't=' + encodeURIComponent(t);
+        renderTicket(t);
+      });
+
+      document.getElementById('copyTokenBtn').addEventListener('click', async () => {
+        if (!activeTicket) return;
+        if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+          try { await navigator.clipboard.writeText(activeTicket); toast('Token copiado!'); return; } catch {}
+        }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = activeTicket;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed'; ta.style.top = '-9999px';
+          document.body.appendChild(ta);
+          ta.select(); ta.setSelectionRange(0, activeTicket.length);
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          toast(ok ? 'Token copiado!' : 'Selecione e copie manualmente');
+        } catch {
+          toast('Selecione e copie manualmente');
+        }
+      });
+
+      // Prefer fragment (#t=...) so tickets never leave the browser; accept ?t=... as fallback and clean it to #.
+      const fromHash = extractTicket(window.location.hash);
+      const fromSearch = extractTicket(window.location.search);
+      if (!fromHash && fromSearch) {
+        try { window.history.replaceState(null, '', window.location.pathname + '#t=' + encodeURIComponent(fromSearch)); } catch {}
+      }
+      renderTicket(fromHash || fromSearch);
+      window.addEventListener('hashchange', () => renderTicket(extractTicket(window.location.hash)));
+    })();
+  </script>
+</body>
+</html>

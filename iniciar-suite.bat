@@ -3,9 +3,13 @@ setlocal
 cd /d "%~dp0"
 title NX620v Suite
 
-set "ARCH=amd64"
-if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "ARCH=arm64"
-set "BIN=%~dp0nx-wake\dist\windows-%ARCH%\nx-wake.exe"
+set "GOARCH=amd64"
+set "LABEL=x64"
+if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" (
+    set "GOARCH=arm64"
+    set "LABEL=arm64"
+)
+set "BIN=%~dp0nx-wake\dist\NX620v-Suite-Windows-%LABEL%.exe"
 
 if not exist "%BIN%" (
     where go >nul 2>&1
@@ -14,20 +18,19 @@ if not exist "%BIN%" (
             set "GO_BIN=%LOCALAPPDATA%\Programs\go\bin\go.exe"
         ) else (
             echo [ERRO] Binario "%BIN%" nao encontrado e Go nao esta instalado.
-            echo Baixe NX620v-Suite-Windows-x64.exe nas Releases do GitHub ou instale Go 1.25+.
+            echo Baixe NX620v-Suite-Windows-%LABEL%.exe nas Releases do GitHub ou instale Go 1.27+.
             pause
             exit /b 1
         )
     ) else (
         set "GO_BIN=go"
     )
-    echo Compilando NX620v Suite Launcher para Windows (%ARCH%)...
+    echo Compilando NX620v Suite Launcher para Windows (%LABEL%)...
     pushd "%~dp0nx-wake"
-    if not exist "dist\windows-%ARCH%" mkdir "dist\windows-%ARCH%"
+    if not exist "dist" mkdir "dist"
     set "CGO_ENABLED=0"
     set "GOOS=windows"
-    set "GOARCH=%ARCH%"
-    "%GO_BIN%" build -trimpath -buildvcs=false -ldflags="-s -w" -o "dist\windows-%ARCH%\nx-wake.exe" .
+    "%GO_BIN%" build -trimpath -buildvcs=false -ldflags="-s -w" -o "dist\NX620v-Suite-Windows-%LABEL%.exe" .
     if errorlevel 1 (
         popd
         pause

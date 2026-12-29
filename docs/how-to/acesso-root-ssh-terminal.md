@@ -14,9 +14,7 @@ O shell embarcado é o **BusyBox `ash` (`/bin/sh`)**, não GNU `bash`.
 2. Abra a aba **Engenharia**.
 3. No card **Terminal Root SSH**, clique em **Conectar**.
 
-O terminal usa `xterm.js` no navegador conectado ao WebSocket `/ws/terminal`, que abre um shell root (`open_session()` + `invoke_shell()` sem `get_pty()`) via Paramiko no backend — evitando o wrapper de login/rate-limit que o Dropbear da TP-Link aciona quando recebe `pty-req`. O serviço entrega cores ANSI, edição de linha, histórico nas setas, `Ctrl+C`, `Ctrl+L`, prompt `root@NX620v:/#` e comandos contínuos (`dmesg`, `ubus listen`, `ping`).
-
-Se o Dropbear estiver desligado (por exemplo, logo após um reboot do roteador), o backend tenta reabilitá-lo automaticamente via `/superadmin` antes de abrir a sessão SSH interativa.
+O terminal usa `xterm.js` no navegador conectado ao WebSocket `/ws/terminal` do `nx-router`, que executa o shell root local (`BusyBox ash` em `/bin/sh`) diretamente dentro do NX620v — sem precisar de SSH intermediário. O serviço entrega cores ANSI, edição de linha, histórico nas setas, `Ctrl+C`, `Ctrl+L`, prompt `root@NX620v:/#` e comandos contínuos (`dmesg`, `ubus listen`, `ping`).
 
 ## 2. Conectando pelo seu próprio terminal (OpenSSH)
 

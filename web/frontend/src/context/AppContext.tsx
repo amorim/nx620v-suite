@@ -645,8 +645,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setEnrollTicketInitial(m[1]);
         }
         setEnrollOpen(true);
-        if (window.location.hash.includes('enroll')) {
-          window.history.replaceState(null, '', window.location.pathname);
+        if (window.location.pathname === '/enroll' || window.location.hash.includes('enroll')) {
+          window.history.replaceState(null, '', '/');
         }
       }
     };

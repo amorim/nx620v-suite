@@ -108,17 +108,29 @@
           <strong>Convite gerado com sucesso</strong>
           <span class="pill ok" id="invExpTag"></span>
         </div>
-        <div class="muted" style="margin-top:8px">Link clicável para enviar ao amigo (abrir conectado ao Wi-Fi/LAN do NX620v):</div>
-        <div class="codebox" id="invLinkBox"></div>
+        <div class="muted" style="margin-top:8px">Link universal (clicável no WhatsApp, Telegram, celular e PC — o ticket fica apenas no fragmento <span class="mono">#t=</span>):</div>
+        <div class="codebox"><a id="invLinkBox" href="#" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none"></a></div>
         <div class="row">
-          <button class="primary" onclick="copyText('invLinkBox')">Copiar Link</button>
-          <button onclick="copyText('invTicketBox')">Copiar Token (IP customizado / Android)</button>
+          <button class="primary" onclick="copyText('invLinkBox')">Copiar Link Universal</button>
+          <button onclick="copyText('invLanLinkBox')">Copiar Link LAN direto</button>
+          <button onclick="copyText('invAppLinkBox')">Copiar Link App (nx620v://)</button>
+          <button onclick="copyText('invTicketBox')">Copiar Token</button>
         </div>
-        <div class="muted" style="margin-top:10px">Token compacto (<span class="mono">nxinv1.</span>):</div>
-        <div class="codebox" id="invTicketBox"></div>
+        <details style="margin-top:10px">
+          <summary style="cursor:pointer;color:var(--muted);font-size:.86rem">Ver links diretos e token compacto (<span class="mono">nxinv1.</span>)</summary>
+          <div class="muted" style="margin-top:8px">Link LAN direto:</div>
+          <div class="codebox"><a id="invLanLinkBox" href="#" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none"></a></div>
+          <div class="muted" style="margin-top:8px">Link direto do App Android:</div>
+          <div class="codebox"><a id="invAppLinkBox" href="#" style="color:var(--accent);text-decoration:none"></a></div>
+          <div class="muted" style="margin-top:8px">Token (<span class="mono">nxinv1.</span>):</div>
+          <div class="codebox" id="invTicketBox"></div>
+        </details>
       </div>
 
-      <h3 style="margin:20px 0 10px">Convites Emitidos</h3>
+      <div class="row" style="justify-content:space-between;margin:20px 0 10px">
+        <h3 style="margin:0">Convites Emitidos</h3>
+        <button id="purgeInvBtn" class="hide" onclick="purgeInvites()">Limpar inativos</button>
+      </div>
       <div class="table-wrap">
         <table>
           <thead><tr><th>ID</th><th>Rótulo</th><th>Status</th><th>Usos</th><th>Expira em (UTC)</th><th>Ações</th></tr></thead>
@@ -232,13 +244,38 @@ function toggleManualAdd() {
   document.getElementById('manualAddBox').classList.toggle('hide');
 }
 async function copyText(id) {
-  const txt = document.getElementById(id).textContent.trim();
-  try {
-    await navigator.clipboard.writeText(txt);
-    toast('Copiado para a área de transferência');
-  } catch {
-    toast('Selecione e copie manualmente');
+  const el = document.getElementById(id);
+  const txt = (el ? el.textContent : '').trim();
+  if (!txt) {
+    toast('Nada para copiar');
+    return;
   }
+  if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(txt);
+      toast('Copiado para a área de transferência');
+      return;
+    } catch {}
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, txt.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (ok) {
+      toast('Copiado para a área de transferência');
+      return;
+    }
+  } catch {}
+  toast('Selecione o texto na caixa e copie manualmente');
 }
 
 async function refreshAll() {
@@ -269,6 +306,9 @@ async function refreshAll() {
 
 function renderInvites(list) {
   const tb = document.getElementById('invRows');
+  const purgeBtn = document.getElementById('purgeInvBtn');
+  const hasInactive = list.some(inv => !inv.active);
+  if (purgeBtn) purgeBtn.classList.toggle('hide', !hasInactive);
   if (!list.length) {
     tb.innerHTML = '<tr><td colspan="6" class="muted">Nenhum convite criado ainda.</td></tr>';
     return;
@@ -278,7 +318,9 @@ function renderInvites(list) {
     if (inv.revoked) st = '<span class="pill err">REVOGADO</span>';
     else if (inv.active) st = '<span class="pill ok">ATIVO</span>';
     else if (inv.used_count >= inv.max_uses) st = '<span class="pill muted">USADO</span>';
-    const act = inv.active ? `<button class="danger" onclick="revokeInvite(${inv.id})">Revogar</button>` : '';
+    const act = inv.active
+      ? `<button class="danger" onclick="revokeInvite(${inv.id})">Revogar</button>`
+      : `<button onclick="deleteInvite(${inv.id})">Apagar</button>`;
     return `<tr>
       <td class="mono">#${inv.id}</td>
       <td>${esc(inv.label || '-')}</td>
@@ -330,7 +372,17 @@ async function createInvite() {
   else payload.ttl_hours = parseInt(ttlVal, 10);
   try {
     const res = await api('/api/invites', {method:'POST', body: JSON.stringify(payload)});
-    document.getElementById('invLinkBox').textContent = res.enroll_link || '';
+    const universalLink = res.enroll_link || '';
+    const lanLink = res.lan_enroll_link || (res.ticket ? 'http://192.168.1.1:8620/enroll?t=' + encodeURIComponent(res.ticket) : '');
+    const appLink = res.app_enroll_link || (res.ticket ? 'nx620v://enroll?t=' + encodeURIComponent(res.ticket) : '');
+    const setAnchor = (id, url) => {
+      const a = document.getElementById(id);
+      a.textContent = url;
+      a.href = url || '#';
+    };
+    setAnchor('invLinkBox', universalLink);
+    setAnchor('invLanLinkBox', lanLink);
+    setAnchor('invAppLinkBox', appLink);
     document.getElementById('invTicketBox').textContent = res.ticket || '';
     document.getElementById('invExpTag').textContent = 'Expira: ' + (res.invite?.expires_at || '');
     document.getElementById('invCreated').classList.remove('hide');
@@ -345,6 +397,21 @@ async function revokeInvite(id) {
   try {
     await api(`/api/invites/${id}/revoke`, {method:'POST', body:'{}'});
     toast('Convite revogado');
+    await refreshAll();
+  } catch (err) { toast('Erro: ' + err.message); }
+}
+async function deleteInvite(id) {
+  try {
+    await api(`/api/invites/${id}/delete`, {method:'POST', body:'{}'});
+    toast(`Convite #${id} apagado`);
+    await refreshAll();
+  } catch (err) { toast('Erro: ' + err.message); }
+}
+async function purgeInvites() {
+  if (!confirm('Apagar todos os convites inativos (revogados, usados e expirados)?')) return;
+  try {
+    const r = await api('/api/invites/purge', {method:'POST', body:'{}'});
+    toast(`${r.deleted ?? 0} convite(s) inativo(s) apagado(s)`);
     await refreshAll();
   } catch (err) { toast('Erro: ' + err.message); }
 }

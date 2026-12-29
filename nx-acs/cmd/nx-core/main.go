@@ -188,6 +188,7 @@ func openCoreDeps() (*Store, *EdgeClient, *CoreApp, error) {
 	serverID := envOr("NX_CORE_SERVER_ID", "nx-acs.local")
 	peerDomain := envOr("NX_CORE_PEER_DOMAIN", "nxacs.local")
 	enrollURL := envOr("NX_CORE_ENROLL_URL", "")
+	inviteBaseURL := envOr("NX_CORE_INVITE_BASE_URL", "https://londresarthur.github.io/nx620v-suite/enroll/")
 	edgeCertSHA := strings.ToLower(strings.TrimSpace(envOr("NX_CORE_EDGE_CERT_SHA256", "")))
 	adminToken := strings.TrimSpace(os.Getenv("NX_CORE_ADMIN_TOKEN"))
 	if adminToken == "" {
@@ -265,6 +266,7 @@ func openCoreDeps() (*Store, *EdgeClient, *CoreApp, error) {
 		publicGW:        publicGW,
 		serverID:        serverID,
 		enrollPublicURL: enrollURL,
+		inviteBaseURL:   inviteBaseURL,
 		adminToken:      adminToken,
 		edgeCertSHA256:  edgeCertSHA,
 	}

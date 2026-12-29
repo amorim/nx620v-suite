@@ -32,7 +32,7 @@ func TestAdminPasswordHashAndLoginAndProxyAuth(t *testing.T) {
 			_, _ = w.Write([]byte(`{"version":"2.0.0-pqc","devices_active":2}`))
 		case "/api/invites":
 			if r.Method == http.MethodPost {
-				_, _ = w.Write([]byte(`{"invite_code":"NXINV-TEST","ticket":"nxinv1.abc","enroll_link":"http://192.168.1.1:8620/#/enroll?t=nxinv1.abc"}`))
+				_, _ = w.Write([]byte(`{"invite_code":"NXINV-TEST","ticket":"nxinv1.abc","enroll_link":"http://192.168.1.1:8620/enroll?t=nxinv1.abc","app_enroll_link":"nx620v://enroll?t=nxinv1.abc"}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"invites":[]}`))

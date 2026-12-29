@@ -4,10 +4,12 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nx620v.suite.core.CertPinMismatchException
+import com.nx620v.suite.core.EnrollDeepLink
 import com.nx620v.suite.core.LocalNetworkPermission
 import com.nx620v.suite.core.NxRouterClient
 import com.nx620v.suite.core.NxRouterJsonMapper
 import com.nx620v.suite.core.OfflineBootstrapHelper
+import com.nx620v.suite.core.ParsedEnrollInvite
 import com.nx620v.suite.core.RouterConfig
 import com.nx620v.suite.core.SettingsStore
 import com.nx620v.suite.core.SshBridge
@@ -121,6 +123,7 @@ data class AppUiState(
     val routerUpdateBusy: Boolean = false,
     val routerAcsStatus: RouterAcsStatus? = null,
     val routerAcsBusy: Boolean = false,
+    val pendingEnrollInvite: ParsedEnrollInvite? = null,
     val smsOutput: String = "",
     val ussdOutput: String = "",
     val simInfo: SimInfo? = null,
@@ -463,6 +466,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun handleDeepLinkUri(rawUri: String?) {
+        val parsed = EnrollDeepLink.parseUri(rawUri) ?: return
+        val host = parsed.routerHost
+        if (!host.isNullOrBlank() && host != _state.value.config.host) {
+            val updated = _state.value.config.copy(host = host)
+            settingsStore.save(updated)
+            applyConfigInternal(updated)
+            _state.update { it.copy(config = updated) }
+            if (hasLocalNetworkAccess()) startPolling()
+        }
+        _state.update { it.copy(pendingEnrollInvite = parsed) }
+    }
+
+    fun dismissPendingEnrollInvite() {
+        _state.update { it.copy(pendingEnrollInvite = null) }
+    }
+
     fun enrollRouterWithInvite(ticket: String, name: String, adminPass: String) {
         if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
@@ -476,6 +496,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update {
                         it.copy(
                             routerAcsStatus = st,
+                            pendingEnrollInvite = null,
                             snackbarMessage = "Boot automático ativado no NX620v!",
                         )
                     }

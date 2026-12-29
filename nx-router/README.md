@@ -14,20 +14,19 @@ A página é a mesma do projeto (`web/static`), embutida no programa.
 |---|
 | Visão geral, console AT, eSIM (ler, ativar, renomear, apagar, avisos, baixar perfil), rádio, predefinições, SIM, SMS, Wi-Fi e 160 MHz (com calibração E0 + fallback T4), ventoinha, hardware, privacidade (ciente de CWMP/`nx-acs`), logs, terminal, Starlink, gravação, aviso após reiniciar, Speedtest WAN (Ookla CLI) + LAN (HTTP navegador e `nx_speedd`), NetLoad em RAM e Mapa Anatel (streaming XZ + SQLite sob demanda) |
 
-## Instalar ou atualizar
+## Instalar ou atualizar (zero Python)
 
-Precisa de Python 3.9 ou mais novo e do programa `ssh`; não há `pip install`. Na raiz do projeto:
+A instalação inicial e abertura diária são feitas automaticamente pelo launcher multiplataforma **`nx-wake`** (`NX620v-Suite-Windows/macOS/Linux` nas Releases) ou pelo **app Android** (toque em **Acordar pela LAN**):
 
 ```sh
-python nx-router/instalar.py            # instala ou atualiza com a última versão publicada
-python nx-router/instalar.py status     # versão instalada e disponível
-python nx-router/instalar.py voltar     # volta para a versão anterior
-python nx-router/instalar.py remover
+# 1a execução (instala automaticamente com verificação SHA-256) e uso diário:
+./NX620v-Suite-Linux-x64
+
+# Ou instalação offline a partir de um binário local:
+./NX620v-Suite-Linux-x64 --file ./nx-router-linux-arm64 --install
 ```
 
-Também há `iniciar`, `parar`, `pin`, `--versao 1.2.3-1` e `--arquivo caminho` (binário local, sem internet).
-O script baixa das [releases](https://github.com/diogosilvan/nx620v-suite/releases), confere o SHA-256, envia por SSH e só troca o programa depois de conferir a cópia no roteador.
-Se a versão nova não abrir, a anterior volta. PIN e configurações são mantidos.
+Depois de instalado em `/data/nx-router/`, o próprio `nx-router` verifica novas releases no GitHub e permite atualizar ou fazer rollback em 1 clique pelo painel Web (**Configurações → Atualizações do painel**) ou pelo app Android (**Aplicativo → Painel no Roteador**). PIN e configurações são preservados.
 
 ## Compilar (Go 1.27 ou mais novo)
 
@@ -66,7 +65,7 @@ Dependências diretas em Go: [euicc-go](https://github.com/damonto/euicc-go) (eS
 - Ao parar, ou se o painel cair, o controle da ventoinha volta ao firmware.
 - Não use dois painéis no mesmo roteador ao mesmo tempo.
 
-O PIN dá acesso ao console AT como root e trafega sem criptografia (HTTP). Não exponha a porta à internet.
+O PIN dá acesso ao console AT e ao shell root no roteador. Nunca exponha a porta `:8620` à internet (o servidor vincula-se exclusivamente a `br0` e `127.0.0.1`).
 
 ## Baixar perfil de eSIM
 

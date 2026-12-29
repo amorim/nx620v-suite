@@ -327,6 +327,7 @@ func (s *Server) mux() *http.ServeMux {
 	api("POST /api/acs/parse-ticket", s.acsParseTicket)
 	api("POST /api/acs/enroll", s.acsEnroll)
 	api("POST /api/acs/revoke", s.acsRevoke)
+	api("POST /api/acs/sync-lan-ip", s.acsSyncLanIP)
 	api("GET /api/app/update-check", func(w http.ResponseWriter, r *http.Request) {
 		st := s.updater.Status()
 		if r.URL.Query().Get("force") == "true" {
@@ -348,6 +349,7 @@ func (s *Server) mux() *http.ServeMux {
 		serveAsset(w, r, strings.TrimPrefix(r.URL.Path, "/static/"))
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { serveAsset(w, r, "index.html") })
+	mux.HandleFunc("GET /enroll", func(w http.ResponseWriter, r *http.Request) { serveAsset(w, r, "index.html") })
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	return mux
 }

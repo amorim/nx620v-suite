@@ -130,6 +130,14 @@ type RevokeReq struct {
 	RevokeToken string `json:"revoke_token"`
 }
 
+// UpdateLanIPReq lets an enrolled router self-repair its LAN IP over its IPSec tunnel
+// when the owner changes the local subnet/IP, authenticated with its revoke_token.
+type UpdateLanIPReq struct {
+	DeviceUID   string `json:"device_uid"`
+	RevokeToken string `json:"revoke_token"`
+	NewLanIP    string `json:"new_lan_ip"`
+}
+
 type ProvisionBundle struct {
 	SchemaVersion int    `json:"schema_version"`
 	GeneratedAt   string `json:"generated_at"`

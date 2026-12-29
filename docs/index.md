@@ -29,7 +29,7 @@ A documentação deste repositório segue a divisão **Diátaxis**: cada seção
 - [Arquitetura embarcada (`nx-router` Go + `nx-acs` PQC + Android Thin-Client)](explanation/arquitetura-nx-router-e-acs.md)
 - [Arquitetura do NX620v e descobertas de engenharia reversa](explanation/arquitetura-e-engenharia-reversa.md)
 - [Protocolo TR-181 (`/cgi_gdpr?9`) e pilha do baseband](explanation/protocolo-tr181-e-baseband.md)
-- [Gestão de eSIM (eUICC) no NX620v](explanation/gestao-esim-euicc.md) — funcionamento interno da aba eSIM (`AT+CCHO`/`AT+CGLA`), limites do RG500L-EU e ponte local com o `lpac`.
+- [Gestão de eSIM (eUICC) no NX620v](explanation/gestao-esim-euicc.md) — funcionamento interno da aba eSIM (`AT+CCHO`/`AT+CGLA`), limites do RG500L-EU e stack nativa em Go (`euicc-go`).
 
 ## Aviso legal
 

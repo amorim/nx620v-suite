@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -62,9 +63,12 @@ type acsStatusPayload struct {
 	DeviceUID      string `json:"device_uid,omitempty"`
 	Name           string `json:"name,omitempty"`
 	MgmtIP         string `json:"mgmt_ip,omitempty"`
+	LanIP          string `json:"lan_ip,omitempty"`
 	GW             string `json:"gw,omitempty"`
 	HasRevokeToken bool   `json:"has_revoke_token"`
 }
+
+var detectLanIPv4 = detectBr0IPv4
 
 func detectBr0IPv4() string {
 	iface, err := net.InterfaceByName("br0")
@@ -88,6 +92,7 @@ func (s *Server) acsStatus() acsStatusPayload {
 		DeviceUID:      s.store.S("acs_device_uid"),
 		Name:           s.store.S("acs_device_name"),
 		MgmtIP:         s.store.S("acs_mgmt_ip"),
+		LanIP:          s.store.S("acs_lan_ip"),
 		GW:             s.store.S("acs_gw"),
 		HasRevokeToken: s.store.S("acs_revoke_token") != "",
 	}
@@ -501,7 +506,7 @@ func (s *Server) acsEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Step 2: Seal credentials locally inside NX620v using HPKE ML-KEM-768 + X25519 + AES-256-GCM
-	lanIP := detectBr0IPv4()
+	lanIP := detectLanIPv4()
 	if lanIP == "" {
 		lanIP = "192.168.1.1"
 	}
@@ -566,6 +571,7 @@ func (s *Server) acsEnroll(w http.ResponseWriter, r *http.Request) {
 		"acs_device_uid":   bundle.DeviceUID,
 		"acs_device_name":  bundle.Name,
 		"acs_mgmt_ip":      bundle.IPSec["remoteIPAddress"],
+		"acs_lan_ip":       lanIP,
 		"acs_gw":           bundle.IPSec["remoteGWAddress"],
 		"acs_enroll_url":   t.EnrollURL,
 		"acs_cert_sha256":  t.CertSHA256,
@@ -573,6 +579,222 @@ func (s *Server) acsEnroll(w http.ResponseWriter, r *http.Request) {
 	})
 	s.broadcastState("acs")
 	reply(w, 200, M{"ok": true, "acs": s.acsStatus()})
+}
+
+func (s *Server) readLocalIPSecLanIP() string {
+	if s.api == nil {
+		return ""
+	}
+	var found string
+	s.api.Session(func(dm dmFunc) {
+		if r, err := dm("DEV2_IPSEC_CFG", "gl", Fields{{"stack", stack0}}); err == nil {
+			for _, row := range dataList(r) {
+				if strings.HasPrefix(text(row["connName"]), "nxacs_") {
+					if ip := strings.TrimSpace(text(row["localIPAddress"])); ip != "" {
+						found = ip
+						return
+					}
+				}
+			}
+		}
+	})
+	return found
+}
+
+func (s *Server) updateLocalIPSecLanIP(newLanIP string) error {
+	if s.api == nil {
+		return nil
+	}
+	var updateErr error
+	s.api.Session(func(dm dmFunc) {
+		r, err := dm("DEV2_IPSEC_CFG", "gl", Fields{{"stack", stack0}})
+		if err != nil {
+			updateErr = err
+			return
+		}
+		updated := false
+		for _, row := range dataList(r) {
+			if strings.HasPrefix(text(row["connName"]), "nxacs_") {
+				st := text(row["stack"])
+				if st == "" {
+					continue
+				}
+				r2, err := dm("DEV2_IPSEC_CFG", "so", Fields{
+					{"stack", st},
+					{"localIPAddress", newLanIP},
+				})
+				if err != nil || !dmOK(r2) {
+					updateErr = fmt.Errorf("falha ao atualizar localIPAddress no IPSec local: %v", err)
+					return
+				}
+				updated = true
+			}
+		}
+		if !updated {
+			updateErr = errors.New("perfil IPSec nxacs_* não encontrado no roteador")
+		}
+	})
+	return updateErr
+}
+
+// reconcileACSLanIP detects when br0's IPv4 address changed after enrollment and
+// self-repairs both nx-core/nx-edge (over the existing IPSec tunnel using a temporary
+// loopback source alias for the previous LAN IP, with zero public ports opened) and
+// the router's local DEV2_IPSEC_CFG profile.
+func (s *Server) reconcileACSLanIP(ctx context.Context) (bool, error) {
+	if s.store.S("acs_enrolled") != "1" {
+		return false, nil
+	}
+	uid := s.store.S("acs_device_uid")
+	tok := s.store.S("acs_revoke_token")
+	mgmtIP := s.store.S("acs_mgmt_ip")
+	enrollURL := s.store.S("acs_enroll_url")
+	certSHA := s.store.S("acs_cert_sha256")
+	if uid == "" || tok == "" || (mgmtIP == "" && enrollURL == "") {
+		return false, nil
+	}
+
+	curIP := detectLanIPv4()
+	if curIP == "" {
+		return false, nil
+	}
+	savedIP := s.store.S("acs_lan_ip")
+	if savedIP == "" {
+		if ipsecIP := s.readLocalIPSecLanIP(); ipsecIP != "" {
+			savedIP = ipsecIP
+		} else {
+			_ = s.store.Set(map[string]string{"acs_lan_ip": curIP})
+			return false, nil
+		}
+	}
+	if savedIP == curIP {
+		return false, nil
+	}
+
+	log.Printf("acs: IP LAN mudou de %s para %s — iniciando auto-reparo...", savedIP, curIP)
+	payload, _ := json.Marshal(M{
+		"device_uid":   uid,
+		"revoke_token": tok,
+		"new_lan_ip":   curIP,
+	})
+
+	remoteOK := false
+	var lastErr error
+
+	// Attempt 1: send over the existing IPSec tunnel (port 7547 on xfrm+) using a temporary
+	// loopback alias for savedIP so Linux XFRM matches the existing SA (old_lan_ip <-> mgmt_ip)
+	// without needing to open the public enroll port.
+	if mgmtIP != "" {
+		srcIP := net.ParseIP(savedIP)
+		addedLo := false
+		if srcIP != nil && srcIP.To4() != nil && !srcIP.IsLoopback() && s.modem != nil && s.modem.sh != nil {
+			_, _ = s.modem.sh.Run("ip addr add "+savedIP+"/32 dev lo 2>/dev/null || true", 3*time.Second)
+			addedLo = true
+			defer func() {
+				if addedLo {
+					_, _ = s.modem.sh.Run("ip addr del "+savedIP+"/32 dev lo 2>/dev/null || true", 3*time.Second)
+				}
+			}()
+		}
+		tr := &http.Transport{}
+		if srcIP != nil && srcIP.To4() != nil && addedLo {
+			d := &net.Dialer{
+				LocalAddr: &net.TCPAddr{IP: srcIP, Port: 0},
+				Timeout:   10 * time.Second,
+			}
+			tr.DialContext = d.DialContext
+		}
+		tunnelCli := &http.Client{Timeout: 12 * time.Second, Transport: tr}
+		endpoint := "http://" + mgmtIP + ":7547/v1/update-lan-ip"
+		if strings.HasPrefix(mgmtIP, "http://") || strings.HasPrefix(mgmtIP, "https://") {
+			endpoint = strings.TrimRight(mgmtIP, "/") + "/v1/update-lan-ip"
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := tunnelCli.Do(req)
+		if err == nil {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				remoteOK = true
+			} else {
+				lastErr = fmt.Errorf("tunnel HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+			}
+		} else {
+			lastErr = err
+		}
+	}
+
+	// Attempt 2: fallback over pinned HTTPS enroll URL (if invite window happens to be open)
+	if !remoteOK && enrollURL != "" {
+		cli := newPinnedEnrollClient(certSHA)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, enrollURL+"/v1/update-lan-ip", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := cli.Do(req)
+		if err == nil {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				remoteOK = true
+			} else {
+				lastErr = fmt.Errorf("enroll HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+			}
+		} else {
+			lastErr = err
+		}
+	}
+
+	if !remoteOK {
+		if lastErr == nil {
+			lastErr = errors.New("falha ao notificar novo IP LAN ao servidor nx-acs")
+		}
+		return false, lastErr
+	}
+
+	if err := s.updateLocalIPSecLanIP(curIP); err != nil {
+		return false, err
+	}
+	_ = s.store.Set(map[string]string{"acs_lan_ip": curIP})
+	s.broadcastState("acs")
+	log.Printf("acs: auto-reparo de IP LAN concluido (%s -> %s)", savedIP, curIP)
+	return true, nil
+}
+
+func (s *Server) watchACSLanIP(ctx context.Context) {
+	runOnce := func() {
+		rctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if _, err := s.reconcileACSLanIP(rctx); err != nil {
+			log.Printf("acs: auto-reparo de IP LAN pendente (nova tentativa em 20s): %v", err)
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(3 * time.Second):
+		runOnce()
+	}
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			runOnce()
+		}
+	}
+}
+
+func (s *Server) acsSyncLanIP(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	changed, err := s.reconcileACSLanIP(ctx)
+	if err != nil {
+		fail(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	reply(w, 200, M{"ok": true, "updated": changed, "acs": s.acsStatus()})
 }
 
 func (s *Server) acsRevoke(w http.ResponseWriter, r *http.Request) {
@@ -614,6 +836,7 @@ func (s *Server) acsRevoke(w http.ResponseWriter, r *http.Request) {
 		"acs_device_uid":   "",
 		"acs_device_name":  "",
 		"acs_mgmt_ip":      "",
+		"acs_lan_ip":       "",
 		"acs_gw":           "",
 		"acs_enroll_url":   "",
 		"acs_cert_sha256":  "",

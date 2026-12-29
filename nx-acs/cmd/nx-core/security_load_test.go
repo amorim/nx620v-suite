@@ -277,6 +277,30 @@ func TestPQCEnrollmentAndKillSwitch(t *testing.T) {
 		t.Fatalf("expected 403 on reused invite, got %d", respDup.StatusCode)
 	}
 
+	// 4b. Self-repair LAN IP update: rejects wrong token (403) and public IP (400), accepts valid private IP (200)
+	badIPTok, _ := json.Marshal(pqc.UpdateLanIPReq{DeviceUID: bundle.DeviceUID, RevokeToken: "rvk_wrong", NewLanIP: "192.168.50.1"})
+	rIPBadTok := signedPost(t, srv, edgeSk, "/core/update-lan-ip", badIPTok)
+	rIPBadTok.Body.Close()
+	if rIPBadTok.StatusCode != 403 {
+		t.Fatalf("expected 403 for bad token on update-lan-ip, got %d", rIPBadTok.StatusCode)
+	}
+	pubIPReq, _ := json.Marshal(pqc.UpdateLanIPReq{DeviceUID: bundle.DeviceUID, RevokeToken: bundle.RevokeToken, NewLanIP: "8.8.8.8"})
+	rIPPub := signedPost(t, srv, edgeSk, "/core/update-lan-ip", pubIPReq)
+	rIPPub.Body.Close()
+	if rIPPub.StatusCode != 400 {
+		t.Fatalf("expected 400 for non-private IP on update-lan-ip, got %d", rIPPub.StatusCode)
+	}
+	goodIPReq, _ := json.Marshal(pqc.UpdateLanIPReq{DeviceUID: bundle.DeviceUID, RevokeToken: bundle.RevokeToken, NewLanIP: "192.168.50.1"})
+	rIPGood := signedPost(t, srv, edgeSk, "/core/update-lan-ip", goodIPReq)
+	rIPGood.Body.Close()
+	if rIPGood.StatusCode != 200 {
+		t.Fatalf("expected 200 for valid update-lan-ip, got %d", rIPGood.StatusCode)
+	}
+	devUpdated, _ := app.store.GetByUID(bundle.DeviceUID)
+	if devUpdated == nil || devUpdated.RouterLanIP != "192.168.50.1" {
+		t.Fatalf("expected updated RouterLanIP=192.168.50.1, got %+v", devUpdated)
+	}
+
 	// 5. Kill Switch: wrong token rejected (403), valid token revokes & wipes SSH secret
 	badRev, _ := json.Marshal(pqc.RevokeReq{DeviceUID: bundle.DeviceUID, RevokeToken: "rvk_wrong"})
 	rBad := signedPost(t, srv, edgeSk, "/core/revoke", badRev)
@@ -343,5 +367,39 @@ func TestAdversarialAttacks(t *testing.T) {
 	// 5. Public IP SSRF attempt in router_lan_ip -> rejected by store
 	if _, _, _, _, err := app.store.CreateDevice("SSRF", "8.8.8.8", "admin", []byte("pass")); err == nil {
 		t.Fatalf("public IP SSRF router_lan_ip was accepted!")
+	}
+}
+
+func TestDeleteAndPurgeInactiveInvites(t *testing.T) {
+	app, _, _, cleanup := setupTestCore(t)
+	defer cleanup()
+
+	_, inv1, err := app.store.CreateInvite("ativo", 1, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, inv2, err := app.store.CreateInvite("revogar", 1, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Active invite cannot be deleted directly
+	if err := app.store.DeleteInvite(inv1.ID); err == nil {
+		t.Fatal("expected error deleting active invite")
+	}
+	if err := app.store.RevokeInvite(inv2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.store.DeleteInvite(inv2.ID); err != nil {
+		t.Fatalf("DeleteInvite after revoke failed: %v", err)
+	}
+	_, inv3, _ := app.store.CreateInvite("revogar-purge", 1, time.Hour)
+	_ = app.store.RevokeInvite(inv3.ID)
+	n, err := app.store.PurgeInactiveInvites()
+	if err != nil || n != 1 {
+		t.Fatalf("expected PurgeInactiveInvites=1, got n=%d err=%v", n, err)
+	}
+	remaining, _ := app.store.ListInvites()
+	if len(remaining) != 1 || remaining[0].ID != inv1.ID {
+		t.Fatalf("expected only active inv1 remaining, got %+v", remaining)
 	}
 }

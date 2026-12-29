@@ -484,6 +484,23 @@ func (s *Store) VerifyRevokeToken(uid, token string) (*Device, error) {
 	return d, nil
 }
 
+func (s *Store) UpdateDeviceLanIP(uid, newLanIP string) error {
+	newLanIP = strings.TrimSpace(newLanIP)
+	ip := net.ParseIP(newLanIP)
+	if ip == nil || ip.To4() == nil || !ip.IsPrivate() || ip.IsLoopback() || ip.IsMulticast() {
+		return fmt.Errorf("new_lan_ip must be a private IPv4 address: %q", newLanIP)
+	}
+	res, err := s.db.Exec(`UPDATE devices SET router_lan_ip = ? WHERE device_uid = ? AND revoked = 0`, newLanIP, uid)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	s.AddAudit(uid, "lan_ip_updated", "ok", "lan_ip="+newLanIP)
+	return nil
+}
+
 func (s *Store) CreateInvite(label string, maxUses int, ttl time.Duration) (string, *Invite, error) {
 	if maxUses < 1 {
 		maxUses = 1
@@ -538,6 +555,40 @@ func (s *Store) RevokeInvite(id int64) error {
 	}
 	s.AddAudit("system", "invite_revoked", "ok", fmt.Sprintf("id=%d", id))
 	return nil
+}
+
+// DeleteInvite permanently removes an already-inactive (revoked, expired, or fully used) invite.
+func (s *Store) DeleteInvite(id int64) error {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	res, err := s.db.Exec(
+		`DELETE FROM invites WHERE id = ? AND (revoked = 1 OR used_count >= max_uses OR expires_at <= ?)`,
+		id, nowStr,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("invite not found or still active (revoke it first)")
+	}
+	s.AddAudit("system", "invite_deleted", "ok", fmt.Sprintf("id=%d", id))
+	return nil
+}
+
+// PurgeInactiveInvites permanently removes all revoked, expired, or fully used invites.
+func (s *Store) PurgeInactiveInvites() (int64, error) {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	res, err := s.db.Exec(
+		`DELETE FROM invites WHERE revoked = 1 OR used_count >= max_uses OR expires_at <= ?`,
+		nowStr,
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.AddAudit("system", "invites_purged", "ok", fmt.Sprintf("deleted=%d", n))
+	}
+	return n, nil
 }
 
 // ActiveInviteWindow returns whether nx-edge should keep its invite-gated TLS enroll port open,

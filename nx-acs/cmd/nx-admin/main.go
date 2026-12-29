@@ -375,6 +375,12 @@ func (a *AdminApp) Handler() http.Handler {
 	mux.HandleFunc("POST /api/invites/{id}/revoke", requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		a.proxyCore(w, r, http.MethodPost, "/api/invites/"+r.PathValue("id")+"/revoke")
 	}))
+	mux.HandleFunc("POST /api/invites/{id}/delete", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		a.proxyCore(w, r, http.MethodPost, "/api/invites/"+r.PathValue("id")+"/delete")
+	}))
+	mux.HandleFunc("POST /api/invites/purge", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		a.proxyCore(w, r, http.MethodPost, "/api/invites/purge")
+	}))
 	mux.HandleFunc("GET /api/audit", requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.RawQuery
 		path := "/api/audit"

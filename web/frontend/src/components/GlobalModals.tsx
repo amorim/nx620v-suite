@@ -79,6 +79,14 @@ export const GlobalModals: React.FC = () => {
   } | null>(null);
   const [enrollBusy, setEnrollBusy] = useState(false);
   const [enrollErr, setEnrollErr] = useState('');
+  const isAndroidBrowser = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+  const trimmedEnrollTicket = enrollTicket.trim();
+  const androidAppEnrollHref =
+    isAndroidBrowser && trimmedEnrollTicket.startsWith('nxinv1.')
+      ? `nx620v://enroll?t=${encodeURIComponent(trimmedEnrollTicket)}&host=${encodeURIComponent(
+          window.location.hostname || '192.168.1.1'
+        )}`
+      : '';
 
   useEffect(() => {
     if (!enrollOpen) return;
@@ -756,7 +764,11 @@ export const GlobalModals: React.FC = () => {
                 <Typography variant="caption" display="block">
                   {enrollPreview.expired
                     ? t('dialogs.acsInviteExpired')
-                    : `${t('dialogs.acsInviteValidUntil')}: ${enrollPreview.expires_at}`}
+                    : `${t('dialogs.acsInviteValidUntil')}: ${
+                        Number.isNaN(Date.parse(enrollPreview.expires_at))
+                          ? enrollPreview.expires_at
+                          : new Date(enrollPreview.expires_at).toLocaleString()
+                      }`}
                 </Typography>
               </Alert>
             )}
@@ -770,7 +782,7 @@ export const GlobalModals: React.FC = () => {
               fullWidth
             />
             <TextField
-              label={t('dialogs.adminPass')}
+              label={t('dialogs.acsSuperadminPass')}
               type="password"
               size="small"
               value={enrollPass}
@@ -783,6 +795,18 @@ export const GlobalModals: React.FC = () => {
               <Typography variant="caption" color="error">
                 {enrollErr}
               </Typography>
+            )}
+            {androidAppEnrollHref && !enrollPreview?.expired && (
+              <Button
+                component="a"
+                href={androidAppEnrollHref}
+                variant="outlined"
+                size="small"
+                fullWidth
+                disabled={enrollBusy}
+              >
+                {t('dialogs.acsOpenInAndroidApp')}
+              </Button>
             )}
           </Stack>
         </DialogContent>

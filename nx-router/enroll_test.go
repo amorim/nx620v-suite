@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hpke"
 	"crypto/mldsa"
 	"crypto/sha256"
@@ -129,7 +130,16 @@ func TestACSTicketExtractAndHPKEEnrollAndKillSwitch(t *testing.T) {
 	dm := &stubDM{}
 	srv := &Server{store: st, api: dm, clients: map[*client]bool{}}
 
-	// Test enroll via clickable link
+	// Test enroll via clickable link (also verify /enroll serves SPA index.html)
+	recHTML := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recHTML, httptest.NewRequest(http.MethodGet, "/enroll?t=nxinv1.test", nil))
+	if recHTML.Code != 200 || !strings.Contains(recHTML.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("GET /enroll expected 200 text/html, got %d %q", recHTML.Code, recHTML.Header().Get("Content-Type"))
+	}
+	if _, err := extractACSTicket("nx620v://enroll?t=" + acsTicketPrefix + base64.RawURLEncoding.EncodeToString(rawT) + "&host=192.168.1.1"); err != nil {
+		t.Fatalf("extractACSTicket(nx620v://): %v", err)
+	}
+
 	rec := httptest.NewRecorder()
 	bodyBytes, _ := json.Marshal(M{"ticket": link, "name": "NX Casa", "admin_pass": "RouterPass123!"})
 	req := httptest.NewRequest(http.MethodPost, "/api/acs/enroll", bytes.NewReader(bodyBytes))
@@ -159,6 +169,90 @@ func TestACSTicketExtractAndHPKEEnrollAndKillSwitch(t *testing.T) {
 	}
 	if srv.acsStatus().Enrolled {
 		t.Fatal("expected acs status enrolled=false after revoke")
+	}
+}
+
+type stubDMLanIP struct {
+	localIP string
+	calls   []string
+}
+
+func (d *stubDMLanIP) DM(oid, op string, f Fields) (M, error) {
+	d.calls = append(d.calls, oid+":"+op)
+	if oid == "DEV2_IPSEC_CFG" && op == "gl" {
+		return M{"success": true, "data": []any{
+			M{"stack": "1,0,0,0,0,0", "connName": "nxacs_aabbcc112233", "localIPAddress": d.localIP},
+		}}, nil
+	}
+	if oid == "DEV2_IPSEC_CFG" && op == "so" {
+		for _, kv := range f {
+			if kv.K == "localIPAddress" {
+				d.localIP = text(kv.V)
+			}
+		}
+		return M{"success": true, "data": []any{}}, nil
+	}
+	return M{"success": true, "data": []any{}}, nil
+}
+
+func (d *stubDMLanIP) Session(fn func(dmFunc)) { fn(d.DM) }
+
+func TestACSAutoRepairLanIPChange(t *testing.T) {
+	var gotUID, gotTok, gotNewIP string
+	mockEdge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/update-lan-ip" {
+			http.NotFound(w, r)
+			return
+		}
+		var req map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		gotUID = req["device_uid"]
+		gotTok = req["revoke_token"]
+		gotNewIP = req["new_lan_ip"]
+		_, _ = w.Write([]byte(`{"ok":true,"router_lan_ip":"` + gotNewIP + `"}`))
+	}))
+	defer mockEdge.Close()
+
+	st, err := openStore(filepath.Join(t.TempDir(), "cfg.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Set(map[string]string{
+		"acs_enrolled":     "1",
+		"acs_device_uid":   "aabbcc112233",
+		"acs_device_name":  "NX Casa",
+		"acs_mgmt_ip":      mockEdge.URL,
+		"acs_lan_ip":       "192.168.1.1",
+		"acs_revoke_token": "rvk_secret_token",
+	})
+	dm := &stubDMLanIP{localIP: "192.168.1.1"}
+	srv := &Server{store: st, api: dm, clients: map[*client]bool{}}
+
+	prevDetect := detectLanIPv4
+	defer func() { detectLanIPv4 = prevDetect }()
+	detectLanIPv4 = func() string { return "192.168.50.1" }
+
+	changed, err := srv.reconcileACSLanIP(context.Background())
+	if err != nil {
+		t.Fatalf("reconcileACSLanIP failed: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected changed=true on LAN IP drift")
+	}
+	if gotUID != "aabbcc112233" || gotTok != "rvk_secret_token" || gotNewIP != "192.168.50.1" {
+		t.Fatalf("unexpected remote payload: uid=%q tok=%q ip=%q", gotUID, gotTok, gotNewIP)
+	}
+	if dm.localIP != "192.168.50.1" {
+		t.Fatalf("expected local DEV2_IPSEC_CFG localIPAddress=192.168.50.1, got %q", dm.localIP)
+	}
+	if srv.acsStatus().LanIP != "192.168.50.1" {
+		t.Fatalf("expected store acs_lan_ip=192.168.50.1, got %q", srv.acsStatus().LanIP)
+	}
+
+	// Second call with same IP must be a zero-op
+	changed2, err := srv.reconcileACSLanIP(context.Background())
+	if err != nil || changed2 {
+		t.Fatalf("expected no-op on matching IP, got changed=%v err=%v", changed2, err)
 	}
 }
 
