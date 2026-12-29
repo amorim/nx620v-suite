@@ -1,19 +1,25 @@
 package com.nx620v.suite
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.ViewModelProvider
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,28 +29,36 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -68,6 +82,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -100,10 +115,12 @@ import com.nx620v.suite.data.UpdateRelease
 import com.nx620v.suite.data.UpdateStatus
 import com.nx620v.suite.ui.Destination
 import com.nx620v.suite.ui.MainViewModel
+import com.nx620v.suite.ui.components.DangerConfirmDialog
 import com.nx620v.suite.ui.components.ReleaseNotesDialog
 import com.nx620v.suite.ui.components.RouterSettingsDialog
 import com.nx620v.suite.ui.components.StatusPill
 import com.nx620v.suite.ui.components.UpdateBanner
+import com.nx620v.suite.ui.screens.AnatelScreen
 import com.nx620v.suite.ui.screens.AntennaScreen
 import com.nx620v.suite.ui.screens.AppInfoScreen
 import com.nx620v.suite.ui.screens.CommsScreen
@@ -115,7 +132,9 @@ import com.nx620v.suite.ui.screens.RadioScreen
 import com.nx620v.suite.ui.screens.SpeedtestScreen
 import com.nx620v.suite.ui.screens.StarlinkScreen
 import com.nx620v.suite.ui.screens.WifiScreen
+import com.nx620v.suite.ui.theme.LocalNxSemanticColors
 import com.nx620v.suite.ui.theme.NX620vTheme
+import com.nx620v.suite.ui.theme.SignalFair
 import com.nx620v.suite.ui.theme.SignalGood
 import com.nx620v.suite.ui.theme.SignalPoor
 import kotlinx.coroutines.launch
@@ -127,8 +146,30 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         dispatchDeepLink(intent)
         setContent {
-            NX620vTheme {
-                NX620vApp()
+            val vm: MainViewModel = viewModel()
+            val uiState by vm.state.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = when (uiState.themeMode) {
+                "light" -> false
+                "dark" -> true
+                else -> systemDark
+            }
+            LaunchedEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                )
+            }
+            NX620vTheme(darkTheme = darkTheme) {
+                NX620vApp(vm = vm, isDarkTheme = darkTheme)
             }
         }
     }
@@ -148,6 +189,7 @@ class MainActivity : ComponentActivity() {
 private fun Destination.icon(): ImageVector = when (this) {
     Destination.OVERVIEW -> Icons.Filled.Dashboard
     Destination.RADIO -> Icons.Filled.CellTower
+    Destination.ANATEL -> Icons.Filled.Map
     Destination.ANTENNA -> Icons.Filled.SettingsInputAntenna
     Destination.HARDWARE -> Icons.Filled.Memory
     Destination.WIFI -> Icons.Filled.Wifi
@@ -161,7 +203,7 @@ private fun Destination.icon(): ImageVector = when (this) {
 
 private val DRAWER_SECTIONS: List<Pair<String, List<Destination>>> = listOf(
     "Monitoramento" to listOf(Destination.OVERVIEW, Destination.SPEEDTEST),
-    "Celular & Rádio" to listOf(Destination.RADIO, Destination.ANTENNA, Destination.STARLINK, Destination.ESIM, Destination.COMMS),
+    "Celular & Rádio" to listOf(Destination.RADIO, Destination.ANATEL, Destination.ANTENNA, Destination.STARLINK, Destination.ESIM, Destination.COMMS),
     "Rede & Sistema" to listOf(Destination.WIFI, Destination.HARDWARE, Destination.ENGINEERING),
 )
 
@@ -178,10 +220,14 @@ private val BOTTOM_DESTINATIONS = listOf(
     Destination.HARDWARE,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun NX620vApp(vm: MainViewModel = viewModel()) {
+fun NX620vApp(
+    vm: MainViewModel = viewModel(),
+    isDarkTheme: Boolean = isSystemInDarkTheme(),
+) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val sem = LocalNxSemanticColors.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -189,6 +235,9 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasPromptedLocalNet by rememberSaveable { mutableStateOf(false) }
     var releaseNotesTarget by remember { mutableStateOf<UpdateRelease?>(null) }
+    var showSessionDialog by remember { mutableStateOf(false) }
+    var sessionNameInput by remember { mutableStateOf("") }
+    var showRevertAllDialog by remember { mutableStateOf(false) }
 
     fun handleInstallStaged(release: UpdateRelease, sessionId: Int) {
         if (!vm.canInstallPackages()) {
@@ -533,37 +582,189 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
         )
     }
 
+    if (showSessionDialog) {
+        AlertDialog(
+            onDismissRequest = { showSessionDialog = false },
+            title = { Text("Iniciar gravação de sessão RF") },
+            text = {
+                OutlinedTextField(
+                    value = sessionNameInput,
+                    onValueChange = { sessionNameInput = it },
+                    label = { Text("Nome da sessão") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showSessionDialog = false }) { Text("Cancelar") }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.startRecordingSession(sessionNameInput.trim().ifBlank { "Sessão RF" })
+                        showSessionDialog = false
+                    },
+                ) { Text("Gravar") }
+            },
+        )
+    }
+
+    if (showRevertAllDialog) {
+        DangerConfirmDialog(
+            title = "Reverter todas as modificações?",
+            message = "Restaura controle de fábrica da ventoinha, CPU schedutil, HWNAT, telemetria, Diag TCP desligado, bandas padrão de rádio e Wi-Fi 5 GHz em 80 MHz.",
+            confirmLabel = "Reverter tudo",
+            onDismiss = { showRevertAllDialog = false },
+            onConfirm = {
+                showRevertAllDialog = false
+                vm.revertAllMods()
+            },
+        )
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Spacer(Modifier.height(14.dp))
-                Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
-                    Text(
-                        "NX620v Suite",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
+            ModalDrawerSheet(
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
+                Spacer(Modifier.height(12.dp))
+                // Top Header with NX Badge + Light/Dark Theme Button right at the top
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "NX",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "NX620v Suite",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val fwSub = state.telemetry.firmwareVersion.takeIf { it.isNotBlank() }?.let { "FW $it" }
+                        Text(
+                            text = listOfNotNull(state.config.host, fwSub ?: "v${BuildConfig.VERSION_NAME}").joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        onClick = { vm.toggleLightDarkTheme(isDarkTheme) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isDarkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                contentDescription = if (isDarkTheme) "Ativar tema claro" else "Ativar tema escuro",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = if (isDarkTheme) "Claro" else "Escuro",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                }
+
+                // Quick Status Chips (1:1 with Web mobile drawer)
+                val t = state.telemetry
+                val lockLabel = if (t.lock.enabled) {
+                    "Trava: ${t.lock.earfcn ?: "-"}${t.lock.pci?.let { " P$it" }.orEmpty()}"
+                } else "Livre"
+                val throtState = t.throttling.state
+                val throtLabel = when (throtState) {
+                    "throttling" -> "Throttling"
+                    "warning" -> "Alerta térmico"
+                    "normal" -> "Térmico OK"
+                    else -> "Térmico --"
+                }
+                val bootAll = t.bootAll
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    StatusPill(
+                        text = lockLabel,
+                        color = if (t.lock.enabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.clickable {
+                            vm.selectDestination(Destination.RADIO)
+                            scope.launch { drawerState.close() }
+                        },
                     )
-                    Text(
-                        "${state.config.host} · v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    StatusPill(
+                        text = throtLabel,
+                        color = when (throtState) {
+                            "throttling" -> SignalPoor
+                            "warning" -> SignalFair
+                            "normal" -> sem.success
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.clickable {
+                            vm.selectDestination(Destination.HARDWARE)
+                            scope.launch { drawerState.close() }
+                        },
+                    )
+                    StatusPill(
+                        text = "Boot ${bootAll.activeCount}/${bootAll.total}",
+                        color = when {
+                            bootAll.allEnabled -> sem.success
+                            bootAll.anyEnabled -> SignalFair
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.clickable {
+                            if (state.connected && !state.busy) vm.toggleAllBootReapply()
+                        },
                     )
                 }
 
-                val hasUpdateBadge = state.updateStatus is UpdateStatus.Available || state.updateStatus is UpdateStatus.ReadyToInstall
+                val hasUpdateBadge = state.updateStatus is UpdateStatus.Available ||
+                    state.updateStatus is UpdateStatus.ReadyToInstall ||
+                    state.routerUpdateStatus?.updateAvailable == true
 
                 DRAWER_SECTIONS.forEach { (sectionTitle, destinations) ->
                     HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                     )
                     Text(
                         text = sectionTitle.uppercase(),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 3.dp),
                     )
                     destinations.forEach { dest ->
                         NavigationDrawerItem(
@@ -580,15 +781,15 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                 }
 
                 HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                 )
                 Text(
                     text = "APLICATIVO",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 3.dp),
                 )
                 NavigationDrawerItem(
                     label = { Text("Aplicativo & Atualizações") },
@@ -613,6 +814,61 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                     },
                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
                 )
+
+                // Drawer Footer Actions (Record RF Session + Revert All, 1:1 with Web mobile drawer)
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val recId = state.recordingSessionId
+                    if (recId != null) {
+                        Button(
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                vm.stopRecordingSession()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            enabled = state.connected && !state.busy,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Parar #$recId", maxLines = 1)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                val now = DateTimeFormatter.ofPattern("HH:mm:ss").format(Instant.now().atZone(ZoneId.systemDefault()))
+                                sessionNameInput = "Sessão $now"
+                                showSessionDialog = true
+                            },
+                            enabled = state.connected && !state.busy,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Filled.FiberManualRecord, contentDescription = null, tint = SignalPoor, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Gravar RF", maxLines = 1)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            showRevertAllDialog = true
+                        },
+                        enabled = state.connected && !state.busy,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) {
+                        Icon(Icons.Filled.RestartAlt, contentDescription = "Reverter modificações", modifier = Modifier.size(18.dp))
+                    }
+                }
                 Spacer(Modifier.height(16.dp))
             }
         },
@@ -622,6 +878,10 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
             topBar = {
                 Column {
                     TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            titleContentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
                         navigationIcon = {
                             IconButton(onClick = { scope.launch { drawerState.open() } }) {
                                 Icon(Icons.Filled.Menu, contentDescription = "Menu")
@@ -637,8 +897,8 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                         },
                         actions = {
                             StatusPill(
-                                text = if (state.connected) state.config.host else "OFFLINE",
-                                color = if (state.connected) SignalGood else SignalPoor,
+                                text = if (state.wsConnected) "Ao vivo" else if (state.connected) state.config.host else "Offline",
+                                color = if (state.connected) sem.success else SignalPoor,
                                 modifier = Modifier
                                     .padding(end = 4.dp)
                                     .clickable { vm.openSettings(true) },
@@ -646,7 +906,7 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                             IconButton(onClick = { vm.togglePolling() }) {
                                 Icon(
                                     if (state.pollingPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                                    contentDescription = "Pause or resume polling",
+                                    contentDescription = if (state.pollingPaused) "Retomar atualização" else "Pausar atualização",
                                 )
                             }
                             IconButton(
@@ -655,6 +915,7 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                                         Destination.WIFI -> vm.refreshWifi()
                                         Destination.HARDWARE -> vm.refreshHardware()
                                         Destination.ESIM -> vm.loadEsim()
+                                        Destination.ANATEL -> vm.refreshAnatelAll()
                                         Destination.SPEEDTEST -> {
                                             vm.checkOoklaStatus()
                                             vm.refreshNetloadStatus()
@@ -663,12 +924,13 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                                         else -> vm.refreshTelemetryNow(includeExtraRf = false)
                                     }
                                 },
-                                enabled = !state.busy && !state.netloadBusy,
+                                enabled = !state.busy && !state.netloadBusy && !state.anatelBusy,
                             ) {
-                                Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+                                Icon(Icons.Filled.Refresh, contentDescription = "Atualizar")
                             }
                         },
                     )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     if (state.busy) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
@@ -758,14 +1020,17 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                 }
             },
             bottomBar = {
-                NavigationBar {
-                    BOTTOM_DESTINATIONS.forEach { dest ->
-                        NavigationBarItem(
-                            selected = state.destination == dest,
-                            onClick = { vm.selectDestination(dest) },
-                            icon = { Icon(dest.icon(), contentDescription = dest.label) },
-                            label = { Text(dest.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                        )
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        BOTTOM_DESTINATIONS.forEach { dest ->
+                            NavigationBarItem(
+                                selected = state.destination == dest,
+                                onClick = { vm.selectDestination(dest) },
+                                icon = { Icon(dest.icon(), contentDescription = dest.label) },
+                                label = { Text(dest.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
                     }
                 }
             },
@@ -776,8 +1041,9 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                     .padding(innerPadding),
             ) {
                 when (state.destination) {
-                    Destination.OVERVIEW -> OverviewScreen(state, onNavigate = { vm.selectDestination(it) })
+                    Destination.OVERVIEW -> OverviewScreen(state, vm = vm, onNavigate = { vm.selectDestination(it) })
                     Destination.RADIO -> RadioScreen(state, vm)
+                    Destination.ANATEL -> AnatelScreen(state, vm)
                     Destination.ANTENNA -> AntennaScreen(state, vm)
                     Destination.HARDWARE -> HardwareScreen(state, vm)
                     Destination.WIFI -> WifiScreen(state, vm)
@@ -822,13 +1088,13 @@ private fun LocalNetworkPermissionBanner(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Local network access required",
+                    text = "Permissão de rede local necessária",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
                 Text(
-                    text = "Allow local network access so the app can reach your router over LAN.",
+                    text = "Autorize o acesso à rede local para que o app alcance seu NX620v na LAN.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
@@ -836,7 +1102,7 @@ private fun LocalNetworkPermissionBanner(
             if (canPromptAgain) {
                 TextButton(onClick = onGrantClick) {
                     Text(
-                        text = "Allow",
+                        text = "Permitir",
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -844,7 +1110,7 @@ private fun LocalNetworkPermissionBanner(
             } else {
                 TextButton(onClick = onOpenSettingsClick) {
                     Text(
-                        text = "Settings",
+                        text = "Ajustes",
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         fontWeight = FontWeight.SemiBold,
                     )

@@ -85,7 +85,7 @@ fun WifiScreen(
         val invalid160Ch = is5g && bw == "160MHz" && !autoCh && parsedCh !in UiCatalogs.VALID_160_CHANNELS
         AlertDialog(
             onDismissRequest = { editingRadio = null },
-            title = { Text("Edit ${radio.band} Radio") },
+            title = { Text("Editar Rádio ${radio.band}") },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -95,7 +95,7 @@ fun WifiScreen(
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("New Password (optional)") },
+                        label = { Text("Nova Senha (opcional)") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                     )
@@ -104,14 +104,14 @@ fun WifiScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Auto Channel")
+                        Text("Canal Automático")
                         Switch(checked = autoCh, onCheckedChange = { autoCh = it })
                     }
                     if (!autoCh) {
                         OutlinedTextField(
                             value = chText,
                             onValueChange = { chText = it.filter(Char::isDigit) },
-                            label = { Text("Channel") },
+                            label = { Text("Canal") },
                             singleLine = true,
                         )
                     }
@@ -136,12 +136,12 @@ fun WifiScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Hidden SSID")
+                        Text("SSID Oculto")
                         Switch(checked = hidden, onCheckedChange = { hidden = it })
                     }
                 }
             },
-            dismissButton = { TextButton(onClick = { editingRadio = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { editingRadio = null }) { Text("Cancelar") } },
             confirmButton = {
                 Button(
                     enabled = !invalid160Ch,
@@ -157,7 +157,7 @@ fun WifiScreen(
                         )
                         editingRadio = null
                     },
-                ) { Text("Save") }
+                ) { Text("Salvar") }
             },
         )
     }
@@ -217,11 +217,11 @@ fun WifiScreen(
                         onClick = { vm.applyWifi160Mhz(selected160Ch, forceReprime = false) },
                         enabled = !state.busy && !b2.applying,
                         modifier = Modifier.weight(1f),
-                    ) { Text("Apply 160 MHz (Ch $selected160Ch)") }
+                    ) { Text("Aplicar 160 MHz (Ch $selected160Ch)") }
                     OutlinedButton(
                         onClick = { vm.revertWifi160Mhz() },
                         enabled = !state.busy && !b2.applying,
-                    ) { Text("Revert 80M") }
+                    ) { Text("Reverter 80M") }
                 }
             }
         }
@@ -229,16 +229,16 @@ fun WifiScreen(
         // Radios & SSIDs + Live TxPower
         item {
             SectionCard(
-                title = "Radios & SSIDs",
+                title = "Rádios & SSIDs",
                 icon = Icons.Filled.Wifi,
                 trailing = {
                     IconButton(onClick = { vm.refreshWifi() }, enabled = !state.busy) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh Wi-Fi")
+                        Icon(Icons.Filled.Refresh, contentDescription = "Atualizar Wi-Fi")
                     }
                 },
             ) {
                 if (wifi.radios.isEmpty()) {
-                    Text("Tap refresh to load Wi-Fi radios.", style = MaterialTheme.typography.bodySmall)
+                    Text("Toque em atualizar para carregar os rádios Wi-Fi.", style = MaterialTheme.typography.bodySmall)
                 } else {
                     wifi.radios.forEachIndexed { idx, radio ->
                         if (idx > 0) HorizontalDivider()

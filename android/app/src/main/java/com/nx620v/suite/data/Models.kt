@@ -4,6 +4,8 @@ import com.nx620v.suite.core.EpbsehBands
 
 data class CellInfo(
     val isServing: Boolean,
+    val isScc: Boolean = false,
+    val caRole: String = "",
     val rat: Int,
     val ratName: String,
     val cellId: String = "",
@@ -16,9 +18,16 @@ data class CellInfo(
     val arfcn: Int? = null,
     val band: String = "-",
     val freqMhz: Double? = null,
+    val dlBwMhz: Double? = null,
+    val ulBwMhz: Double? = null,
+    val scsKhz: Int? = null,
     val rsrp: Double? = null,
     val rsrq: Double? = null,
     val sinr: Double? = null,
+    val ri: Int? = null,
+    val dlModName: String? = null,
+    val dlMcs: Int? = null,
+    val cqi: Int? = null,
 )
 
 data class CaCarrierInfo(
@@ -141,8 +150,86 @@ data class SystemMetrics(
     val memTotalMb: Double? = null,
     val dlMbps: Double = 0.0,
     val ulMbps: Double = 0.0,
+    val rxBytes: Long? = null,
+    val txBytes: Long? = null,
+    val ra0Up: Boolean = false,
+    val rai0Up: Boolean = false,
     val conntrackCount: Int? = null,
     val conntrackMax: Int? = null,
+)
+
+data class WifiRadioSummary(
+    val name: String = "",
+    val enabled: Boolean = false,
+    val status: String = "",
+    val channel: String = "",
+    val bandwidth: String = "",
+    val transmitPower: String = "",
+    val tempC: Double? = null,
+    val utilPct: Double? = null,
+    val rxPer: Double? = null,
+    val is160Mhz: Boolean = false,
+)
+
+data class BootAllSummary(
+    val activeCount: Int = 0,
+    val total: Int = 3,
+    val allEnabled: Boolean = false,
+    val anyEnabled: Boolean = false,
+)
+
+data class EstimatedTower(
+    val stationId: Long = 0L,
+    val entity: String = "",
+    val city: String = "",
+    val uf: String = "",
+    val address: String = "",
+    val lat: Double = 0.0,
+    val lon: Double = 0.0,
+    val distanceKm: Double = 0.0,
+    val bearingFromUser: Double = 0.0,
+    val bestSectorAz: Double? = null,
+    val bandsText: String = "",
+    val hasMassiveMimo: Boolean = false,
+    val matchedBand: Boolean = false,
+    val score: Double = 0.0,
+)
+
+data class RfSessionInfo(
+    val id: Int,
+    val name: String,
+    val sampleCount: Int = 0,
+    val startedAt: Double = 0.0,
+)
+
+data class AnatelSyncState(
+    val running: Boolean = false,
+    val phase: String = "idle",
+    val progress: Int = 0,
+    val imported: Int = 0,
+    val error: String = "",
+)
+
+data class AnatelStatus(
+    val totalSites: Int = 0,
+    val ufs: List<String> = emptyList(),
+    val sync: AnatelSyncState = AnatelSyncState(),
+)
+
+data class AnatelSite(
+    val stationId: Long,
+    val entity: String,
+    val city: String,
+    val uf: String,
+    val address: String,
+    val lat: Double,
+    val lon: Double,
+    val bandsText: String,
+    val vendors: String,
+    val hasMassiveMimo: Boolean,
+    val distanceKm: Double? = null,
+    val bearingDeg: Double? = null,
+    val sectorAzimuths: List<Double> = emptyList(),
 )
 
 data class AntennaChains(
@@ -164,6 +251,12 @@ data class SignalSample(
     val sinr: Double?,
     val dlMbps: Double,
     val ulMbps: Double,
+    val socTemp: Double? = null,
+    val pa5Temp: Double? = null,
+    val pa4Temp: Double? = null,
+    val wifi5Temp: Double? = null,
+    val w2Util: Double? = null,
+    val w5Util: Double? = null,
 )
 
 data class TelemetrySnapshot(
@@ -190,12 +283,30 @@ data class TelemetrySnapshot(
     val ipv4: String = "",
     val ipv6: String = "",
     val mobiledogState: String = "unknown",
+    val mobiledogRunning: Boolean = false,
     val thermals: Map<String, Double> = emptyMap(),
     val throttling: ThrottlingInfo = ThrottlingInfo(),
     val system: SystemMetrics = SystemMetrics(),
     val ethPorts: List<EthPortInfo> = emptyList(),
+    val wifi24: WifiRadioSummary = WifiRadioSummary(name = "ra0"),
+    val wifi5: WifiRadioSummary = WifiRadioSummary(name = "rai0"),
+    val fanMode: String = "factory",
     val fanGear: Int? = null,
+    val fanGearName: String = "",
+    val fanPct: Int? = null,
     val fanRpm: Int? = null,
+    val fanPeakTemp: Double? = null,
+    val bootAll: BootAllSummary = BootAllSummary(),
+    val recordingSessionId: Int? = null,
+    val estimatedTowers: List<EstimatedTower> = emptyList(),
+    val starlinkActive: Boolean = false,
+    val starlinkDetected: Boolean = false,
+    val starlinkHasIp: Boolean = false,
+    val starlinkEarfcn: Int = 3425,
+    val starlinkPlmn: String = "72435",
+    val starlinkPcis: List<Int> = emptyList(),
+    val starlinkBestRsrp: Double? = null,
+    val starlinkBestSinr: Double? = null,
     val antennaType: String? = null, // "0"=internal, "1"=external
     val antennaChains: AntennaChains = AntennaChains(),
     val deviceModel: String = "TP-Link NX620v",

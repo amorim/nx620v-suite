@@ -106,9 +106,9 @@ fun RadioScreen(
 
     if (confirmUnlock) {
         DangerConfirmDialog(
-            title = "Unlock All Radio Locks?",
-            message = "Clears EARFCN/cell locks, restores default LTE/NR bands, and cycles RF.",
-            confirmLabel = "Unlock All",
+            title = "Remover todas as travas de rádio?",
+            message = "Limpa travas de EARFCN/célula, restaura bandas LTE/NR padrão e reinicia o RF.",
+            confirmLabel = "Destravar tudo",
             onDismiss = { confirmUnlock = false },
             onConfirm = {
                 confirmUnlock = false
@@ -128,7 +128,7 @@ fun RadioScreen(
             val saOn = t.e5gSaEnabled == true
             val ratSelection = UiCatalogs.techsToRatKey(tech3g, tech4g, tech5g)
             SectionCard(
-                title = "Technologies (RAT) & 5G",
+                title = "Tecnologias (RAT) & 5G",
                 icon = Icons.Filled.NetworkCell,
                 trailing = { StatusPill(t.ratPrefName, MaterialTheme.colorScheme.primary) },
             ) {
@@ -151,7 +151,7 @@ fun RadioScreen(
                 }
                 if (tech5g && !tech4g) {
                     Text(
-                        text = "5G without 4G operates in 5G SA (Standalone) only — NSA requires a 4G anchor.",
+                        text = "5G sem 4G opera apenas em 5G SA (Standalone) — 5G NSA requer âncora 4G.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -161,7 +161,7 @@ fun RadioScreen(
                     enabled = !state.busy && ratSelection != null,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(ratSelection?.let { "Apply ${it.second}" } ?: "Select at least 1 technology")
+                    Text(ratSelection?.let { "Aplicar ${it.second}" } ?: "Selecione ao menos 1 tecnologia")
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 Row(
@@ -173,9 +173,9 @@ fun RadioScreen(
                         Text("5G SA (Standalone)", style = MaterialTheme.typography.titleSmall)
                         Text(
                             text = when {
-                                !saKnown -> "Reading modem 5G state..."
-                                saOn -> "Active (${t.e5gOptName})"
-                                else -> "Disabled — 5G operates in NSA (EN-DC) mode"
+                                !saKnown -> "Lendo estado 5G do modem..."
+                                saOn -> "Ativo (${t.e5gOptName})"
+                                else -> "Desativado — 5G opera em modo NSA (EN-DC)"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -314,7 +314,7 @@ fun RadioScreen(
         // Band Locks (AT+EPBSEH)
         item {
             SectionCard(
-                title = "LTE & NR Band Lock",
+                title = "Trava de Bandas LTE & NR",
                 icon = Icons.Filled.Tune,
                 trailing = {
                     Text(

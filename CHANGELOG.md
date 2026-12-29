@@ -4,6 +4,23 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## v2.0.3 (2026-12-29) — Paridade Visual e Funcional 1:1 no App Android & Tema Claro/Escuro
+
+### App Android (`android/`)
+- **Tema Claro e Escuro 1:1 com o Material 3 da Web (`Theme.kt` + topo do menu lateral):**
+  - Adicionado botão de alternância **Claro / Escuro** no topo da barra lateral hambúrguer (com persistência local e ajuste automático dos ícones da barra de status/navegação do Android).
+  - Paleta Material 3 unificada com a Web (`surfaceContainerLow` + bordas `outlineVariant` nítidas em vez de elevações borradas e cores tonais semânticas consistentes para sucesso/alerta/erro/info).
+- **Menu lateral e cabeçalho 1:1 com a Web Mobile:**
+  - Chips rápidos de estado logo abaixo do cabeçalho (**Trava**, **Térmico/Throttling** e **Boot X/Y** com alternância em 1 toque).
+  - Rodapé do menu com ações rápidas de **Gravar Sessão RF** (iniciar/parar no roteador) e **Reverter modificações**.
+- **Nova aba nativa `Mapa Anatel` (`AnatelScreen.kt`):**
+  - Sincronização da base Anatel no roteador por UF ou Brasil completo com progresso ao vivo, configuração das coordenadas da antena, filtros (operadora, 5G/4G/3G, banda, Massive MIMO e busca), **radar azimutal nativo em Canvas** com cones de setor por operadora e atalho para abrir cada estação no Maps.
+- **Visão Geral completamente reformulada (`OverviewScreen.kt`):**
+  - Cartões lado a lado de **Wi-Fi 2.4 GHz e 5 GHz** (canal, largura 160 MHz, TxP, temperatura, utilização e sparkline), barra de qualidade de sinal `0–100%` + sparkline no cartão Celular, grade visual **Portas & WAN (3×2)** com RX/TX desde o boot e histograma de tráfego (corrigindo o mapeamento de `system.eth_ports`), controles rápidos do **Cooler em 1 toque** (`OFF/LOW/MID/TURBO/Curva/Auto`), gráfico alternável **RF ↔ Térmico**, gráfico temporal de **Rank Index & Modulação**, **Torre Estimada (Anatel)** e **Sessões de Gravação RF**.
+- **Localização completa em Português (PT-BR)** nos painéis Visão Geral, Rádio, Antena & MIMO, Wi-Fi, Hardware, Mapa Anatel e diálogos do sistema.
+
+---
+
 ## v2.0.2 (2026-12-29) — Envio Ultrarrápido (ZIP + SCP Nativo) & Diálogo de Confirmação TLS no Android
 
 ### Performance (`nx-wake/`, `android/`)

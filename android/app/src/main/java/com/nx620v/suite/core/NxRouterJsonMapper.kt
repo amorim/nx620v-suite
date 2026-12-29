@@ -1,7 +1,11 @@
 package com.nx620v.suite.core
 
+import com.nx620v.suite.data.AnatelSite
+import com.nx620v.suite.data.AnatelStatus
+import com.nx620v.suite.data.AnatelSyncState
 import com.nx620v.suite.data.AntennaChains
 import com.nx620v.suite.data.BandScanEntry
+import com.nx620v.suite.data.BootAllSummary
 import com.nx620v.suite.data.CaCarrierInfo
 import com.nx620v.suite.data.CaInfo
 import com.nx620v.suite.data.CellInfo
@@ -13,6 +17,7 @@ import com.nx620v.suite.data.Driver5gInfo
 import com.nx620v.suite.data.EsimInfo
 import com.nx620v.suite.data.EsimMemory
 import com.nx620v.suite.data.EsimProfile
+import com.nx620v.suite.data.EstimatedTower
 import com.nx620v.suite.data.EthPortInfo
 import com.nx620v.suite.data.FanStatus
 import com.nx620v.suite.data.HardwareOverview
@@ -27,6 +32,7 @@ import com.nx620v.suite.data.RebootPromptItem
 import com.nx620v.suite.data.RebootPromptState
 import com.nx620v.suite.data.RfPerfBlockState
 import com.nx620v.suite.data.RfPerfProfile
+import com.nx620v.suite.data.RfSessionInfo
 import com.nx620v.suite.data.RouterAcsStatus
 import com.nx620v.suite.data.RouterUpdateStatus
 import com.nx620v.suite.data.SimInfo
@@ -42,6 +48,7 @@ import com.nx620v.suite.data.WifiClientInfo
 import com.nx620v.suite.data.WifiFullState
 import com.nx620v.suite.data.WifiRadioInfo
 import com.nx620v.suite.data.WifiRadioStat
+import com.nx620v.suite.data.WifiRadioSummary
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -97,6 +104,8 @@ object NxRouterJsonMapper {
 
     private fun parseCell(o: JsonObject): CellInfo = CellInfo(
         isServing = o.boolNull("is_serving") ?: false,
+        isScc = o.boolNull("is_scc") ?: false,
+        caRole = o.strOr("ca_role"),
         rat = o.intNull("rat") ?: 0,
         ratName = o.strOr("rat_name", "-"),
         cellId = o.strOr("cell_id"),
@@ -109,9 +118,16 @@ object NxRouterJsonMapper {
         arfcn = o.intNull("arfcn"),
         band = o.strOr("band", "-"),
         freqMhz = o.dblNull("freq_mhz"),
+        dlBwMhz = o.dblNull("dl_bw_mhz"),
+        ulBwMhz = o.dblNull("ul_bw_mhz"),
+        scsKhz = o.intNull("scs_khz"),
         rsrp = o.dblNull("rsrp"),
         rsrq = o.dblNull("rsrq"),
         sinr = o.dblNull("sinr"),
+        ri = o.intNull("ri"),
+        dlModName = o.strNull("dl_mod_name"),
+        dlMcs = o.intNull("dl_mcs"),
+        cqi = o.intNull("cqi"),
     )
 
     private fun parseCarrier(o: JsonObject): CaCarrierInfo = CaCarrierInfo(
@@ -145,15 +161,16 @@ object NxRouterJsonMapper {
     )
 
     private fun parseEthPorts(arr: List<JsonObject>): List<EthPortInfo> = arr.map { o ->
-        val speedStr = o.strNull("speed")
+        val speedStr = o.strNull("speed_short") ?: o.strNull("speed")
         val speedMbps = o.intNull("speed_mbps")
             ?: speedStr?.filter(Char::isDigit)?.toIntOrNull()
             ?: 0
+        val label = o.strOr("label").ifBlank { o.strOr("name", o.strOr("id")) }
         EthPortInfo(
-            id = o.strOr("id", o.strOr("name")),
-            name = o.strOr("name"),
+            id = o.strOr("id", label),
+            name = label,
             linkUp = o.boolNull("link_up") ?: o.boolNull("up") ?: false,
-            speed = speedStr,
+            speed = speedStr ?: o.strNull("max_speed"),
             duplex = o.strNull("duplex"),
             speedMbps = speedMbps,
         )
@@ -249,6 +266,9 @@ object NxRouterJsonMapper {
         )
 
         val sysObj = o.obj("system")
+        val portsObj = sysObj.obj("ports")
+        val ra0Up = portsObj.obj("ra0").boolNull("up") ?: false
+        val rai0Up = portsObj.obj("rai0").boolNull("up") ?: false
         val system = SystemMetrics(
             cpuPct = sysObj.dblNull("cpu_pct"),
             cpuMhz = sysObj.intNull("cpu_mhz"),
@@ -258,9 +278,48 @@ object NxRouterJsonMapper {
             memTotalMb = sysObj.dblNull("mem_total_mb"),
             dlMbps = sysObj.dblNull("dl_mbps") ?: 0.0,
             ulMbps = sysObj.dblNull("ul_mbps") ?: 0.0,
+            rxBytes = sysObj.longNull("rx_bytes"),
+            txBytes = sysObj.longNull("tx_bytes"),
+            ra0Up = ra0Up,
+            rai0Up = rai0Up,
             conntrackCount = sysObj.intNull("conntrack_count"),
             conntrackMax = sysObj.intNull("conntrack_max"),
         )
+
+        val wifiRadiosArr = o.arr("wifi_radios").ifEmpty { o.obj("web").arr("wifi_radios") }
+        val wifiLiveObj = o.obj("wifi_live")
+        val drv5Obj = o.obj("wifi_160_guard").obj("driver_5g")
+        fun parseWifiSummary(iface: String, portUp: Boolean, check160: Boolean): WifiRadioSummary {
+            val r = wifiRadiosArr.firstOrNull { it.strOr("name") == iface }
+            val wl = wifiLiveObj.obj(iface)
+            val enStr = r.strOr("enable")
+            val stStr = r.strOr("status")
+            val isOff = enStr == "0" || stStr.equals("down", ignoreCase = true) || (!portUp && enStr.isEmpty() && stStr.isEmpty())
+            val isUp = !isOff && (enStr == "1" || stStr.equals("up", ignoreCase = true) || portUp)
+            val is160 = check160 && isUp && (drv5Obj.boolNull("is_160mhz") == true)
+            val ch = if (is160 && drv5Obj.intNull("channel") != null) {
+                drv5Obj.intNull("channel").toString()
+            } else {
+                r.strOr("channel")
+            }
+            val bw = when {
+                !isUp -> "OFF"
+                is160 -> "160MHz"
+                else -> r.strOr("currentOperatingChannelBandwidth").ifBlank { r.strOr("operatingChannelBandwidth") }
+            }
+            return WifiRadioSummary(
+                name = iface,
+                enabled = isUp,
+                status = if (!isUp) "OFF" else stStr.ifBlank { "UP" },
+                channel = ch,
+                bandwidth = bw,
+                transmitPower = r.strOr("transmitPower"),
+                tempC = wl.dblNull("temp_c"),
+                utilPct = wl.dblNull("util_pct"),
+                rxPer = wl.dblNull("rx_per"),
+                is160Mhz = is160,
+            )
+        }
 
         val acObj = o.obj("antenna_chains")
         val chains = AntennaChains(
@@ -277,7 +336,29 @@ object NxRouterJsonMapper {
         )
 
         val fanObj = o.obj("fan")
-        val devObj = o.obj("device")
+        val devObj = o.obj("device") ?: o.obj("web").obj("device")
+        val bootAllObj = o.obj("boot_all")
+        val slObj = o.obj("starlink")
+        val slCfg = slObj.obj("config")
+        val ethList = parseEthPorts(sysObj.arr("eth_ports").ifEmpty { o.arr("eth_ports") })
+        val estTowers = o.arr("estimated_towers").map { tw ->
+            EstimatedTower(
+                stationId = tw.longNull("station_id") ?: 0L,
+                entity = tw.strOr("entity"),
+                city = tw.strOr("city"),
+                uf = tw.strOr("uf"),
+                address = tw.strOr("address"),
+                lat = tw.dblNull("lat") ?: 0.0,
+                lon = tw.dblNull("lon") ?: 0.0,
+                distanceKm = tw.dblNull("distance_km") ?: 0.0,
+                bearingFromUser = tw.dblNull("bearing_from_user") ?: 0.0,
+                bestSectorAz = tw.dblNull("best_sector_az"),
+                bandsText = tw.strOr("bands_text"),
+                hasMassiveMimo = tw.boolNull("has_massive_mimo") ?: false,
+                matchedBand = tw.boolNull("matched_band") ?: false,
+                score = tw.dblNull("score") ?: 0.0,
+            )
+        }
 
         return TelemetrySnapshot(
             timestampMs = tsMs,
@@ -303,17 +384,44 @@ object NxRouterJsonMapper {
             ipv4 = o.strOr("ipv4"),
             ipv6 = o.strOr("ipv6"),
             mobiledogState = o.strOr("mobiledog_state", "unknown"),
+            mobiledogRunning = o.boolNull("mobiledog_running") ?: false,
             thermals = thermMap,
             throttling = throttling,
             system = system,
-            ethPorts = parseEthPorts(o.arr("eth_ports")),
-            fanGear = fanObj.intNull("actual_gear") ?: o.intNull("fan_gear"),
+            ethPorts = ethList,
+            wifi24 = parseWifiSummary("ra0", ra0Up, check160 = false),
+            wifi5 = parseWifiSummary("rai0", rai0Up, check160 = true),
+            fanMode = fanObj.strOr("mode", "factory"),
+            fanGear = fanObj.intNull("gear") ?: fanObj.intNull("actual_gear") ?: o.intNull("fan_gear"),
+            fanGearName = fanObj.strOr("gear_name"),
+            fanPct = fanObj.intNull("pct"),
             fanRpm = fanObj.intNull("rpm") ?: o.intNull("fan_rpm"),
+            fanPeakTemp = fanObj.dblNull("peak_temp") ?: fanObj.dblNull("peak_temp_c"),
+            bootAll = BootAllSummary(
+                activeCount = bootAllObj.intNull("active_count") ?: 0,
+                total = bootAllObj.intNull("total") ?: 3,
+                allEnabled = bootAllObj.boolNull("all_enabled") ?: false,
+                anyEnabled = bootAllObj.boolNull("any_enabled") ?: false,
+            ),
+            recordingSessionId = o.intNull("recording_session_id"),
+            estimatedTowers = estTowers,
+            starlinkActive = slObj.boolNull("active") ?: false,
+            starlinkDetected = slObj.boolNull("satellite_detected") ?: false,
+            starlinkHasIp = slObj.boolNull("satellite_has_ip") ?: false,
+            starlinkEarfcn = slCfg.intNull("earfcn") ?: 3425,
+            starlinkPlmn = slCfg.strOr("plmn", "72435"),
+            starlinkPcis = slObj.intList("current_pcis"),
+            starlinkBestRsrp = slObj.dblNull("best_rsrp"),
+            starlinkBestSinr = slObj.dblNull("best_sinr"),
             antennaType = o.strNull("antenna_type"),
             antennaChains = chains,
-            deviceModel = devObj.strOr("model", o.strOr("device_model", "TP-Link NX620v")),
-            firmwareVersion = devObj.strOr("firmware", o.strOr("firmware_version")),
-            uptimeSec = o.longNull("uptime_s") ?: o.longNull("uptime_sec"),
+            deviceModel = devObj.strOr("X_TP_DeviceModel").ifBlank {
+                devObj.strOr("model", o.strOr("device_model", "TP-Link NX620v"))
+            },
+            firmwareVersion = devObj.strOr("softwareVersion").ifBlank {
+                devObj.strOr("firmware", o.strOr("firmware_version"))
+            },
+            uptimeSec = sysObj.longNull("uptime_sec") ?: devObj.longNull("upTime") ?: o.longNull("uptime_s") ?: o.longNull("uptime_sec"),
             webError = o.strNull("web_error"),
         )
     }
@@ -699,5 +807,82 @@ object NxRouterJsonMapper {
             gw = obj.strOr("gw"),
             hasRevokeToken = obj.boolNull("has_revoke_token") ?: false,
         )
+    }
+
+    fun parseSessions(o: JsonObject): Pair<Int?, List<RfSessionInfo>> {
+        val recId = o.intNull("recording_session_id")
+        val list = o.arr("sessions").map { s ->
+            RfSessionInfo(
+                id = s.intNull("id") ?: 0,
+                name = s.strOr("name"),
+                sampleCount = s.intNull("sample_count") ?: 0,
+                startedAt = s.dblNull("started_at") ?: 0.0,
+            )
+        }
+        return recId to list
+    }
+
+    fun parseAnatelStatus(o: JsonObject): AnatelStatus {
+        val db = o.obj("db") ?: o
+        val sync = o.obj("sync")
+        return AnatelStatus(
+            totalSites = db.intNull("total_sites") ?: 0,
+            ufs = db.strList("ufs"),
+            sync = AnatelSyncState(
+                running = sync.boolNull("running") ?: false,
+                phase = sync.strOr("phase", "idle"),
+                progress = sync.intNull("progress") ?: 0,
+                imported = sync.intNull("imported") ?: 0,
+                error = sync.strOr("error"),
+            ),
+        )
+    }
+
+    fun parseAnatelSites(o: JsonObject, refLat: Double? = null, refLon: Double? = null): List<AnatelSite> {
+        fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+            val r = 6371.0
+            val dLat = Math.toRadians(lat2 - lat1)
+            val dLon = Math.toRadians(lon2 - lon1)
+            val a = kotlin.math.sin(dLat / 2) * kotlin.math.sin(dLat / 2) +
+                kotlin.math.cos(Math.toRadians(lat1)) * kotlin.math.cos(Math.toRadians(lat2)) *
+                kotlin.math.sin(dLon / 2) * kotlin.math.sin(dLon / 2)
+            return r * 2.0 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt((1.0 - a).coerceAtLeast(0.0)))
+        }
+        fun bearingDeg(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+            val p1 = Math.toRadians(lat1)
+            val p2 = Math.toRadians(lat2)
+            val dl = Math.toRadians(lon2 - lon1)
+            val y = kotlin.math.sin(dl) * kotlin.math.cos(p2)
+            val x = kotlin.math.cos(p1) * kotlin.math.sin(p2) - kotlin.math.sin(p1) * kotlin.math.cos(p2) * kotlin.math.cos(dl)
+            return (Math.toDegrees(kotlin.math.atan2(y, x)) + 360.0) % 360.0
+        }
+        return o.arr("sites").map { s ->
+            val lat = s.dblNull("lat") ?: 0.0
+            val lon = s.dblNull("lon") ?: 0.0
+            val azs = buildList {
+                s.arr("techs").forEach { tc ->
+                    tc.arr("sectors").forEach { sec ->
+                        sec.dblNull("azimuth")?.let { add(it) }
+                    }
+                }
+            }
+            val dist = if (refLat != null && refLon != null) haversineKm(refLat, refLon, lat, lon) else null
+            val brg = if (refLat != null && refLon != null) bearingDeg(refLat, refLon, lat, lon) else null
+            AnatelSite(
+                stationId = s.longNull("station_id") ?: 0L,
+                entity = s.strOr("entity"),
+                city = s.strOr("city"),
+                uf = s.strOr("uf"),
+                address = s.strOr("address"),
+                lat = lat,
+                lon = lon,
+                bandsText = s.strOr("bands_text"),
+                vendors = s.strOr("vendors"),
+                hasMassiveMimo = s.boolNull("has_massive_mimo") ?: false,
+                distanceKm = dist,
+                bearingDeg = brg,
+                sectorAzimuths = azs,
+            )
+        }
     }
 }

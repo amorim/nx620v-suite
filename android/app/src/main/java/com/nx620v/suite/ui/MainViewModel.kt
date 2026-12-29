@@ -14,6 +14,8 @@ import com.nx620v.suite.core.RouterConfig
 import com.nx620v.suite.core.SettingsStore
 import com.nx620v.suite.core.SshBridge
 import com.nx620v.suite.core.TPLinkGdprClient
+import com.nx620v.suite.data.AnatelSite
+import com.nx620v.suite.data.AnatelStatus
 import com.nx620v.suite.data.BandScanEntry
 import com.nx620v.suite.data.EsimInfo
 import com.nx620v.suite.data.HardwareOverview
@@ -27,6 +29,7 @@ import com.nx620v.suite.data.RankDistribution
 import com.nx620v.suite.data.RebootPromptState
 import com.nx620v.suite.data.RfModRankSample
 import com.nx620v.suite.data.RfPerfProfile
+import com.nx620v.suite.data.RfSessionInfo
 import com.nx620v.suite.data.RouterAcsStatus
 import com.nx620v.suite.data.RouterUpdateStatus
 import com.nx620v.suite.data.SignalSample
@@ -62,6 +65,7 @@ import java.util.concurrent.atomic.AtomicLong
 enum class Destination(val label: String) {
     OVERVIEW("Visão Geral"),
     RADIO("Rádio"),
+    ANATEL("Mapa Anatel"),
     ANTENNA("Antena & MIMO"),
     HARDWARE("Hardware"),
     WIFI("Wi-Fi"),
@@ -133,6 +137,14 @@ data class AppUiState(
     val tlsPinMismatchDismissedSha: String = "",
     val acsPromptDismissedForever: Boolean = false,
     val acsPromptDismissedSession: Boolean = false,
+    val themeMode: String = "system", // "light", "dark", "system"
+    val sessions: List<RfSessionInfo> = emptyList(),
+    val recordingSessionId: Int? = null,
+    val anatelStatus: AnatelStatus = AnatelStatus(),
+    val anatelSites: List<AnatelSite> = emptyList(),
+    val anatelBusy: Boolean = false,
+    val antennaLat: String = "",
+    val antennaLon: String = "",
     val smsOutput: String = "",
     val ussdOutput: String = "",
     val simInfo: SimInfo? = null,
@@ -217,6 +229,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 selectedOoklaServerId = savedServer?.id,
                 autoDownloadUpdates = autoDl,
                 acsPromptDismissedForever = settingsStore.loadAcsPromptDismissed(),
+                themeMode = settingsStore.loadThemeMode(),
             )
         }
         if (hasLocalNetwork) {
@@ -308,6 +321,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         if (hasLocalNetworkAccess()) startPolling()
+    }
+
+    fun setThemeMode(mode: String) {
+        val clean = if (mode in setOf("light", "dark", "system")) mode else "system"
+        settingsStore.saveThemeMode(clean)
+        _state.update { it.copy(themeMode = clean) }
+    }
+
+    fun toggleLightDarkTheme(currentlyDark: Boolean) {
+        setThemeMode(if (currentlyDark) "light" else "dark")
     }
 
     fun dismissTlsPinMismatch() {
@@ -639,6 +662,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!hasLocalNetworkAccess()) return
         when (dest) {
             Destination.RADIO -> loadRfPerfProfile()
+            Destination.ANATEL -> refreshAnatelAll()
             Destination.ANTENNA -> refreshTelemetryNow(includeExtraRf = true)
             Destination.HARDWARE -> refreshHardware()
             Destination.WIFI -> refreshWifi()
@@ -852,6 +876,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             sinr = sinrVal,
             dlMbps = snap.system.dlMbps,
             ulMbps = snap.system.ulMbps,
+            socTemp = snap.thermals["soc_max"] ?: snap.thermals.values.maxOrNull(),
+            pa5Temp = snap.thermals["nrpa_ntc"],
+            pa4Temp = snap.thermals["ltepa_ntc"],
+            wifi5Temp = snap.wifi5.tempC,
+            w2Util = snap.wifi24.utilPct,
+            w5Util = snap.wifi5.utilPct,
         )
         val isFreshAt = snap.atUpdatedAtMs > 0L && snap.atUpdatedAtMs != lastRecordedAtMs
         val modRankSample = if (isFreshAt) {
@@ -876,6 +906,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 nxRouterOffline = false,
                 connectionError = null,
                 telemetry = snap,
+                recordingSessionId = snap.recordingSessionId,
                 signalHistory = updatedHistory,
                 modRankHistory = updatedModRank,
                 rankDistribution = UiCatalogs.computeRankDistribution(updatedModRank),
@@ -895,6 +926,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.routerAcsStatus == null) {
             refreshRouterAcsStatus()
         }
+        refreshSessions()
         pollJob = viewModelScope.launch {
             while (isActive) {
                 val cur = _state.value
@@ -1985,12 +2017,236 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // --- Boot-All Reapply, Quick Fan, RF Sessions & Mapa Anatel ---
+
+    private var anatelSyncPollJob: Job? = null
+
+    fun toggleAllBootReapply() {
+        val next = !_state.value.telemetry.bootAll.allEnabled
+        runAction("Reaplicação pós-boot") { remoteGateway.toggleAllBootReapply(next) }
+    }
+
+    fun setQuickFan(modeOrGear: String) {
+        runAction("Cooler") { remoteGateway.setQuickFan(modeOrGear) }
+    }
+
+    fun refreshSessions() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getSessions() } }
+                .onSuccess { (recId, list) ->
+                    _state.update { it.copy(recordingSessionId = recId, sessions = list) }
+                }
+        }
+    }
+
+    fun startRecordingSession(name: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.startSession(name) } }
+                res.onSuccess { (recId, list) ->
+                    _state.update {
+                        it.copy(
+                            recordingSessionId = recId,
+                            sessions = list,
+                            snackbarMessage = "Gravação de sessão RF iniciada (#${recId ?: ""})",
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao iniciar gravação: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun stopRecordingSession() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.stopSession() } }
+                res.onSuccess { (_, list) ->
+                    _state.update {
+                        it.copy(
+                            recordingSessionId = null,
+                            sessions = list,
+                            snackbarMessage = "Sessão RF salva com sucesso.",
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao parar gravação: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun deleteSession(id: Int) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.deleteSession(id) } }
+                .onSuccess { (recId, list) ->
+                    _state.update {
+                        it.copy(
+                            recordingSessionId = recId,
+                            sessions = list,
+                            snackbarMessage = "Sessão #$id removida.",
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao remover sessão: ${err.message}") }
+                }
+        }
+    }
+
+    fun sessionExportUrl(id: Int, fmt: String): String = remoteGateway.sessionExportUrl(id, fmt)
+
+    fun refreshAnatelAll() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(anatelBusy = true) }
+            try {
+                val stRes = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getAnatelStatus() } }
+                stRes.onSuccess { st ->
+                    _state.update { it.copy(anatelStatus = st) }
+                    if (st.sync.running) pollAnatelSync()
+                }
+                val coordsRes = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getAntennaCoords() } }
+                coordsRes.onSuccess { (lat, lon) ->
+                    _state.update { it.copy(antennaLat = lat, antennaLon = lon) }
+                    val dLat = lat.toDoubleOrNull()
+                    val dLon = lon.toDoubleOrNull()
+                    if (dLat != null && dLon != null && (_state.value.anatelStatus.totalSites > 0)) {
+                        searchAnatelSites(radiusKm = 10.0)
+                    }
+                }
+            } finally {
+                _state.update { it.copy(anatelBusy = false) }
+            }
+        }
+    }
+
+    fun startAnatelSync(uf: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(anatelBusy = true) }
+            try {
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.syncAnatel(uf) } }
+                res.onSuccess { sync ->
+                    _state.update {
+                        it.copy(
+                            anatelStatus = it.anatelStatus.copy(sync = sync),
+                            snackbarMessage = if (uf.isBlank()) "Sincronizando base Anatel (Brasil)..." else "Sincronizando base Anatel ($uf)...",
+                        )
+                    }
+                    pollAnatelSync()
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao sincronizar Anatel: ${err.message}") }
+                }
+            } finally {
+                _state.update { it.copy(anatelBusy = false) }
+            }
+        }
+    }
+
+    private fun pollAnatelSync() {
+        if (anatelSyncPollJob?.isActive == true) return
+        anatelSyncPollJob = viewModelScope.launch {
+            while (isActive) {
+                delay(1_200L)
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getAnatelStatus() } }
+                val st = res.getOrNull() ?: break
+                _state.update { it.copy(anatelStatus = st) }
+                if (!st.sync.running) {
+                    if (st.sync.error.isBlank()) {
+                        _state.update { it.copy(snackbarMessage = "Base Anatel atualizada (${st.totalSites} estações).") }
+                        searchAnatelSites()
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    fun saveAntennaCoordsAndSearch(lat: String, lon: String, radiusKm: Double = 10.0) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(anatelBusy = true) }
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.saveAntennaCoords(lat, lon) }
+                }
+                res.onSuccess {
+                    _state.update {
+                        it.copy(
+                            antennaLat = lat.trim(),
+                            antennaLon = lon.trim(),
+                            snackbarMessage = "Coordenadas da antena salvas no roteador.",
+                        )
+                    }
+                    refreshTelemetryNow(includeExtraRf = false)
+                    searchAnatelSites(radiusKm = radiusKm)
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao salvar coordenadas: ${err.message}") }
+                }
+            } finally {
+                _state.update { it.copy(anatelBusy = false) }
+            }
+        }
+    }
+
+    fun searchAnatelSites(
+        operator: String = "",
+        tech: String = "",
+        band: String = "",
+        search: String = "",
+        massiveMimo: Boolean = false,
+        radiusKm: Double = 10.0,
+    ) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(anatelBusy = true) }
+            try {
+                val cur = _state.value
+                val refLat = cur.antennaLat.toDoubleOrNull()
+                val refLon = cur.antennaLon.toDoubleOrNull()
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) {
+                        remoteGateway.queryAnatelSites(
+                            refLat = refLat,
+                            refLon = refLon,
+                            radiusKm = radiusKm,
+                            operator = operator,
+                            tech = tech,
+                            band = band,
+                            search = search,
+                            massiveMimo = massiveMimo,
+                        )
+                    }
+                }
+                res.onSuccess { list ->
+                    _state.update { it.copy(anatelSites = list) }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao consultar torres Anatel: ${err.message}") }
+                }
+            } finally {
+                _state.update { it.copy(anatelBusy = false) }
+            }
+        }
+    }
+
     override fun onCleared() {
         AppUpdater.installEventListener = null
         stopTelemetryWebSocket()
         pollJob?.cancel()
         wifi160PollJob?.cancel()
         netloadPollJob?.cancel()
+        anatelSyncPollJob?.cancel()
         otaDownloadJob?.cancel()
         otaCheckJob?.cancel()
         ssh.close()

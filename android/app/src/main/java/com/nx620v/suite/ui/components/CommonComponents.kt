@@ -1,5 +1,6 @@
 package com.nx620v.suite.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +25,6 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,10 +42,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
@@ -56,19 +58,25 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nx620v.suite.core.RouterConfig
+import com.nx620v.suite.data.RfModRankSample
 import com.nx620v.suite.data.SignalSample
+import com.nx620v.suite.ui.theme.LocalNxSemanticColors
+import java.util.Locale
 
 @Composable
 fun SectionCard(
     title: String,
     icon: ImageVector,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    ElevatedCard(
+    Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
@@ -84,16 +92,27 @@ fun SectionCard(
                         imageVector = icon,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(19.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
                 if (trailing != null) trailing()
             }
@@ -109,11 +128,12 @@ fun MetricTile(
     modifier: Modifier = Modifier,
     accent: Color = MaterialTheme.colorScheme.onSurface,
     unit: String = "",
+    subtitle: String? = null,
 ) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text(
@@ -144,6 +164,17 @@ fun MetricTile(
                     )
                 }
             }
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -156,7 +187,7 @@ fun StatusPill(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(8.dp),
         color = color.copy(alpha = 0.16f),
     ) {
         Text(
@@ -166,30 +197,106 @@ fun StatusPill(
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         )
+    }
+}
+
+@Composable
+fun MiniSparkline(
+    values: List<Double?>,
+    color: Color,
+    min: Double,
+    max: Double,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(28.dp),
+    ) {
+        if (values.size < 2) return@Canvas
+        val w = size.width
+        val h = size.height
+        val stepX = w / (values.size - 1).coerceAtLeast(1)
+        val span = (max - min).coerceAtLeast(1.0)
+        val path = Path()
+        var started = false
+        values.forEachIndexed { idx, v ->
+            if (v != null) {
+                val x = idx * stepX
+                val norm = ((v - min) / span).coerceIn(0.0, 1.0)
+                val y = (h - 2f - norm * (h - 4f)).toFloat()
+                if (!started) {
+                    path.moveTo(x, y)
+                    started = true
+                } else {
+                    path.lineTo(x, y)
+                }
+            } else {
+                started = false
+            }
+        }
+        if (!path.isEmpty) {
+            drawPath(
+                path,
+                color = color,
+                style = Stroke(width = 3.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+    }
+}
+
+@Composable
+fun TrafficPulseBars(
+    mbpsValues: List<Double>,
+    modifier: Modifier = Modifier,
+) {
+    val barColor = MaterialTheme.colorScheme.primary
+    val emptyColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val padded = List((24 - mbpsValues.size).coerceAtLeast(0)) { 0.0 } + mbpsValues.takeLast(24)
+    val peak = (padded.maxOrNull() ?: 1.0).coerceAtLeast(1.0)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(34.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        padded.forEach { v ->
+            val frac = (v / peak).toFloat().coerceIn(0.10f, 1.0f)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height((34f * frac).dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (v > 0.0) barColor.copy(alpha = 0.78f) else emptyColor.copy(alpha = 0.45f)),
+            )
+        }
     }
 }
 
 @Composable
 fun SignalSparkline(
     samples: List<SignalSample>,
+    mode: String = "rf",
     modifier: Modifier = Modifier,
 ) {
-    val rsrpLineColor = MaterialTheme.colorScheme.primary
-    val sinrLineColor = MaterialTheme.colorScheme.tertiary
-    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+    val sem = LocalNxSemanticColors.current
+    val primaryCol = MaterialTheme.colorScheme.primary
+    val tertiaryCol = MaterialTheme.colorScheme.tertiary
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
 
     if (samples.size < 2) {
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .height(96.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f), RoundedCornerShape(12.dp)),
+                .height(140.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                "Collecting signal history...",
+                "Coletando histórico de telemetria...",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -197,48 +304,157 @@ fun SignalSparkline(
         return
     }
 
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(96.dp)
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-            .padding(8.dp),
-    ) {
-        val w = size.width
-        val h = size.height
-        val stepX = w / (samples.size - 1).coerceAtLeast(1)
+    val series: List<Triple<String, List<Double?>, Triple<Double, Double, Color>>> = if (mode == "temp") {
+        listOf(
+            Triple("SoC", samples.map { it.socTemp }, Triple(35.0, 95.0, sem.warning)),
+            Triple("PA 5G", samples.map { it.pa5Temp }, Triple(35.0, 95.0, tertiaryCol)),
+            Triple("PA 4G", samples.map { it.pa4Temp }, Triple(35.0, 95.0, sem.info)),
+            Triple("Wi-Fi 5G", samples.map { it.wifi5Temp }, Triple(35.0, 95.0, primaryCol)),
+        )
+    } else {
+        listOf(
+            Triple("RSRP (dBm)", samples.map { it.rsrp }, Triple(-130.0, -60.0, primaryCol)),
+            Triple("SINR (dB)", samples.map { it.sinr }, Triple(-10.0, 35.0, sem.success)),
+        )
+    }
 
-        // Horizontal guide lines
-        for (frac in listOf(0.25f, 0.5f, 0.75f)) {
-            drawLine(gridColor, Offset(0f, h * frac), Offset(w, h * frac), strokeWidth = 1f)
-        }
-
-        fun drawSeries(values: List<Double?>, minVal: Double, maxVal: Double, color: Color) {
-            val path = Path()
-            var started = false
-            val span = (maxVal - minVal).coerceAtLeast(1.0)
-            values.forEachIndexed { idx, v ->
-                if (v != null) {
-                    val x = idx * stepX
-                    val norm = ((v - minVal) / span).coerceIn(0.0, 1.0)
-                    val y = (h - norm * h).toFloat()
-                    if (!started) {
-                        path.moveTo(x, y)
-                        started = true
-                    } else {
-                        path.lineTo(x, y)
-                    }
-                } else {
-                    started = false
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            series.forEach { (label, vals, meta) ->
+                val latest = vals.lastOrNull { it != null }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(meta.third),
+                    )
+                    Text(
+                        text = if (latest != null) {
+                            "$label ${String.format(Locale.US, "%.0f", latest)}"
+                        } else label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-            if (!path.isEmpty) {
-                drawPath(path, color = color, style = Stroke(width = 4f, cap = StrokeCap.Round))
+        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(132.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp))
+                .padding(10.dp),
+        ) {
+            val w = size.width
+            val h = size.height
+            val stepX = w / (samples.size - 1).coerceAtLeast(1)
+
+            for (frac in listOf(0.25f, 0.5f, 0.75f)) {
+                drawLine(gridColor, Offset(0f, h * frac), Offset(w, h * frac), strokeWidth = 1f)
+            }
+
+            series.forEach { (_, values, meta) ->
+                val (minVal, maxVal, color) = meta
+                val path = Path()
+                var started = false
+                val span = (maxVal - minVal).coerceAtLeast(1.0)
+                values.forEachIndexed { idx, v ->
+                    if (v != null) {
+                        val x = idx * stepX
+                        val norm = ((v - minVal) / span).coerceIn(0.0, 1.0)
+                        val y = (h - norm * h).toFloat()
+                        if (!started) {
+                            path.moveTo(x, y)
+                            started = true
+                        } else {
+                            path.lineTo(x, y)
+                        }
+                    } else {
+                        started = false
+                    }
+                }
+                if (!path.isEmpty) {
+                    drawPath(
+                        path,
+                        color = color,
+                        style = Stroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
             }
         }
+    }
+}
 
-        drawSeries(samples.map { it.rsrp }, -130.0, -60.0, rsrpLineColor)
-        drawSeries(samples.map { it.sinr }, -10.0, 35.0, sinrLineColor)
+@Composable
+fun ModulationRankTimelineChart(
+    samples: List<RfModRankSample>,
+    modifier: Modifier = Modifier,
+) {
+    val sem = LocalNxSemanticColors.current
+    val dlColor = MaterialTheme.colorScheme.primary
+    val ulColor = MaterialTheme.colorScheme.tertiary
+    val riColor = sem.success
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+
+    if (samples.size < 2) return
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            listOf("DL Mod" to dlColor, "UL Mod" to ulColor, "Rank (RI)" to riColor).forEach { (lbl, col) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(modifier = Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(col))
+                    Text(lbl, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp))
+                .padding(8.dp),
+        ) {
+            val w = size.width
+            val h = size.height
+            val stepX = w / (samples.size - 1).coerceAtLeast(1)
+            for (frac in listOf(0.25f, 0.5f, 0.75f)) {
+                drawLine(gridColor, Offset(0f, h * frac), Offset(w, h * frac), strokeWidth = 1f)
+            }
+
+            fun drawStep(values: List<Double?>, minV: Double, maxV: Double, color: Color) {
+                val path = Path()
+                var started = false
+                val span = (maxV - minV).coerceAtLeast(1.0)
+                values.forEachIndexed { idx, v ->
+                    if (v != null) {
+                        val x = idx * stepX
+                        val norm = ((v - minV) / span).coerceIn(0.0, 1.0)
+                        val y = (h - norm * h).toFloat()
+                        if (!started) {
+                            path.moveTo(x, y)
+                            started = true
+                        } else {
+                            path.lineTo(x, y)
+                        }
+                    } else {
+                        started = false
+                    }
+                }
+                if (!path.isEmpty) {
+                    drawPath(path, color = color, style = Stroke(width = 3.5f, cap = StrokeCap.Round))
+                }
+            }
+
+            drawStep(samples.map { it.dlMod?.toDouble() }, 0.0, 5.0, dlColor)
+            drawStep(samples.map { it.ulMod?.toDouble() }, 0.0, 5.0, ulColor)
+            drawStep(samples.map { it.ri?.toDouble() }, 1.0, 4.0, riColor)
+        }
     }
 }
 
@@ -246,7 +462,7 @@ fun SignalSparkline(
 fun DangerConfirmDialog(
     title: String,
     message: String,
-    confirmLabel: String = "Confirm",
+    confirmLabel: String = "Confirmar",
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -255,7 +471,7 @@ fun DangerConfirmDialog(
         title = { Text(title) },
         text = { Text(message) },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
         },
         confirmButton = {
             Button(

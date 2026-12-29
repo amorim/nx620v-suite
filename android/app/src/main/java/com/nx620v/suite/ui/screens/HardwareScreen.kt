@@ -80,9 +80,9 @@ fun HardwareScreen(
 
     if (confirmRevertAll) {
         DangerConfirmDialog(
-            title = "Revert All Modifications?",
-            message = "Restores factory fan control, CPU schedutil, HWNAT, telemetry, Diag TCP off, default radio bands, and 5 GHz stock 80 MHz.",
-            confirmLabel = "Revert All",
+            title = "Reverter todas as modificações?",
+            message = "Restaura controle de fábrica da ventoinha, CPU schedutil, HWNAT, telemetria, Diag TCP desligado, bandas padrão de rádio e Wi-Fi 5 GHz em 80 MHz.",
+            confirmLabel = "Reverter tudo",
             onDismiss = { confirmRevertAll = false },
             onConfirm = {
                 confirmRevertAll = false
@@ -94,8 +94,8 @@ fun HardwareScreen(
     pendingDanger?.let { (action, title) ->
         DangerConfirmDialog(
             title = title,
-            message = "This will temporarily interrupt cellular/network connectivity.",
-            confirmLabel = "Execute",
+            message = "Esta ação interromperá temporariamente a conectividade celular e de rede.",
+            confirmLabel = "Executar",
             onDismiss = { pendingDanger = null },
             onConfirm = {
                 pendingDanger = null
@@ -113,11 +113,11 @@ fun HardwareScreen(
         item {
             val ds = hw.diagStream
             SectionCard(
-                title = "Remote Diag Stream (TCP)",
+                title = "Stream Diag Remoto (TCP)",
                 icon = Icons.Filled.BugReport,
                 trailing = {
                     StatusPill(
-                        text = if (ds.listening) "LISTENING" else if (ds.running) "STARTING" else "OFF",
+                        text = if (ds.listening) "ESCUTANDO" else if (ds.running) "INICIANDO" else "OFF",
                         color = if (ds.listening) SignalGood else MaterialTheme.colorScheme.outline,
                     )
                 },
@@ -132,7 +132,7 @@ fun HardwareScreen(
                     OutlinedTextField(
                         value = diagPortText,
                         onValueChange = { diagPortText = it.filter(Char::isDigit) },
-                        label = { Text("TCP Port") },
+                        label = { Text("Porta TCP") },
                         singleLine = true,
                         isError = diagPortText.isNotBlank() && !validDiagPort,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -146,7 +146,7 @@ fun HardwareScreen(
                         enabled = !state.busy && validDiagPort,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (ds.running) "Stop Stream" else "Start Stream")
+                        Text(if (ds.running) "Parar Stream" else "Iniciar Stream")
                     }
                 }
                 if (ds.endpoint.isNotBlank()) {
@@ -164,7 +164,7 @@ fun HardwareScreen(
         item {
             val fan = hw.fan
             SectionCard(
-                title = "Fan Control",
+                title = "Controle da Ventoinha (Cooler)",
                 icon = Icons.Filled.Air,
                 trailing = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -177,7 +177,7 @@ fun HardwareScreen(
                 },
             ) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("factory" to "Factory", "manual" to "Manual", "curve" to "Curve").forEach { (m, lbl) ->
+                    listOf("factory" to "Fábrica", "manual" to "Manual", "curve" to "Curva").forEach { (m, lbl) ->
                         FilterChip(
                             selected = cfg.fanMode == m,
                             onClick = { vm.setFanMode(m) },
@@ -225,7 +225,7 @@ fun HardwareScreen(
                         )
                         OutlinedTextField(
                             value = hystText, onValueChange = { hystText = sanitizeDec(it) },
-                            label = { Text("Hysteresis °C") }, singleLine = true,
+                            label = { Text("Histerese °C") }, singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
                         )
@@ -240,7 +240,7 @@ fun HardwareScreen(
                             )
                         },
                         enabled = !state.busy,
-                    ) { Text("Save Curve") }
+                    ) { Text("Salvar Curva") }
                 }
             }
         }
@@ -248,7 +248,7 @@ fun HardwareScreen(
         // Thermals & Throttling
         item {
             SectionCard(
-                title = "Thermal Sensors",
+                title = "Sensores Térmicos",
                 icon = Icons.Filled.DeviceThermostat,
                 trailing = {
                     IconButton(onClick = { vm.refreshHardware() }, enabled = !state.busy) {
@@ -257,7 +257,7 @@ fun HardwareScreen(
                 },
             ) {
                 if (t.thermals.isEmpty()) {
-                    Text("No sensors read yet.", style = MaterialTheme.typography.bodySmall)
+                    Text("Nenhum sensor lido ainda.", style = MaterialTheme.typography.bodySmall)
                 } else {
                     val entries = t.thermals.entries.toList().chunked(3)
                     entries.forEach { row ->
@@ -362,7 +362,7 @@ fun HardwareScreen(
         // LEDs
         if (hw.leds.isNotEmpty()) {
             item {
-                SectionCard(title = "Router LEDs", icon = Icons.Filled.Lightbulb) {
+                SectionCard(title = "LEDs do Roteador", icon = Icons.Filled.Lightbulb) {
                     hw.leds.forEach { led ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -390,18 +390,18 @@ fun HardwareScreen(
 
         // Privacy / Telemetry Kill-Switch
         item {
-            SectionCard(title = "Telemetry & Privacy", icon = Icons.Filled.Security) {
+            SectionCard(title = "Telemetria & Privacidade", icon = Icons.Filled.Security) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { vm.setTelemetryPrivacy(true) },
                         enabled = !state.busy,
                         modifier = Modifier.weight(1f),
-                    ) { Text("Block Telemetry") }
+                    ) { Text("Bloquear Telemetria") }
                     OutlinedButton(
                         onClick = { vm.setTelemetryPrivacy(false) },
                         enabled = !state.busy,
                         modifier = Modifier.weight(1f),
-                    ) { Text("Restore") }
+                    ) { Text("Restaurar") }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
@@ -439,7 +439,7 @@ fun HardwareScreen(
         // System Daemons
         if (hw.daemons.isNotEmpty()) {
             item {
-                SectionCard(title = "System Daemons", icon = Icons.Filled.Memory) {
+                SectionCard(title = "Daemons do Sistema", icon = Icons.Filled.Memory) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         hw.daemons.forEach { d ->
                             val lbl = when {
@@ -461,11 +461,11 @@ fun HardwareScreen(
 
         // Network Diagnostics (Ping / Traceroute / Nslookup)
         item {
-            SectionCard(title = "Network Diagnostics", icon = Icons.Filled.Lan) {
+            SectionCard(title = "Diagnóstico de Rede", icon = Icons.Filled.Lan) {
                 OutlinedTextField(
                     value = netDiagTarget,
                     onValueChange = { netDiagTarget = it },
-                    label = { Text("Host or IP") },
+                    label = { Text("Host ou IP") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -487,16 +487,16 @@ fun HardwareScreen(
         // LAN Clients
         item {
             SectionCard(
-                title = "LAN Clients (${state.lanClients.size})",
+                title = "Clientes LAN (${state.lanClients.size})",
                 icon = Icons.Filled.Devices,
                 trailing = {
                     IconButton(onClick = { vm.refreshLanClients() }, enabled = !state.busy) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh LAN clients")
+                        Icon(Icons.Filled.Refresh, contentDescription = "Atualizar clientes LAN")
                     }
                 },
             ) {
                 if (state.lanClients.isEmpty()) {
-                    Text("Tap refresh to list active ARP/DHCP clients.", style = MaterialTheme.typography.bodySmall)
+                    Text("Toque em atualizar para listar clientes ARP/DHCP ativos.", style = MaterialTheme.typography.bodySmall)
                 } else {
                     state.lanClients.forEachIndexed { idx, c ->
                         if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -529,7 +529,7 @@ fun HardwareScreen(
                 trailing = { StatusPill(t.mobiledogState.uppercase(), MaterialTheme.colorScheme.primary) },
             ) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("pause" to "Pause", "resume" to "Resume", "stop" to "Stop", "start" to "Start").forEach { (act, lbl) ->
+                    listOf("pause" to "Pausar", "resume" to "Retomar", "stop" to "Parar", "start" to "Iniciar").forEach { (act, lbl) ->
                         FilledTonalButton(onClick = { vm.controlMobiledog(act) }, enabled = !state.busy) { Text(lbl) }
                     }
                 }
@@ -538,27 +538,27 @@ fun HardwareScreen(
 
         // Power Actions
         item {
-            SectionCard(title = "Power & RF Control", icon = Icons.Filled.PowerSettingsNew) {
+            SectionCard(title = "Energia & Controle RF", icon = Icons.Filled.PowerSettingsNew) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = { vm.powerAction("rf_cycle") }, enabled = !state.busy) { Text("RF Cycle") }
-                    OutlinedButton(onClick = { vm.powerAction("airplane_on") }, enabled = !state.busy) { Text("Airplane On") }
-                    OutlinedButton(onClick = { vm.powerAction("airplane_off") }, enabled = !state.busy) { Text("Airplane Off") }
+                    FilledTonalButton(onClick = { vm.powerAction("rf_cycle") }, enabled = !state.busy) { Text("Ciclar RF") }
+                    OutlinedButton(onClick = { vm.powerAction("airplane_on") }, enabled = !state.busy) { Text("Modo Avião ON") }
+                    OutlinedButton(onClick = { vm.powerAction("airplane_off") }, enabled = !state.busy) { Text("Modo Avião OFF") }
                     Button(
-                        onClick = { pendingDanger = "modem_reboot" to "Reboot Modem (CFUN=1,1)?" },
+                        onClick = { pendingDanger = "modem_reboot" to "Reiniciar Modem (CFUN=1,1)?" },
                         enabled = !state.busy,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    ) { Text("Modem Reboot") }
+                    ) { Text("Reiniciar Modem") }
                     Button(
-                        onClick = { pendingDanger = "router_reboot" to "Reboot NX620v Router?" },
+                        onClick = { pendingDanger = "router_reboot" to "Reiniciar Roteador NX620v?" },
                         enabled = !state.busy,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    ) { Text("Router Reboot") }
+                    ) { Text("Reiniciar Roteador") }
                     OutlinedButton(
                         onClick = { confirmRevertAll = true },
                         enabled = !state.busy,
                     ) {
                         Icon(Icons.Filled.Restore, contentDescription = null)
-                        Text(" Revert All Mods")
+                        Text(" Reverter Tudo")
                     }
                 }
             }
@@ -567,7 +567,7 @@ fun HardwareScreen(
         // Storage mounts
         if (hw.storage.isNotEmpty()) {
             item {
-                SectionCard(title = "Storage", icon = Icons.Filled.SettingsEthernet) {
+                SectionCard(title = "Armazenamento", icon = Icons.Filled.SettingsEthernet) {
                     hw.storage.forEach { m ->
                         Text(
                             text = "${m.mount}: ${m.usedMb} / ${m.totalMb} MB (${m.usePct})",

@@ -763,4 +763,110 @@ class NxRouterRemoteGateway(
                 put("kv", JsonPrimitive(kv))
             },
         ).toString()
+
+    // --- Boot-All Reapply, Quick Fan, RF Sessions & Anatel ---
+
+    fun toggleAllBootReapply(enabled: Boolean): String {
+        client.postJson("/api/suites/boot-all", buildJsonObject { put("enabled", JsonPrimitive(enabled)) })
+        return if (enabled) "Reaplicação pós-boot ativada (Sistema, Wi-Fi 160M, Cooler)" else "Reaplicação pós-boot desativada"
+    }
+
+    fun setQuickFan(modeOrGear: String): String {
+        val body = when (modeOrGear) {
+            "factory", "curve" -> buildJsonObject { put("mode", JsonPrimitive(modeOrGear)) }
+            else -> buildJsonObject {
+                put("mode", JsonPrimitive("manual"))
+                put("manual_gear", JsonPrimitive(modeOrGear.toIntOrNull()?.coerceIn(0, 3) ?: 2))
+            }
+        }
+        val r = client.postJson("/api/fan/config", body)
+        val m = r.str("mode").uppercase(Locale.US)
+        val gName = r.str("gear_name")
+        val pct = (r["pct"] as? JsonPrimitive)?.intOrNull
+        return if (gName.isNotBlank() && pct != null) "Cooler → $m ($gName · $pct%)" else "Cooler atualizado"
+    }
+
+    fun getSessions(): Pair<Int?, List<RfSessionInfo>> =
+        NxRouterJsonMapper.parseSessions(client.getJson("/api/sessions"))
+
+    fun startSession(name: String): Pair<Int?, List<RfSessionInfo>> {
+        val r = client.postJson("/api/sessions/start?name=${enc(name.ifBlank { "Sessão RF" })}")
+        val sid = (r["session_id"] as? JsonPrimitive)?.intOrNull
+        val (_, list) = NxRouterJsonMapper.parseSessions(r)
+        return sid to list
+    }
+
+    fun stopSession(): Pair<Int?, List<RfSessionInfo>> {
+        val r = client.postJson("/api/sessions/stop")
+        val (_, list) = NxRouterJsonMapper.parseSessions(r)
+        return null to list
+    }
+
+    fun deleteSession(id: Int): Pair<Int?, List<RfSessionInfo>> =
+        NxRouterJsonMapper.parseSessions(client.deleteJson("/api/sessions/$id"))
+
+    fun sessionExportUrl(id: Int, fmt: String): String {
+        val pinParam = if (client.uiPin.isNotEmpty()) "&pin=${enc(client.uiPin)}" else ""
+        return "${client.baseUrl}/api/sessions/$id/export?fmt=${enc(fmt)}$pinParam"
+    }
+
+    fun getAnatelStatus(): AnatelStatus =
+        NxRouterJsonMapper.parseAnatelStatus(client.getJson("/api/anatel/status"))
+
+    fun syncAnatel(uf: String): AnatelSyncState {
+        val ufs = if (uf.isBlank()) JsonArray(emptyList()) else JsonArray(listOf(JsonPrimitive(uf.uppercase(Locale.US))))
+        val r = client.postJson("/api/anatel/sync", buildJsonObject { put("ufs", ufs) }, timeoutSec = 30L)
+        return NxRouterJsonMapper.parseAnatelStatus(r).sync
+    }
+
+    fun getAntennaCoords(): Pair<String, String> {
+        val boot = client.getJson("/api/bootstrap", timeoutSec = 8L)
+        val settings = boot["settings"] as? JsonObject
+        val lat = (settings?.get("antenna_lat") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val lon = (settings?.get("antenna_lon") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        return lat to lon
+    }
+
+    fun saveAntennaCoords(lat: String, lon: String) {
+        client.postJson(
+            "/api/settings",
+            buildJsonObject {
+                put("antenna_lat", JsonPrimitive(lat.trim()))
+                put("antenna_lon", JsonPrimitive(lon.trim()))
+            },
+        )
+    }
+
+    fun queryAnatelSites(
+        refLat: Double? = null,
+        refLon: Double? = null,
+        radiusKm: Double = 10.0,
+        operator: String = "",
+        tech: String = "",
+        band: String = "",
+        search: String = "",
+        massiveMimo: Boolean = false,
+        limit: Int = 250,
+    ): List<AnatelSite> {
+        val params = mutableListOf("limit=$limit")
+        val q = search.trim()
+        if (q.isNotEmpty()) {
+            params.add("search=${enc(q)}")
+        } else if (refLat != null && refLon != null) {
+            val dLat = radiusKm / 111.0
+            val dLon = radiusKm / (111.0 * kotlin.math.abs(kotlin.math.cos(Math.toRadians(refLat))).coerceAtLeast(0.2))
+            params.add("south=${String.format(Locale.US, "%.5f", refLat - dLat)}")
+            params.add("north=${String.format(Locale.US, "%.5f", refLat + dLat)}")
+            params.add("west=${String.format(Locale.US, "%.5f", refLon - dLon)}")
+            params.add("east=${String.format(Locale.US, "%.5f", refLon + dLon)}")
+            params.add("lat=${String.format(Locale.US, "%.5f", refLat)}")
+            params.add("lon=${String.format(Locale.US, "%.5f", refLon)}")
+        }
+        if (operator.isNotBlank()) params.add("operator=${enc(operator)}")
+        if (tech.isNotBlank()) params.add("tech=${enc(tech)}")
+        if (band.isNotBlank()) params.add("band=${enc(band.trim())}")
+        if (massiveMimo) params.add("massive_mimo=true")
+        val r = client.getJson("/api/anatel/sites?${params.joinToString("&")}", timeoutSec = 20L)
+        return NxRouterJsonMapper.parseAnatelSites(r, refLat = refLat, refLon = refLon)
+    }
 }

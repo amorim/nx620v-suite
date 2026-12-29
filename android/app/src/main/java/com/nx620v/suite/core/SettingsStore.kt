@@ -289,6 +289,14 @@ class SettingsStore(private val context: Context) {
         prefs.edit().putBoolean(KEY_ACS_PROMPT_DISMISSED, dismissed).apply()
     }
 
+    fun loadThemeMode(): String =
+        prefs.getString(KEY_THEME_MODE, "system")?.takeIf { it in setOf("light", "dark", "system") } ?: "system"
+
+    fun saveThemeMode(mode: String) {
+        val clean = if (mode in setOf("light", "dark", "system")) mode else "system"
+        prefs.edit().putString(KEY_THEME_MODE, clean).apply()
+    }
+
     companion object {
         private const val KEY_HOST = "host"
         private const val KEY_ROUTER_PORT = "router_port"
@@ -316,5 +324,6 @@ class SettingsStore(private val context: Context) {
         private const val KEY_SELECTED_SERVER = "selected_ookla_server_v1"
         private const val KEY_AUTO_DOWNLOAD_UPDATES = "auto_download_updates_v1"
         private const val KEY_ACS_PROMPT_DISMISSED = "acs_prompt_dismissed_v1"
+        private const val KEY_THEME_MODE = "theme_mode_v1"
     }
 }

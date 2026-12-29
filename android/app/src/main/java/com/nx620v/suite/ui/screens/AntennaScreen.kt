@@ -52,14 +52,14 @@ fun AntennaScreen(
         // Internal / External Antenna Switch
         item {
             SectionCard(
-                title = "Antenna Source",
+                title = "Fonte da Antena",
                 icon = Icons.Filled.SettingsInputAntenna,
                 trailing = {
                     StatusPill(
                         text = when {
-                            !antKnown -> "UNKNOWN"
-                            isExternal -> "EXTERNAL"
-                            else -> "INTERNAL"
+                            !antKnown -> "DESCONHECIDA"
+                            isExternal -> "EXTERNA"
+                            else -> "INTERNA"
                         },
                         color = if (antKnown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                     )
@@ -74,34 +74,34 @@ fun AntennaScreen(
                             onClick = { vm.setAntennaExternal(false) },
                             enabled = !state.busy,
                             modifier = Modifier.weight(1f),
-                        ) { Text("Internal") }
+                        ) { Text("Interna") }
                         OutlinedButton(
                             onClick = { vm.setAntennaExternal(true) },
                             enabled = !state.busy,
                             modifier = Modifier.weight(1f),
-                        ) { Text("External (SMA)") }
+                        ) { Text("Externa (SMA)") }
                     } else if (antKnown && isExternal) {
                         OutlinedButton(
                             onClick = { vm.setAntennaExternal(false) },
                             enabled = !state.busy,
                             modifier = Modifier.weight(1f),
-                        ) { Text("Internal") }
+                        ) { Text("Interna") }
                         Button(
                             onClick = { vm.setAntennaExternal(true) },
                             enabled = !state.busy,
                             modifier = Modifier.weight(1f),
-                        ) { Text("External (SMA)") }
+                        ) { Text("Externa (SMA)") }
                     } else {
                         OutlinedButton(
                             onClick = { vm.setAntennaExternal(false) },
                             enabled = !state.busy,
                             modifier = Modifier.weight(1f),
-                        ) { Text("Internal") }
+                        ) { Text("Interna") }
                         OutlinedButton(
                             onClick = { vm.setAntennaExternal(true) },
                             enabled = !state.busy,
                             modifier = Modifier.weight(1f),
-                        ) { Text("External (SMA)") }
+                        ) { Text("Externa (SMA)") }
                     }
                 }
             }
@@ -110,17 +110,17 @@ fun AntennaScreen(
         // Per-Antenna LTE Chains
         item {
             SectionCard(
-                title = "LTE Rx Chains",
+                title = "Cadeias Rx LTE (por Antena)",
                 icon = Icons.Filled.SignalCellularAlt,
                 trailing = {
                     IconButton(onClick = { vm.refreshTelemetryNow(includeExtraRf = true) }, enabled = !state.busy) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh chains")
+                        Icon(Icons.Filled.Refresh, contentDescription = "Atualizar cadeias")
                     }
                 },
             ) {
                 if (chains.lteRsrp.isEmpty() && chains.lteSinr.isEmpty()) {
                     Text(
-                        "Tap refresh to query per-antenna Rx chains.",
+                        "Toque em atualizar para consultar as cadeias Rx por antena.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -161,10 +161,10 @@ fun AntennaScreen(
 
         // Per-Antenna 5G NR SSB Chains
         item {
-            SectionCard(title = "5G NR SSB Rx Chains", icon = Icons.Filled.CellWifi) {
+            SectionCard(title = "Cadeias Rx 5G NR SSB", icon = Icons.Filled.CellWifi) {
                 if (chains.nrRsrp.isEmpty() && chains.nrSinr.isEmpty()) {
                     Text(
-                        "No 5G NR chain measurements active.",
+                        "Nenhuma medição de cadeia 5G NR ativa.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -205,7 +205,7 @@ fun AntennaScreen(
 
         // MIMO & CA Info
         item {
-            SectionCard(title = "MIMO & CA Details", icon = Icons.Filled.SettingsInputAntenna) {
+            SectionCard(title = "Detalhes MIMO & CA", icon = Icons.Filled.SettingsInputAntenna) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilledTonalButton(onClick = { vm.setMimo("4g", "4x4") }, enabled = !state.busy) { Text("4G 4×4") }
                     OutlinedButton(onClick = { vm.setMimo("4g", "2x2") }, enabled = !state.busy) { Text("4G 2×2") }
