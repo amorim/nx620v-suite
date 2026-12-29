@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const version = "2.0.1"
+const version = "2.0.2"
 
 func main() {
 	hostFlag := flag.String("host", "", "IP do NX620v na LAN (padrao: 192.168.1.1)")

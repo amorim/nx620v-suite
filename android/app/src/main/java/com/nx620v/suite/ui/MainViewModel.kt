@@ -73,6 +73,11 @@ enum class Destination(val label: String) {
     APP("Aplicativo"),
 }
 
+data class TlsPinMismatchPrompt(
+    val expectedSha256: String,
+    val actualSha256: String,
+)
+
 data class AppUiState(
     val config: RouterConfig = RouterConfig(),
     val destination: Destination = Destination.OVERVIEW,
@@ -124,6 +129,8 @@ data class AppUiState(
     val routerAcsStatus: RouterAcsStatus? = null,
     val routerAcsBusy: Boolean = false,
     val pendingEnrollInvite: ParsedEnrollInvite? = null,
+    val tlsPinMismatch: TlsPinMismatchPrompt? = null,
+    val tlsPinMismatchDismissedSha: String = "",
     val acsPromptDismissedForever: Boolean = false,
     val acsPromptDismissedSession: Boolean = false,
     val smsOutput: String = "",
@@ -294,7 +301,53 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 config = next,
                 tlsFingerprint = "",
-                snackbarMessage = "Certificado TLS fixado removido. Novo certificado será validado na próxima conexão.",
+                tlsPinMismatch = null,
+                tlsPinMismatchDismissedSha = "",
+                connectionError = null,
+                snackbarMessage = "Certificado TLS fixado removido. Reconectando ao roteador...",
+            )
+        }
+        if (hasLocalNetworkAccess()) startPolling()
+    }
+
+    fun dismissTlsPinMismatch() {
+        _state.update {
+            it.copy(
+                tlsPinMismatchDismissedSha = it.tlsPinMismatch?.actualSha256 ?: it.tlsPinMismatchDismissedSha,
+                tlsPinMismatch = null,
+            )
+        }
+    }
+
+    private fun reportCertPinMismatch(err: CertPinMismatchException) {
+        _state.update { cur ->
+            val show = err.actualSha256.isNotBlank() && err.actualSha256 != cur.tlsPinMismatchDismissedSha
+            cur.copy(
+                connected = false,
+                wsConnected = false,
+                nxRouterOffline = false,
+                connectionError = err.message,
+                tlsPinMismatch = if (show) TlsPinMismatchPrompt(err.expectedSha256, err.actualSha256) else cur.tlsPinMismatch,
+            )
+        }
+    }
+
+    private fun clearPinnedCertificateSilently() {
+        val next = _state.value.config.copy(pinnedCertSha256 = "")
+        settingsStore.save(next)
+        nxRouter.configure(
+            host = next.host,
+            port = next.routerPort,
+            uiPin = next.uiPin,
+            useHttps = next.useHttps,
+            pinnedSha256 = "",
+        )
+        _state.update {
+            it.copy(
+                config = next,
+                tlsFingerprint = "",
+                tlsPinMismatch = null,
+                tlsPinMismatchDismissedSha = "",
             )
         }
     }
@@ -310,9 +363,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val ok = runCatchingNonCancel {
                     withContext(Dispatchers.IO) {
-                        OfflineBootstrapHelper.wakeNxRouterViaLan(api, ssh, nxRouter) { msg ->
-                            _state.update { it.copy(bootstrapStatus = msg) }
-                        }
+                        OfflineBootstrapHelper.wakeNxRouterViaLan(
+                            api = api,
+                            ssh = ssh,
+                            nxRouter = nxRouter,
+                            onStatus = { msg -> _state.update { it.copy(bootstrapStatus = msg) } },
+                            onFreshInstall = { clearPinnedCertificateSilently() },
+                        )
                     }
                 }
                 ok.onSuccess { alive ->
@@ -677,6 +734,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 localNetworkGranted = hasLocalNetwork,
                 showSettingsDialog = false,
                 connectionError = null,
+                tlsPinMismatch = if (endpointChanged) null else base.tlsPinMismatch,
+                tlsPinMismatchDismissedSha = if (endpointChanged) "" else base.tlsPinMismatchDismissedSha,
                 pollingPaused = false,
             )
         }
@@ -752,11 +811,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 viewModelScope.launch { handleStateSync(scope) }
             },
             onFailure = { err ->
-                _state.update {
-                    it.copy(
-                        wsConnected = false,
-                        connectionError = if (err is CertPinMismatchException) err.message else it.connectionError,
-                    )
+                if (err is CertPinMismatchException) {
+                    reportCertPinMismatch(err)
+                } else {
+                    _state.update { it.copy(wsConnected = false) }
                 }
             },
         )
@@ -880,14 +938,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }.onFailure { err ->
-                val isPinErr = err is CertPinMismatchException
-                _state.update {
-                    it.copy(
-                        connected = false,
-                        wsConnected = false,
-                        nxRouterOffline = !isPinErr,
-                        connectionError = err.message ?: "nx-router offline em ${it.config.host}:${it.config.routerPort}",
-                    )
+                if (err is CertPinMismatchException) {
+                    reportCertPinMismatch(err)
+                } else {
+                    _state.update {
+                        it.copy(
+                            connected = false,
+                            wsConnected = false,
+                            nxRouterOffline = true,
+                            connectionError = err.message ?: "nx-router offline em ${it.config.host}:${it.config.routerPort}",
+                        )
+                    }
                 }
             }
         }

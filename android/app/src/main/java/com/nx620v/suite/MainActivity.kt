@@ -82,6 +82,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -363,6 +364,37 @@ fun NX620vApp(vm: MainViewModel = viewModel()) {
                         )
                     },
                 ) { Text("Ativar") }
+            },
+        )
+    }
+
+    state.tlsPinMismatch?.let { mismatch ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissTlsPinMismatch() },
+            title = { Text("Certificado TLS alterado") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "O certificado HTTPS do NX620v mudou — isso é normal após reinstalar a suíte do zero ou resetar o roteador. Deseja limpar o certificado salvo e confiar no novo?",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "Anterior: ${mismatch.expectedSha256.take(29)}…\nNovo:     ${mismatch.actualSha256.take(29)}…",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissTlsPinMismatch() }) {
+                    Text("Cancelar")
+                }
+            },
+            confirmButton = {
+                Button(onClick = { vm.resetPinnedCertificate() }) {
+                    Text("Limpar TLS e reconectar")
+                }
             },
         )
     }

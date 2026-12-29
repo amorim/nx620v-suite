@@ -1,19 +1,24 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"compress/flate"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -344,13 +349,7 @@ func dialSSHClient(ctx context.Context, host string, sshPort int, user, pass str
 	return ssh.NewClient(c, chans, reqs), nil
 }
 
-func runSSHShellScript(ctx context.Context, host string, sshPort int, user, pass, script string, timeout time.Duration) (string, error) {
-	client, err := dialSSHClient(ctx, host, sshPort, user, pass, timeout)
-	if err != nil {
-		return "", err
-	}
-	defer client.Close()
-
+func runShellOnClient(ctx context.Context, client *ssh.Client, script string, timeout time.Duration) (string, error) {
 	sess, err := client.NewSession()
 	if err != nil {
 		return "", err
@@ -384,8 +383,184 @@ func runSSHShellScript(ctx context.Context, host string, sshPort int, user, pass
 	return strings.ReplaceAll(stdout.String(), "\r", ""), nil
 }
 
+func runSSHShellScript(ctx context.Context, host string, sshPort int, user, pass, script string, timeout time.Duration) (string, error) {
+	client, err := dialSSHClient(ctx, host, sshPort, user, pass, timeout)
+	if err != nil {
+		return "", err
+	}
+	defer client.Close()
+	return runShellOnClient(ctx, client, script, timeout)
+}
+
+// compressZipSingle builds a minimal PKZIP 2.0 single-entry archive with flags=0x0000
+// (no data descriptor), because BusyBox unzip on the NX620v rejects flag bit 3 (0x0008).
+func compressZipSingle(entryName string, data []byte) ([]byte, error) {
+	var comp bytes.Buffer
+	comp.Grow(len(data) / 2)
+	fw, err := flate.NewWriter(&comp, flate.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := fw.Write(data); err != nil {
+		return nil, err
+	}
+	if err := fw.Close(); err != nil {
+		return nil, err
+	}
+
+	compBytes := comp.Bytes()
+	crc := crc32.ChecksumIEEE(data)
+	nameBytes := []byte(entryName)
+	compLen := uint32(len(compBytes))
+	rawLen := uint32(len(data))
+	nameLen := uint16(len(nameBytes))
+
+	var out bytes.Buffer
+	out.Grow(30 + len(nameBytes) + len(compBytes) + 46 + len(nameBytes) + 22)
+
+	// Local File Header (flags = 0x0000, method = 8 deflate)
+	var lfh [30]byte
+	binary.LittleEndian.PutUint32(lfh[0:4], 0x04034b50)
+	binary.LittleEndian.PutUint16(lfh[4:6], 20)
+	binary.LittleEndian.PutUint16(lfh[6:8], 0)
+	binary.LittleEndian.PutUint16(lfh[8:10], 8)
+	binary.LittleEndian.PutUint32(lfh[14:18], crc)
+	binary.LittleEndian.PutUint32(lfh[18:22], compLen)
+	binary.LittleEndian.PutUint32(lfh[22:26], rawLen)
+	binary.LittleEndian.PutUint16(lfh[26:28], nameLen)
+	out.Write(lfh[:])
+	out.Write(nameBytes)
+	out.Write(compBytes)
+
+	cdOffset := uint32(out.Len())
+
+	// Central Directory File Header
+	var cdh [46]byte
+	binary.LittleEndian.PutUint32(cdh[0:4], 0x02014b50)
+	binary.LittleEndian.PutUint16(cdh[4:6], 20)
+	binary.LittleEndian.PutUint16(cdh[6:8], 20)
+	binary.LittleEndian.PutUint16(cdh[8:10], 0)
+	binary.LittleEndian.PutUint16(cdh[10:12], 8)
+	binary.LittleEndian.PutUint32(cdh[16:20], crc)
+	binary.LittleEndian.PutUint32(cdh[20:24], compLen)
+	binary.LittleEndian.PutUint32(cdh[24:28], rawLen)
+	binary.LittleEndian.PutUint16(cdh[28:30], nameLen)
+	out.Write(cdh[:])
+	out.Write(nameBytes)
+
+	cdSize := uint32(out.Len()) - cdOffset
+
+	// End of Central Directory Record
+	var eocd [22]byte
+	binary.LittleEndian.PutUint32(eocd[0:4], 0x06054b50)
+	binary.LittleEndian.PutUint16(eocd[8:10], 1)
+	binary.LittleEndian.PutUint16(eocd[10:12], 1)
+	binary.LittleEndian.PutUint32(eocd[12:16], cdSize)
+	binary.LittleEndian.PutUint32(eocd[16:20], cdOffset)
+	out.Write(eocd[:])
+
+	return out.Bytes(), nil
+}
+
+func readScpAck(r *bufio.Reader) error {
+	b, err := r.ReadByte()
+	if err != nil {
+		return fmt.Errorf("falha ao ler resposta do scp: %w", err)
+	}
+	switch b {
+	case 0:
+		return nil
+	case 1, 2:
+		msg, _ := r.ReadString('\n')
+		return fmt.Errorf("scp retornou erro: %s", strings.TrimSpace(msg))
+	default:
+		return fmt.Errorf("resposta inesperada do scp (0x%02x)", b)
+	}
+}
+
+// scpUploadOnClient streams raw binary bytes over a non-PTY Dropbear shell via `scp -t`.
+func scpUploadOnClient(ctx context.Context, client *ssh.Client, remotePath string, payload []byte, onProgress func(sent, total int64)) error {
+	sess, err := client.NewSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+
+	stdout, err := sess.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	stdin, err := sess.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := sess.Shell(); err != nil {
+		return err
+	}
+
+	br := bufio.NewReaderSize(stdout, 4096)
+	const readyMarker = "__NX_SCP_READY__"
+	if _, err := io.WriteString(stdin, "echo \"__NX_SCP\"\"_READY__\"\n"); err != nil {
+		return err
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return fmt.Errorf("falha ao sincronizar shell para scp: %w", err)
+		}
+		if strings.TrimRight(line, "\r\n") == readyMarker {
+			break
+		}
+	}
+
+	if _, err := fmt.Fprintf(stdin, "export PATH=/sbin:/usr/sbin:/bin:/usr/bin\nscp -t %s\n", remotePath); err != nil {
+		return err
+	}
+	if err := readScpAck(br); err != nil {
+		return err
+	}
+
+	fname := path.Base(remotePath)
+	if _, err := fmt.Fprintf(stdin, "C0644 %d %s\n", len(payload), fname); err != nil {
+		return err
+	}
+	if err := readScpAck(br); err != nil {
+		return err
+	}
+
+	total := int64(len(payload))
+	var sent int64
+	const step = 32 * 1024
+	for offset := 0; offset < len(payload); offset += step {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := offset + step
+		if end > len(payload) {
+			end = len(payload)
+		}
+		n, err := stdin.Write(payload[offset:end])
+		sent += int64(n)
+		if onProgress != nil {
+			onProgress(sent, total)
+		}
+		if err != nil {
+			return fmt.Errorf("erro durante transferencia scp: %w", err)
+		}
+	}
+	if _, err := stdin.Write([]byte{0}); err != nil {
+		return err
+	}
+	if err := readScpAck(br); err != nil {
+		return err
+	}
+	_ = stdin.Close()
+	return nil
+}
+
 // installRouterOnDevice uploads nx-router (from localFile or GitHub Releases) to /data/nx-router/
-// over native Go SSH using OpenSSL base64 + SHA-256 verification and runs atomic `install` + RAM watchdog.
+// over native Go SSH (fast ZIP + raw SCP stream with base64 fallback) + SHA-256 verification
+// and runs atomic `install` + RAM watchdog.
 func installRouterOnDevice(ctx context.Context, cfg Config, localFile, repo string) error {
 	var data []byte
 	var shaHex, verLabel string
@@ -408,17 +583,23 @@ func installRouterOnDevice(ctx context.Context, cfg Config, localFile, repo stri
 		}
 	}
 
-	// Ensure Dropbear SSH is reachable first
-	probeCmd := "export PATH=/sbin:/usr/sbin:/bin:/usr/bin\necho __NX_CHK_BEGIN__\nuname -m\n[ -x /usr/sbin/mobile_cli ] && echo MODEM=1\ndf -P /data | tail -n 1\necho __NX_CHK_END__\nexit\n"
-	out, err := runSSHShellScript(ctx, cfg.Host, cfg.SSHPort, cfg.User, cfg.Pass, probeCmd, 20*time.Second)
+	// Open a single persistent SSH client (waking Dropbear via GDPR if needed)
+	client, err := dialSSHClient(ctx, cfg.Host, cfg.SSHPort, cfg.User, cfg.Pass, 3*time.Minute)
 	if err != nil && isSSHUnreachable(err) {
 		fmt.Printf("Habilitando SSH local em %s para primeira instalacao...\n", cfg.Host)
 		if werr := wakeDropbearLAN(ctx, cfg.Host, cfg.User, cfg.Pass, cfg.SSHPort); werr != nil {
 			return werr
 		}
 		time.Sleep(400 * time.Millisecond)
-		out, err = runSSHShellScript(ctx, cfg.Host, cfg.SSHPort, cfg.User, cfg.Pass, probeCmd, 20*time.Second)
+		client, err = dialSSHClient(ctx, cfg.Host, cfg.SSHPort, cfg.User, cfg.Pass, 3*time.Minute)
 	}
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	probeCmd := "export PATH=/sbin:/usr/sbin:/bin:/usr/bin\necho __NX_CHK_BEGIN__\nuname -m\n[ -x /usr/sbin/mobile_cli ] && echo MODEM=1\ncommand -v scp >/dev/null 2>&1 && echo HAS_SCP=1\ncommand -v unzip >/dev/null 2>&1 && echo HAS_UNZIP=1\ndf -P /data | tail -n 1\necho __NX_CHK_END__\nexit\n"
+	out, err := runShellOnClient(ctx, client, probeCmd, 20*time.Second)
 	if err != nil {
 		return err
 	}
@@ -436,34 +617,92 @@ func installRouterOnDevice(ctx context.Context, cfg Config, localFile, repo stri
 		}
 	}
 
-	fmt.Printf("Enviando nx-router (%s · %.2f MB) para /data/nx-router/ no NX620v...\n", verLabel, float64(len(data))/(1024*1024))
-	// Format standard 76-col base64 lines for BusyBox/OpenSSL compatibility
-	b64Raw := base64.StdEncoding.EncodeToString(data)
-	var b64Buf strings.Builder
-	b64Buf.Grow(len(b64Raw) + len(b64Raw)/76 + 128)
-	for i := 0; i < len(b64Raw); i += 76 {
-		end := i + 76
-		if end > len(b64Raw) {
-			end = len(b64Raw)
+	hasScp := strings.Contains(out, "HAS_SCP=1")
+	hasUnzip := strings.Contains(out, "HAS_UNZIP=1")
+	var upOut string
+	uploadStart := time.Now()
+
+	printProgress := func(label string, totalBytes int64) func(sent, total int64) {
+		lastPct := -1
+		t0 := time.Now()
+		return func(sent, total int64) {
+			if total <= 0 {
+				return
+			}
+			pct := int(sent * 100 / total)
+			if pct == lastPct && sent < total {
+				return
+			}
+			lastPct = pct
+			elapsed := time.Since(t0).Seconds()
+			mbps := 0.0
+			if elapsed > 0.05 {
+				mbps = (float64(sent) / (1024 * 1024)) / elapsed
+			}
+			fmt.Printf("\r%s %3d%% (%.1f/%.1f MB · %.1f MB/s)", label, pct, float64(sent)/(1024*1024), float64(totalBytes)/(1024*1024), mbps)
 		}
-		b64Buf.WriteString(b64Raw[i:end])
-		b64Buf.WriteByte('\n')
 	}
 
-	uploadScript := fmt.Sprintf(
-		"export PATH=/sbin:/usr/sbin:/bin:/usr/bin\nmkdir -p /data/nx-router\nopenssl enc -d -base64 > /data/nx-router/nx-router.new <<'NXEOF'\n%sNXEOF\necho __NX_SHA__$(openssl dgst -sha256 /data/nx-router/nx-router.new)\nexit\n",
-		b64Buf.String(),
-	)
-	upOut, err := runSSHShellScript(ctx, cfg.Host, cfg.SSHPort, cfg.User, cfg.Pass, uploadScript, 3*time.Minute)
-	if err != nil {
-		return fmt.Errorf("falha ao enviar binario para o roteador: %w", err)
+	if hasScp && hasUnzip {
+		zipBytes, zerr := compressZipSingle("nx-router.new", data)
+		if zerr != nil {
+			return fmt.Errorf("falha ao comprimir binario: %w", zerr)
+		}
+		label := fmt.Sprintf("Enviando nx-router (%s · %.1f MB zip):", verLabel, float64(len(zipBytes))/(1024*1024))
+		if err := scpUploadOnClient(ctx, client, "/tmp/nx-router-upload.zip", zipBytes, printProgress(label, int64(len(zipBytes)))); err != nil {
+			fmt.Println()
+			return fmt.Errorf("falha ao enviar binario via scp: %w", err)
+		}
+		fmt.Println()
+		extractCmd := "export PATH=/sbin:/usr/sbin:/bin:/usr/bin\nmkdir -p /data/nx-router\nrm -f /data/nx-router/nx-router.new\nunzip -o /tmp/nx-router-upload.zip -d /data/nx-router >/dev/null 2>&1\nRC=$?\nrm -f /tmp/nx-router-upload.zip\necho __NX_UZ_RC=${RC}__\nif [ \"$RC\" -eq 0 ]; then echo __NX_SHA__$(openssl dgst -sha256 /data/nx-router/nx-router.new); fi\nexit\n"
+		upOut, err = runShellOnClient(ctx, client, extractCmd, 45*time.Second)
+		if err != nil {
+			return fmt.Errorf("falha ao extrair binario no roteador: %w", err)
+		}
+	} else if hasScp {
+		if _, err := runShellOnClient(ctx, client, "mkdir -p /data/nx-router && rm -f /data/nx-router/nx-router.new\nexit\n", 10*time.Second); err != nil {
+			return err
+		}
+		label := fmt.Sprintf("Enviando nx-router (%s · %.1f MB):", verLabel, float64(len(data))/(1024*1024))
+		if err := scpUploadOnClient(ctx, client, "/data/nx-router/nx-router.new", data, printProgress(label, int64(len(data)))); err != nil {
+			fmt.Println()
+			return fmt.Errorf("falha ao enviar binario via scp: %w", err)
+		}
+		fmt.Println()
+		upOut, err = runShellOnClient(ctx, client, "export PATH=/sbin:/usr/sbin:/bin:/usr/bin\necho __NX_SHA__$(openssl dgst -sha256 /data/nx-router/nx-router.new)\nexit\n", 20*time.Second)
+		if err != nil {
+			return fmt.Errorf("falha ao verificar SHA-256 no roteador: %w", err)
+		}
+	} else {
+		fmt.Printf("Enviando nx-router (%s · %.2f MB) para /data/nx-router/ no NX620v...\n", verLabel, float64(len(data))/(1024*1024))
+		b64Raw := base64.StdEncoding.EncodeToString(data)
+		var b64Buf strings.Builder
+		b64Buf.Grow(len(b64Raw) + len(b64Raw)/76 + 128)
+		for i := 0; i < len(b64Raw); i += 76 {
+			end := i + 76
+			if end > len(b64Raw) {
+				end = len(b64Raw)
+			}
+			b64Buf.WriteString(b64Raw[i:end])
+			b64Buf.WriteByte('\n')
+		}
+
+		uploadScript := fmt.Sprintf(
+			"export PATH=/sbin:/usr/sbin:/bin:/usr/bin\nmkdir -p /data/nx-router\nopenssl enc -d -base64 > /data/nx-router/nx-router.new <<'NXEOF'\n%sNXEOF\necho __NX_SHA__$(openssl dgst -sha256 /data/nx-router/nx-router.new)\nexit\n",
+			b64Buf.String(),
+		)
+		upOut, err = runShellOnClient(ctx, client, uploadScript, 3*time.Minute)
+		if err != nil {
+			return fmt.Errorf("falha ao enviar binario para o roteador: %w", err)
+		}
 	}
+
 	if !strings.Contains(strings.ToLower(upOut), strings.ToLower(shaHex)) {
-		_, _ = runSSHShellScript(ctx, cfg.Host, cfg.SSHPort, cfg.User, cfg.Pass, "rm -f /data/nx-router/nx-router.new\nexit\n", 10*time.Second)
+		_, _ = runShellOnClient(ctx, client, "rm -f /data/nx-router/nx-router.new /tmp/nx-router-upload.zip\nexit\n", 10*time.Second)
 		return errors.New("SHA-256 no roteador nao conferiu apos upload; instalacao cancelada")
 	}
 
-	fmt.Println("SHA-256 verificado no roteador. Instalando e iniciando nx-router...")
+	fmt.Printf("SHA-256 verificado em %.1fs. Instalando e iniciando nx-router...\n", time.Since(uploadStart).Seconds())
 	installScript := `export PATH=/sbin:/usr/sbin:/bin:/usr/bin
 echo __NX_INST_BEGIN__
 chmod 755 /data/nx-router/nx-router.new
@@ -488,7 +727,7 @@ fi
 echo __NX_INST_RC=${RC}__
 exit
 `
-	instOut, err := runSSHShellScript(ctx, cfg.Host, cfg.SSHPort, cfg.User, cfg.Pass, installScript, 45*time.Second)
+	instOut, err := runShellOnClient(ctx, client, installScript, 45*time.Second)
 	if err != nil {
 		return fmt.Errorf("falha na instalacao no roteador: %w", err)
 	}

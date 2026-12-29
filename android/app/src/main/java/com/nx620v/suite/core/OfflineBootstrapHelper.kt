@@ -14,10 +14,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.CRC32
+import java.util.zip.Deflater
 
 data class NxAcsBundle(
     val schemaVersion: Int,
@@ -84,6 +89,85 @@ object OfflineBootstrapHelper {
     internal fun sha256Hex(data: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(data)
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Builds a minimal PKZIP 2.0 single-entry archive with flags=0x0000 (no data descriptor),
+     * required because BusyBox `unzip` on the NX620v rejects flag bit 3 (0x0008).
+     */
+    internal fun compressZipSingle(entryName: String, data: ByteArray): ByteArray {
+        val deflater = Deflater(Deflater.BEST_SPEED, /* nowrap = */ true)
+        val compOut = ByteArrayOutputStream(data.size / 2)
+        try {
+            deflater.setInput(data)
+            deflater.finish()
+            val buf = ByteArray(32 * 1024)
+            while (!deflater.finished()) {
+                val n = deflater.deflate(buf)
+                if (n > 0) compOut.write(buf, 0, n)
+            }
+        } finally {
+            deflater.end()
+        }
+        val compBytes = compOut.toByteArray()
+        val crc = CRC32().apply { update(data) }.value.toInt()
+        val nameBytes = entryName.toByteArray(Charsets.UTF_8)
+        val compLen = compBytes.size
+        val rawLen = data.size
+        val nameLen = nameBytes.size.toShort()
+
+        val lfhSize = 30 + nameBytes.size
+        val cdOffset = lfhSize + compLen
+        val cdSize = 46 + nameBytes.size
+        val totalSize = cdOffset + cdSize + 22
+
+        val bb = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN)
+        // Local File Header (flags = 0x0000, method = 8 deflate)
+        bb.putInt(0x04034b50)
+        bb.putShort(20)
+        bb.putShort(0)
+        bb.putShort(8)
+        bb.putShort(0)
+        bb.putShort(0)
+        bb.putInt(crc)
+        bb.putInt(compLen)
+        bb.putInt(rawLen)
+        bb.putShort(nameLen)
+        bb.putShort(0)
+        bb.put(nameBytes)
+        bb.put(compBytes)
+
+        // Central Directory File Header
+        bb.putInt(0x02014b50)
+        bb.putShort(20)
+        bb.putShort(20)
+        bb.putShort(0)
+        bb.putShort(8)
+        bb.putShort(0)
+        bb.putShort(0)
+        bb.putInt(crc)
+        bb.putInt(compLen)
+        bb.putInt(rawLen)
+        bb.putShort(nameLen)
+        bb.putShort(0)
+        bb.putShort(0)
+        bb.putShort(0)
+        bb.putShort(0)
+        bb.putInt(0)
+        bb.putInt(0)
+        bb.put(nameBytes)
+
+        // End of Central Directory Record
+        bb.putInt(0x06054b50)
+        bb.putShort(0)
+        bb.putShort(0)
+        bb.putShort(1)
+        bb.putShort(1)
+        bb.putInt(cdSize)
+        bb.putInt(cdOffset)
+        bb.putShort(0)
+
+        return bb.array()
     }
 
     private fun parseVersionTuple(tag: String): Pair<IntArray, String>? {
@@ -219,10 +303,11 @@ object OfflineBootstrapHelper {
         repo: String = BuildConfig.GITHUB_REPO,
         onStatus: (String) -> Unit = {},
         adminPass: String = "",
+        onFreshInstall: () -> Unit = {},
     ): Boolean {
         onStatus("Verificando compatibilidade e espaço em /data no NX620v...")
         val chk = ssh.runShell(
-            "export PATH=/sbin:/usr/sbin:/bin:/usr/bin; uname -m; [ -x /usr/sbin/mobile_cli ] && echo MODEM=1; df -P /data | tail -n 1",
+            "export PATH=/sbin:/usr/sbin:/bin:/usr/bin; uname -m; [ -x /usr/sbin/mobile_cli ] && echo MODEM=1; command -v scp >/dev/null 2>&1 && echo HAS_SCP=1; command -v unzip >/dev/null 2>&1 && echo HAS_UNZIP=1; df -P /data | tail -n 1",
             timeoutMs = 15_000L,
         )
         if ("aarch64" !in chk || "MODEM=1" !in chk) {
@@ -239,30 +324,55 @@ object OfflineBootstrapHelper {
         }
 
         val dl = fetchLatestRouterBinary(repo, onStatus)
-        val total = dl.bytes.size
-        ssh.runShell("mkdir -p /data/nx-router && rm -f /data/nx-router/nx-router.new", timeoutMs = 10_000L)
+        val hasScp = "HAS_SCP=1" in chk
+        val hasUnzip = "HAS_UNZIP=1" in chk
 
-        // Upload in 192 KiB (multiple of 3 bytes) base64 chunks decoded directly by OpenSSL
-        val chunkBytes = 192 * 1024
-        val b64 = Base64.getMimeEncoder(76, byteArrayOf('\n'.code.toByte()))
-        var offset = 0
-        while (offset < total) {
-            val end = minOf(offset + chunkBytes, total)
-            val slice = dl.bytes.copyOfRange(offset, end)
-            val encoded = b64.encodeToString(slice)
-            val pct = ((end.toLong() * 100L) / total.toLong()).toInt()
-            onStatus("Enviando nx-router v${dl.version} para o roteador ($pct%)...")
+        val shaOut: String = if (hasScp && hasUnzip) {
+            onStatus("Comprimindo nx-router v${dl.version} para envio rápido...")
+            val zipBytes = compressZipSingle("nx-router.new", dl.bytes)
+            val zipMb = String.format(Locale.US, "%.1f", zipBytes.size / (1024.0 * 1024.0))
+            ssh.scpUpload("/tmp/nx-router-upload.zip", zipBytes) { sent, total ->
+                val pct = if (total > 0L) ((sent * 100L) / total).toInt() else 100
+                onStatus("Enviando nx-router v${dl.version} ($zipMb MB · $pct%)...")
+            }
+            onStatus("Extraindo e verificando integridade SHA-256 no roteador...")
             ssh.runShell(
-                "openssl enc -d -base64 >> /data/nx-router/nx-router.new <<'NXEOF'\n$encoded\nNXEOF",
-                timeoutMs = 30_000L,
+                "export PATH=/sbin:/usr/sbin:/bin:/usr/bin; mkdir -p /data/nx-router && rm -f /data/nx-router/nx-router.new && unzip -o /tmp/nx-router-upload.zip -d /data/nx-router >/dev/null 2>&1; RC=${'$'}?; rm -f /tmp/nx-router-upload.zip; echo __UZ_RC=${'$'}RC; [ \"${'$'}RC\" -eq 0 ] && openssl dgst -sha256 /data/nx-router/nx-router.new",
+                timeoutMs = 45_000L,
             )
-            offset = end
+        } else if (hasScp) {
+            ssh.runShell("mkdir -p /data/nx-router && rm -f /data/nx-router/nx-router.new", timeoutMs = 10_000L)
+            val rawMb = String.format(Locale.US, "%.1f", dl.bytes.size / (1024.0 * 1024.0))
+            ssh.scpUpload("/data/nx-router/nx-router.new", dl.bytes) { sent, total ->
+                val pct = if (total > 0L) ((sent * 100L) / total).toInt() else 100
+                onStatus("Enviando nx-router v${dl.version} ($rawMb MB · $pct%)...")
+            }
+            onStatus("Verificando integridade SHA-256 no roteador...")
+            ssh.runShell("export PATH=/sbin:/usr/sbin:/bin:/usr/bin; openssl dgst -sha256 /data/nx-router/nx-router.new", timeoutMs = 20_000L)
+        } else {
+            val total = dl.bytes.size
+            ssh.runShell("mkdir -p /data/nx-router && rm -f /data/nx-router/nx-router.new", timeoutMs = 10_000L)
+            val chunkBytes = 512 * 1024
+            val b64 = Base64.getMimeEncoder(76, byteArrayOf('\n'.code.toByte()))
+            var offset = 0
+            while (offset < total) {
+                val end = minOf(offset + chunkBytes, total)
+                val slice = dl.bytes.copyOfRange(offset, end)
+                val encoded = b64.encodeToString(slice)
+                val pct = ((end.toLong() * 100L) / total.toLong()).toInt()
+                onStatus("Enviando nx-router v${dl.version} para o roteador ($pct%)...")
+                ssh.runShell(
+                    "openssl enc -d -base64 >> /data/nx-router/nx-router.new <<'NXEOF'\n$encoded\nNXEOF",
+                    timeoutMs = 30_000L,
+                )
+                offset = end
+            }
+            onStatus("Verificando integridade SHA-256 no roteador...")
+            ssh.runShell("export PATH=/sbin:/usr/sbin:/bin:/usr/bin; openssl dgst -sha256 /data/nx-router/nx-router.new", timeoutMs = 20_000L)
         }
 
-        onStatus("Verificando integridade SHA-256 no roteador...")
-        val shaOut = ssh.runShell("openssl dgst -sha256 /data/nx-router/nx-router.new", timeoutMs = 20_000L)
         if (!shaOut.lowercase(Locale.US).contains(dl.sha256.lowercase(Locale.US))) {
-            runCatching { ssh.runShell("rm -f /data/nx-router/nx-router.new", timeoutMs = 5_000L) }
+            runCatching { ssh.runShell("rm -f /data/nx-router/nx-router.new /tmp/nx-router-upload.zip", timeoutMs = 5_000L) }
             throw IllegalStateException("SHA-256 no roteador não conferiu após o envio; instalação cancelada.")
         }
 
@@ -274,7 +384,15 @@ object OfflineBootstrapHelper {
             RC=${'$'}?
             if [ "${'$'}RC" -eq 0 ]; then
               if [ ! -f /tmp/nx-router-wd.pid ] || ! kill -0 "${'$'}(cat /tmp/nx-router-wd.pid 2>/dev/null)" 2>/dev/null; then
-                printf '#!/bin/sh\ntrap "" HUP\necho ${'$'}${'$'} > /tmp/nx-router-wd.pid\nwhile true; do\n  sleep 30\n  %s status >/dev/null 2>&1 || %s start >/dev/null 2>&1\ndone\n' "$REMOTE_BIN" "$REMOTE_BIN" > /tmp/nx-router-wd.sh
+                cat > /tmp/nx-router-wd.sh <<'NXWD'
+#!/bin/sh
+trap '' HUP
+echo ${'$'}${'$'} > /tmp/nx-router-wd.pid
+while true; do
+  sleep 30
+  /data/nx-router/nx-router status >/dev/null 2>&1 || /data/nx-router/nx-router start >/dev/null 2>&1
+done
+NXWD
                 chmod 700 /tmp/nx-router-wd.sh
                 trap '' HUP
                 (/bin/sh /tmp/nx-router-wd.sh </dev/null >/dev/null 2>&1 &)
@@ -286,6 +404,9 @@ object OfflineBootstrapHelper {
         if ("__INST_RC=0" !in instOut) {
             throw IllegalStateException("Falha ao instalar nx-router no roteador: ${instOut.takeLast(240)}")
         }
+
+        // Clear any stale pinned TLS cert from a previous installation before probing :8620
+        onFreshInstall()
 
         onStatus("Aguardando painel embarcado responder em :${nxRouter.port}...")
         repeat(24) {
@@ -322,6 +443,7 @@ object OfflineBootstrapHelper {
         ssh: SshBridge,
         nxRouter: NxRouterClient,
         onStatus: (String) -> Unit = {},
+        onFreshInstall: () -> Unit = {},
     ): Boolean {
         if (api.password.isBlank()) {
             throw IllegalStateException("Informe a senha de administrador em Conexão do Roteador para acordar o nx-router via LAN.")
@@ -335,7 +457,15 @@ object OfflineBootstrapHelper {
               $REMOTE_BIN start 2>&1; RC=${'$'}?
               if [ "${'$'}RC" -eq 0 ]; then
                 if [ ! -f /tmp/nx-router-wd.pid ] || ! kill -0 "${'$'}(cat /tmp/nx-router-wd.pid 2>/dev/null)" 2>/dev/null; then
-                  printf '#!/bin/sh\ntrap "" HUP\necho ${'$'}${'$'} > /tmp/nx-router-wd.pid\nwhile true; do\n  sleep 30\n  %s status >/dev/null 2>&1 || %s start >/dev/null 2>&1\ndone\n' "$REMOTE_BIN" "$REMOTE_BIN" > /tmp/nx-router-wd.sh
+                  cat > /tmp/nx-router-wd.sh <<'NXWD'
+#!/bin/sh
+trap '' HUP
+echo ${'$'}${'$'} > /tmp/nx-router-wd.pid
+while true; do
+  sleep 30
+  /data/nx-router/nx-router status >/dev/null 2>&1 || /data/nx-router/nx-router start >/dev/null 2>&1
+done
+NXWD
                   chmod 700 /tmp/nx-router-wd.sh
                   trap '' HUP
                   (/bin/sh /tmp/nx-router-wd.sh </dev/null >/dev/null 2>&1 &)
@@ -347,7 +477,14 @@ object OfflineBootstrapHelper {
         val out = ssh.runShell(wakeCmd, timeoutMs = 25_000L)
         if ("__MISSING__" in out) {
             onStatus("nx-router não encontrado no roteador. Iniciando instalação automática...")
-            return installNxRouterViaLan(ssh, nxRouter, BuildConfig.GITHUB_REPO, onStatus, adminPass = api.password)
+            return installNxRouterViaLan(
+                ssh = ssh,
+                nxRouter = nxRouter,
+                repo = BuildConfig.GITHUB_REPO,
+                onStatus = onStatus,
+                adminPass = api.password,
+                onFreshInstall = onFreshInstall,
+            )
         }
 
         onStatus("Aguardando painel embarcado responder em :${nxRouter.port}...")

@@ -3,7 +3,10 @@ package com.nx620v.suite.core
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.util.Properties
@@ -353,6 +356,98 @@ class SshBridge(
             }
             closeLocked()
             throw SshBridgeException("SSH streaming command timed out (${timeoutMs / 1000}s)")
+        }
+    }
+
+    /**
+     * Streams raw binary bytes to [remotePath] over a dedicated non-PTY shell channel running
+     * Dropbear's `scp -t` on the already-authenticated SSH session (zero base64 overhead).
+     */
+    fun scpUpload(
+        remotePath: String,
+        data: ByteArray,
+        timeoutMs: Long = 120_000L,
+        onProgress: (sent: Long, total: Long) -> Unit = { _, _ -> },
+    ) {
+        synchronized(lock) {
+            ensureConnectedLocked()
+            val s = session ?: throw SshBridgeException("SSH session unavailable")
+            val ch = s.openChannel("shell") as ChannelShell
+            ch.setPty(false)
+            try {
+                val inp = BufferedInputStream(ch.inputStream, 8192)
+                val out = BufferedOutputStream(ch.outputStream, 65536)
+                ch.connect(minOf(timeoutMs.toInt(), 10_000))
+
+                fun readLineRaw(): String {
+                    val buf = ByteArrayOutputStream(128)
+                    while (true) {
+                        val b = inp.read()
+                        if (b == -1) throw SshBridgeException("SSH stream ended during SCP handshake")
+                        if (b == '\n'.code) break
+                        if (b != '\r'.code) buf.write(b)
+                    }
+                    return buf.toString("UTF-8")
+                }
+
+                fun readScpAck() {
+                    val b = inp.read()
+                    when (b) {
+                        0 -> return
+                        1, 2 -> {
+                            val msg = runCatching { readLineRaw() }.getOrDefault("")
+                            throw SshBridgeException("SCP retornou erro: ${msg.ifBlank { "código $b" }}")
+                        }
+                        -1 -> throw SshBridgeException("Conexão SCP encerrada inesperadamente")
+                        else -> throw SshBridgeException("Resposta inesperada do SCP (0x%02x)".format(b))
+                    }
+                }
+
+                // Consume MOTD/banner cleanly before launching `scp -t`
+                val readyMarker = "__NX_SCP_READY__"
+                out.write("echo \"__NX_SCP\"\"_READY__\"\n".toByteArray(Charsets.UTF_8))
+                out.flush()
+                while (true) {
+                    val line = readLineRaw()
+                    if (line == readyMarker) break
+                }
+
+                out.write("export PATH=/sbin:/usr/sbin:/bin:/usr/bin\nscp -t $remotePath\n".toByteArray(Charsets.UTF_8))
+                out.flush()
+                readScpAck()
+
+                val fileName = remotePath.substringAfterLast('/')
+                out.write("C0644 ${data.size} $fileName\n".toByteArray(Charsets.UTF_8))
+                out.flush()
+                readScpAck()
+
+                val total = data.size.toLong()
+                var sent = 0L
+                var lastReportedPct = -1
+                val step = 32 * 1024
+                var offset = 0
+                while (offset < data.size) {
+                    val len = minOf(step, data.size - offset)
+                    out.write(data, offset, len)
+                    offset += len
+                    sent += len
+                    val pct = if (total > 0L) ((sent * 100L) / total).toInt() else 100
+                    if (pct != lastReportedPct) {
+                        lastReportedPct = pct
+                        onProgress(sent, total)
+                    }
+                }
+                out.write(0)
+                out.flush()
+                readScpAck()
+                runCatching { out.close() }
+            } catch (e: SshBridgeException) {
+                throw e
+            } catch (e: Exception) {
+                throw SshBridgeException("Falha no envio SCP: ${e.message}", e)
+            } finally {
+                runCatching { ch.disconnect() }
+            }
         }
     }
 

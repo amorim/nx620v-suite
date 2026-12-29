@@ -4,6 +4,20 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## v2.0.2 (2026-12-29) — Envio Ultrarrápido (ZIP + SCP Nativo) & Diálogo de Confirmação TLS no Android
+
+### Performance (`nx-wake/`, `android/`)
+- **Envio do `nx-router` até ~40× mais rápido na 1ª instalação (PC e Android):**
+  - Substituído o envio anterior em texto base64 (79 comandos heredoc no Android / 19,6 MB no PC) por **compressão ZIP em memória (`Deflater.BEST_SPEED` / `flate.BestSpeed`) + streaming binário nativo via `scp -t`** sobre canal SSH *non-PTY* reutilizando a mesma sessão autenticada, seguido de extração em `/tmp` (RAM) → `/data/nx-router/` e validação obrigatória de `SHA-256`.
+  - Reduz o tempo de envio real no NX620v de ~1–2 minutos (Android) e ~15–25 s (PC) para **~2,8 s** (~5 MB/s na LAN), com progresso em tempo real (`%` e MB/s) e fallback automático para SCP sem compressão ou OpenSSL base64 caso algum utilitário não esteja presente.
+
+### Segurança & UX (`android/`)
+- **Diálogo interativo de alteração de certificado TLS (TOFU):**
+  - Quando o certificado HTTPS autoassinado do NX620v muda (por exemplo, após limpar `/data/nx-router/` ou reinstalar a suíte do zero pelo PC), o app Android agora exibe um pop-up **Certificado TLS alterado** mostrando os fingerprints SHA-256 anterior e novo e perguntando se o usuário deseja **Limpar TLS e reconectar** ou **Cancelar** — preservando a proteção TOFU sem exigir navegação manual até as configurações.
+  - Em instalações do zero iniciadas pelo próprio app Android, o pin antigo é limpo automaticamente logo após a conclusão da instalação para reconectar imediatamente ao novo certificado.
+
+---
+
 ## v2.0.1 (2026-12-29) — Blindagem LAN em 4 Camadas no NX620v, Web Mobile M3 & Convite de Boot Automático
 
 ### Segurança (`nx-router/`)
