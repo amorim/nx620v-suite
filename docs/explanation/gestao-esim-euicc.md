@@ -15,31 +15,27 @@ Este documento explica como a aba **eSIM** funciona por dentro: o que o modem ac
 
 - O roteador não tem eSIM próprio: a função depende de um cartão eUICC removível, comprado à parte.
 - O RG500L-EU dá acesso ao gerenciador de perfis do cartão (ISD-R) por `AT+CCHO` e `AT+CGLA`. O caminho por `AT+CSIM`, comum em outros modems, é recusado.
-- Ler, ativar, renomear e apagar perfis é feito direto em Python, sem programa externo.
-- Baixar perfis e enviar avisos à operadora usa o [lpac](https://github.com/estkme-group/lpac), que roda no computador do painel. Nada é instalado no roteador.
+- Ler, ativar, renomear, apagar e baixar perfis (SM-DP+) roda **nativamente em Go** dentro do `nx-router` (`nx-router/esim.go` + biblioteca `euicc-go`), sem depender de binário `lpac` externo nem de Python no PC.
 - Três limites do modem definiram o código: linhas AT perto de 256 caracteres falham, `CFUN=4` não faz o modem reler o SIM, e uma resposta longa já chegou com um bloco a menos.
 
 ## Arquitetura
 
 ```text
-Página eSIM (React)
-   │  HTTP /api/esim/*
+Página eSIM (React / Android)
+   │  HTTPS /api/esim/*
    ▼
-esim_service.py ──── ler, ativar, renomear, apagar
-   │        │
-   │        └── lpac_bridge.py ── lpac (processo local, modo stdio)
-   │                  │
-   │                  └── HTTPS ── SM-DP+ da operadora
+nx-router/esim.go (Go + euicc-go nativo)
+   ├── ES10x (ler, ativar, renomear, apagar)
+   └── ES9+ (download SM-DP+ direto via HTTPS com raízes CA embutidas)
    ▼
-SSH ── mobile_cli send_at_cmd ── AT+CCHO / AT+CGLA / AT+CCHC ── eUICC
+mobile_cli send_at_cmd ── AT+CCHO / AT+CGLA / AT+CCHC ── eUICC
 ```
 
 | Arquivo | Papel |
 |---|---|
-| [`web/backend/esim_service.py`](https://github.com/londresarthur/nx620v-suite/blob/main/web/backend/esim_service.py) | canal com o chip, comandos ES10, tarefas em segundo plano |
-| [`web/backend/lpac_bridge.py`](https://github.com/londresarthur/nx620v-suite/blob/main/web/backend/lpac_bridge.py) | instala e executa o lpac, filtra o que ele pode fazer |
-| [`web/frontend/src/pages/EsimPage.tsx`](https://github.com/londresarthur/nx620v-suite/blob/main/web/frontend/src/pages/EsimPage.tsx) | lista de perfis, ativar, apelido, apagar |
-| [`web/frontend/src/components/EsimLpacCard.tsx`](https://github.com/londresarthur/nx620v-suite/blob/main/web/frontend/src/components/EsimLpacCard.tsx) | download de perfil, leitura de QR e avisos |
+| `nx-router/esim.go` | canal AT com o chip, comandos ES10x e cliente SM-DP+ nativo via `euicc-go` |
+| `web/frontend/src/pages/EsimPage.tsx` | lista de perfis, ativar, apelido, apagar |
+| `web/frontend/src/components/EsimLpacCard.tsx` | download de perfil, leitura de QR e avisos |
 
 ## Falar com o chip por AT
 

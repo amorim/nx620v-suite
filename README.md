@@ -1,8 +1,11 @@
+> [!NOTE]
+> **Arquitetura Embarcada em Go (`nx-router` + `nx-wake` + `nx-acs` + Android Thin-Client):** o servidor web **[`nx-router`](nx-router/README.md)** roda **exclusivamente dentro do NX620v** (`/data/nx-router/`, binário único Go ARM64 baseado e creditado no porte GPL-3.0 de [`diogosilvan/nx620v-suite`](https://github.com/diogosilvan/nx620v-suite)). Para acordar o modem sem servidor externo, use o gatilho ultraleve **[`nx-wake`](nx-wake/README.md)** (Windows/macOS/Linux) ou o app **Android Thin-Client** (`android/`); para boot 100% autônomo atravessando CGNAT, use o **[`nx-acs`](nx-acs/README.md)**. Detalhes em [`docs/explanation/arquitetura-nx-router-e-acs.md`](docs/explanation/arquitetura-nx-router-e-acs.md).
+
 # nx620v-suite
 
-Ferramentas em Python e interface web local para controle de rádio, telemetria, Wi-Fi 6, refrigeração e acesso root no roteador **TP-Link NX620v** (plataforma MediaTek MT6890/T750 + módulo Quectel RG500L-EU + dois rádios MediaTek MT7915).
+Suíte embarcada em Go, aplicativo Android cliente leve e CLI para controle de rádio, telemetria, Wi-Fi 6 (160 MHz E0), refrigeração, Speedtest, NetLoad, Mapa Anatel e acesso root no roteador **TP-Link NX620v** (plataforma MediaTek MT6890/T750 + módulo Quectel RG500L-EU + dois rádios MediaTek MT7915).
 
-O firmware original (BBA 3.0) esconde ou limita boa parte do que o hardware entrega: o cell lock 4G pela interface web exige PCI obrigatório, o Wi-Fi 5 GHz fica travado em 80 MHz apesar do MT7915 suportar 160 MHz, a ventoinha interna só dispara em temperaturas altas e o baseband não expõe telemetria fina de cadeias RX, CA, AMBR ou eventos `ubus`. Este projeto junta o que foi levantado na bancada em duas frentes: uma **CLI sem dependências externas** (`cli/`) e um **painel web local** (`web/`) com terminal root embutido.
+O firmware original (BBA 3.0) esconde ou limita boa parte do que o hardware entrega: o cell lock 4G pela interface web exige PCI obrigatório, o Wi-Fi 5 GHz fica travado em 80 MHz apesar do MT7915 suportar 160 MHz, a ventoinha interna só dispara em temperaturas altas e o baseband não expõe telemetria fina de cadeias RX, CA, AMBR ou eventos `ubus`. Este projeto roda o servidor completo em um **binário Go único (`nx-router`) direto na partição `/data` do NX620v**, acompanhado pelo gatilho offline ultraleve **`nx-wake`** (Windows/macOS/Linux, só acorda o modem e abre o navegador), pelo servidor PQC opcional **`nx-acs`** (boot autônomo sob CGNAT), pelo **app Android Thin-Client puro** (`android/`) e pela **CLI sem dependências externas** (`cli/`).
 
 ## O que funciona hoje
 
@@ -37,11 +40,16 @@ O firmware original (BBA 3.0) esconde ou limita boa parte do que o hardware entr
 
 ```text
 nx620v-suite/
+├── nx-router/          # Servidor único Go ARM64 embarcado no NX620v (/data/nx-router/)
+├── nx-wake/            # Gatilho offline ultraleve para PC (Windows/macOS/Linux: acorda o modem e abre o navegador)
+├── nx-acs/             # Servidor opcional trigger-only PQC Zero-Trust (nx-edge DMZ + nx-core cofre)
+├── android/            # App Android nativo Jetpack Compose + M3 (thin-client puro HTTPS/WS + bootstrap offline/ACS)
+├── web/                # Frontend React/TypeScript/MUI M3 (bundle estático em web/static/ embutido no nx-router)
 ├── cli/                # Suíte CLI Python (stdlib pura, sem dependências externas)
-├── web/                # Backend FastAPI + frontend React/TypeScript/MUI M3 (bundle estático em web/static/)
+├── tools/              # Ferramentas C/kernel (nx_netload, nx_speedd, nx_precal_kmod, wifi_bench)
 ├── docs/               # Documentação organizada em Diátaxis
-├── iniciar-suite.bat   # Atalho Windows para subir o servidor e abrir o navegador
-├── CHANGELOG.md        # Histórico detalhado de alterações por commit
+├── iniciar-suite.bat   # Atalho Windows que aciona nx-wake e abre https://192.168.1.1:8620
+├── CHANGELOG.md        # Histórico detalhado de alterações por versão
 ├── .env.example        # Modelo de configuração local (credenciais nunca vão pro Git)
 └── LICENSE             # GNU GPL-3.0
 ```
@@ -67,15 +75,25 @@ NX620V_SSH_STRICT_HOST_KEY=0
 
 Nenhuma senha fica gravada no código-fonte. O arquivo `.env` e a pasta `web/data/` (SQLite local e `known_hosts` opcional) estão no `.gitignore`. Por segurança, o servidor escuta apenas em `127.0.0.1` por padrão; para acessar pela LAN, defina `NX620V_BIND=0.0.0.0` **junto com** `NX620V_UI_PIN`. `NX620V_SSH_STRICT_HOST_KEY` fica em `0` por padrão porque o Dropbear do NX620v gera uma chave RSA efêmera em RAM a cada reboot ou reinício do serviço SSH (defina `1` se quiser pinagem TOFU estrita).
 
-### 2. Subir a interface Web NOC
+### 2. Instalar, acordar e atualizar o painel no NX620v (zero Python)
 
-```powershell
-uv venv .venv --python 3.12
-uv pip install --python .\.venv\Scripts\python.exe -r web\requirements.txt
-.\.venv\Scripts\python.exe web\run.py
-```
-
-Ou no Windows execute diretamente `iniciar-suite.bat`. Abra `http://127.0.0.1:8620` no navegador. A interface compilada em `web/static/` funciona 100% offline (apenas o mapa Leaflet baixa tiles do OpenStreetMap e o sync Anatel baixa o catálogo sob demanda). Para desenvolver o frontend (`web/frontend/`), execute `npm install && npm run build`.
+- **1º uso e abertura diária no PC (Windows / macOS / Linux):**
+  - Baixe nas Releases o executável do seu sistema (**`NX620v-Suite-Windows-x64.exe`** / `arm64.exe`, **`NX620v-Suite-macOS-arm64`** / `x64` ou **`NX620v-Suite-Linux-x64`** / `arm64`) — ou no Windows dê duplo clique em `iniciar-suite.bat`.
+  - Na **1ª execução**, se `/data/nx-router/nx-router` ainda não existir no roteador, o próprio aplicativo baixa a última release ARM64 com verificação **SHA-256**, instala atomicamente em `/data/nx-router/` e abre `https://192.168.1.1:8620`. Para instalar a partir de um arquivo local sem internet, passe `--file ./nx-router-linux-arm64`.
+  - Nas execuções seguintes, apenas acorda o `nx-router` (se o modem reiniciou) e abre o navegador.
+- **Pelo celular (Android — sem precisar de PC):**
+  - Instale o APK `NX620v-Suite-Android` (`android/`) e toque em **Acordar pela LAN** — se o `nx-router` ainda não estiver instalado no roteador, o próprio app baixa a última release verificada por SHA-256 e instala diretamente em `/data/nx-router/`.
+- **Atualizações standalone pelo próprio NX620v:**
+  - O `nx-router` verifica novas releases periodicamente em segundo plano e notifica no painel Web (Configurações → **Atualizações do painel**) e no app Android (aba **Aplicativo** → **Painel no Roteador**), com **atualização em 1 clique**, opção **Aplicar atualizações automaticamente** (`OFF` por padrão) e **Reverter versão anterior** (`rollback` atômico para `nx-router.old`).
+- **Avançado — Boot 100% autônomo sob CGNAT (`nx-acs`):**
+  - Quem quiser que o modem desperte sozinho após quedas de energia mesmo atrás de CGNAT pode **clicar em um link de convite** (`https://192.168.1.1:8620/#/enroll?t=...`) emitido por um servidor de confiança (a senha `/superadmin` é cifrada localmente com HPKE pós-quântico no próprio roteador, com *Kill Switch* em 1 clique) **ou** subir seu próprio servidor (`nx-edge` + `nx-core` + painel privado `nx-admin` via WireGuard) usando a trilha de releases separada `nx-acs-v*` e o guia [`docs/how-to/servidor-nx-acs-self-hosted.md`](docs/how-to/servidor-nx-acs-self-hosted.md).
+- **Compilar do código-fonte (desenvolvimento):**
+  ```powershell
+  cd web/frontend; npm install; npm run build
+  cd ../../nx-router; go run ./tools/pack
+  $env:CGO_ENABLED="0"; $env:GOOS="linux"; $env:GOARCH="arm64"
+  go build -trimpath -ldflags="-s -w" -o dist/nx620v-arm64/nx-router .
+  ```
 
 ### 3. Usar a CLI direto no terminal
 

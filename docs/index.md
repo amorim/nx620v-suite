@@ -14,6 +14,7 @@ A documentação deste repositório segue a divisão **Diátaxis**: cada seção
 - [Controlar a ventoinha (marchas manuais e curva térmica)](how-to/controle-ventoinha.md)
 - [Desativar telemetria externa e atualizações automáticas](how-to/desativar-telemetria-e-updates.md)
 - [Usar acesso root via SSH e terminal PTY no navegador](how-to/acesso-root-ssh-terminal.md)
+- [Implantar o servidor `nx-acs` self-hosted (2 instâncias · PQC Zero-Trust)](how-to/servidor-nx-acs-self-hosted.md)
 
 ## Referência (consulta direta)
 
@@ -25,6 +26,7 @@ A documentação deste repositório segue a divisão **Diátaxis**: cada seção
 
 ## Explicação (entender o porquê)
 
+- [Arquitetura embarcada (`nx-router` Go + `nx-acs` PQC + Android Thin-Client)](explanation/arquitetura-nx-router-e-acs.md)
 - [Arquitetura do NX620v e descobertas de engenharia reversa](explanation/arquitetura-e-engenharia-reversa.md)
 - [Protocolo TR-181 (`/cgi_gdpr?9`) e pilha do baseband](explanation/protocolo-tr181-e-baseband.md)
 - [Gestão de eSIM (eUICC) no NX620v](explanation/gestao-esim-euicc.md) — funcionamento interno da aba eSIM (`AT+CCHO`/`AT+CGLA`), limites do RG500L-EU e ponte local com o `lpac`.

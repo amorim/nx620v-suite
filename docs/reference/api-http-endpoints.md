@@ -1,13 +1,13 @@
 # Referência da API HTTP e WebSockets
 
-O servidor FastAPI (`web/run.py`) escuta por padrão em `http://127.0.0.1:8620` (configurável via `NX620V_BIND` e `NX620V_PORT`). Se `NX620V_UI_PIN` estiver configurado, envie o header `X-UI-Pin: <pin>` nas requisições HTTP e `?pin=<pin>` nas conexões WebSocket.
+O servidor embarcado em Go (`nx-router`) roda diretamente no NX620v e escuta em **`https://192.168.1.1:8620`** (dual HTTP + HTTPS na mesma porta, vinculado exclusivamente à LAN `br0` + `127.0.0.1`). Quando o PIN opcional (PBKDF2-SHA256) está ativo, envie o header `X-UI-Pin: <pin>` nas requisições HTTP e `?pin=<pin>` nas conexões WebSocket.
 
 ## WebSockets
 
 | Rota | Protocolo | Descrição |
 |---|---|---|
-| `WS /ws/telemetry` | JSON (`{"type":"telemetry","data":{...}}` / `{"type":"ubus","event":{...}}`) | Stream contínuo de telemetria (2s em modo Starlink, 2–15s configurável fora dele; passivo a cada 5s sem UI) + eventos `ubus listen`. |
-| `WS /ws/terminal?cols=120&rows=30` | JSON (`input`, `resize`, `output`, `ready`, `error`, `closed`) | Terminal root SSH interativo (BusyBox `ash`, sem PTY para contornar wrapper Dropbear) via Paramiko. |
+| `WS /ws/telemetry` | JSON (`{"type":"telemetry","data":{...}}`, `{"type":"state_sync",...}`, `{"type":"ubus","event":{...}}`) | Stream contínuo de telemetria + eventos `ubus listen` + sincronização instantânea de estado (`state_sync`) entre Web e app Android. |
+| `WS /ws/terminal?cols=120&rows=30` | JSON (`input`, `resize`, `output`, `ready`, `error`, `closed`) | Terminal root local (`BusyBox ash`) diretamente no roteador. |
 
 ## Core e Configuração
 
