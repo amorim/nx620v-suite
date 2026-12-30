@@ -6,6 +6,7 @@ import com.nx620v.suite.data.AnatelSyncState
 import com.nx620v.suite.data.AntennaChains
 import com.nx620v.suite.data.BandScanEntry
 import com.nx620v.suite.data.BootAllSummary
+import com.nx620v.suite.data.BootLastRun
 import com.nx620v.suite.data.CaCarrierInfo
 import com.nx620v.suite.data.CaInfo
 import com.nx620v.suite.data.CellInfo
@@ -49,6 +50,12 @@ import com.nx620v.suite.data.WifiFullState
 import com.nx620v.suite.data.WifiRadioInfo
 import com.nx620v.suite.data.WifiRadioStat
 import com.nx620v.suite.data.WifiRadioSummary
+import com.nx620v.suite.data.WgClientState
+import com.nx620v.suite.data.WgPeerExport
+import com.nx620v.suite.data.WgPeerInfo
+import com.nx620v.suite.data.WgServerState
+import com.nx620v.suite.data.WgStatus
+import com.nx620v.suite.data.WgWanInfo
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -255,7 +262,7 @@ object NxRouterJsonMapper {
         val throttling = ThrottlingInfo(
             state = thObj.strOr("state", "unknown"),
             activeLabels = thObj.strList("active_labels"),
-            warnings = thObj.strList("warnings"),
+            warnings = thObj.strList("trm_warnings").ifEmpty { thObj.strList("warnings") },
             devices = thObj.arr("devices").map { d ->
                 CoolingDeviceInfo(
                     id = d.strOr("id"),
@@ -324,18 +331,35 @@ object NxRouterJsonMapper {
             )
         }
 
+        fun parseQnwcfgNums(raw: String): List<Double> {
+            if (raw.isBlank()) return emptyList()
+            val line = raw.lineSequence().firstOrNull { it.contains("+QNWCFG:") } ?: raw
+            val commaIdx = line.indexOf(',')
+            if (commaIdx < 0) return emptyList()
+            return line.substring(commaIdx + 1)
+                .split(',')
+                .mapNotNull { it.trim().toDoubleOrNull() }
+        }
+
         val acObj = o.obj("antenna_chains")
+        val extraRf = o.obj("extra_rf")
+        val lteRsrpRaw = extraRf.strOr("lte_rsrp_chains")
+        val nrRsrpRaw = extraRf.strOr("nr_ssb_rsrp_chains")
         val chains = AntennaChains(
-            lteRsrp = acObj.dblList("lte_rsrp"),
+            lteRsrp = acObj.dblList("lte_rsrp").ifEmpty { parseQnwcfgNums(lteRsrpRaw) },
             lteSinr = acObj.dblList("lte_sinr"),
-            nrRsrp = acObj.dblList("nr_rsrp"),
+            nrRsrp = acObj.dblList("nr_rsrp").ifEmpty { parseQnwcfgNums(nrRsrpRaw) },
             nrSinr = acObj.dblList("nr_sinr"),
-            lteMimoRaw = acObj.strOr("lte_mimo_raw"),
-            nrMimoRaw = acObj.strOr("nr_mimo_raw"),
-            caBandInfo = acObj.strOr("ca_band_info"),
-            rrcState = acObj.strOr("rrc_state"),
-            lteThroughput = acObj.strOr("lte_throughput"),
-            nrThroughput = acObj.strOr("nr_throughput"),
+            lteRsrpRaw = lteRsrpRaw,
+            nrRsrpRaw = nrRsrpRaw,
+            errcNrMeas = extraRf.strOr("errc_nr_meas"),
+            lteMimoRaw = extraRf.strOr("lte_mimo").ifBlank { acObj.strOr("lte_mimo_raw") },
+            nrMimoRaw = extraRf.strOr("nr_mimo_downgrade").ifBlank { acObj.strOr("nr_mimo_raw") },
+            fastDormancy = extraRf.strOr("fast_dormancy"),
+            caBandInfo = extraRf.strOr("ca_band_info").ifBlank { acObj.strOr("ca_band_info") },
+            rrcState = extraRf.strOr("rrc_state").ifBlank { acObj.strOr("rrc_state") },
+            lteThroughput = extraRf.strOr("lte_throughput").ifBlank { acObj.strOr("lte_throughput") },
+            nrThroughput = extraRf.strOr("nr_throughput").ifBlank { acObj.strOr("nr_throughput") },
         )
 
         val fanObj = o.obj("fan")
@@ -432,13 +456,15 @@ object NxRouterJsonMapper {
     }
 
     fun parseHardware(o: JsonObject): HardwareOverview {
-        val cpuObj = o.obj("cpu_freq") ?: o.obj("cpu")
+        val cpuObj = o.obj("cpufreq") ?: o.obj("cpu_freq") ?: o.obj("cpu")
         val fanObj = o.obj("fan")
+        val fanCfgObj = fanObj.obj("config")
         val privObj = o.obj("privacy")
+        val privTr181 = privObj.obj("tr181")
         val diagObj = o.obj("diag_stream")
-        val swObj = o.obj("switch")
+        val swObj = o.obj("switch_rtl8367s") ?: o.obj("switch")
         val antObj = o.obj("antenna")
-        val wanObj = o.obj("wan")
+        val wanObj = o.obj("wan_cfg") ?: o.obj("wan")
 
         val daemons = o.arr("daemons").map { d ->
             DaemonStatus(
@@ -456,6 +482,8 @@ object NxRouterJsonMapper {
                 pid = d.strOr("pid"),
             )
         }
+        val fanMode = fanObj.strOr("mode", fanCfgObj.strOr("mode", "factory"))
+        val actualGear = fanObj.intNull("gear") ?: fanObj.intNull("actual_gear")
 
         return HardwareOverview(
             cpuFreq = CpuFreqInfo(
@@ -469,10 +497,17 @@ object NxRouterJsonMapper {
             masterLed = o.intNull("master_led"),
             antennaMainGpio = antObj.intNull("main_gpio") ?: o.intNull("antenna_main_gpio"),
             antennaDivGpio = antObj.intNull("div_gpio") ?: o.intNull("antenna_div_gpio"),
-            antennaType = antObj.strNull("type") ?: o.strNull("antenna_type"),
-            roamingEnabled = wanObj.boolNull("roaming") ?: o.boolNull("roaming_enabled"),
-            imsSwitch = wanObj.boolNull("ims_switch") ?: o.boolNull("ims_switch"),
-            ethPorts = parseEthPorts(o.arr("eth_ports")),
+            antennaType = antObj.strNull("tr181_type")
+                ?: antObj.strNull("type")
+                ?: wanObj.strNull("antennaType")
+                ?: o.strNull("antenna_type"),
+            roamingEnabled = wanObj.boolNull("roamingEnabled")
+                ?: wanObj.boolNull("roaming")
+                ?: o.boolNull("roaming_enabled"),
+            imsSwitch = wanObj.boolNull("imsSwitch")
+                ?: wanObj.boolNull("ims_switch")
+                ?: o.boolNull("ims_switch"),
+            ethPorts = parseEthPorts(o.arr("ethernet_ports").ifEmpty { o.arr("eth_ports") }),
             storage = o.arr("storage").map { m ->
                 StorageMount(
                     mount = m.strOr("mount"),
@@ -492,19 +527,26 @@ object NxRouterJsonMapper {
                 )
             },
             fan = FanStatus(
-                mode = fanObj.strOr("mode", "factory"),
-                targetGear = fanObj.intNull("target_gear") ?: 0,
-                actualGear = fanObj.intNull("actual_gear"),
+                mode = fanMode,
+                targetGear = fanCfgObj.intNull("manual_gear") ?: fanObj.intNull("target_gear") ?: actualGear ?: 0,
+                actualGear = actualGear,
+                gearName = fanObj.strOr("gear_name"),
+                pct = fanObj.intNull("pct"),
                 rpm = fanObj.intNull("rpm"),
-                peakTempC = fanObj.dblNull("peak_temp_c") ?: fanObj.dblNull("peak_temp"),
-                thermalEnginePaused = fanObj.boolNull("thermal_engine_paused") ?: false,
-                failsafeActive = fanObj.boolNull("failsafe_active") ?: false,
+                peakTempC = fanObj.dblNull("peak_temp") ?: fanObj.dblNull("peak_temp_c"),
+                tempLow = fanCfgObj.dblNull("temp_low"),
+                tempMid = fanCfgObj.dblNull("temp_mid"),
+                tempTurbo = fanCfgObj.dblNull("temp_turbo"),
+                hysteresis = fanCfgObj.dblNull("hysteresis"),
+                thermalEnginePaused = fanObj.boolNull("thermal_engine_paused") ?: (fanMode != "factory"),
+                failsafeActive = fanObj.boolNull("emergency_override") ?: fanObj.boolNull("failsafe_active") ?: false,
+                boostActive = fanObj.boolNull("boost_active") ?: false,
             ),
             privacy = PrivacyStatus(
-                cwmpEnabled = privObj.boolNull("cwmp_enabled"),
-                fwCheckEnabled = privObj.boolNull("fw_check_enabled"),
-                fwAutoUpgradeEnabled = privObj.boolNull("fw_auto_upgrade_enabled"),
-                bulkDataEnabled = privObj.boolNull("bulk_data_enabled"),
+                cwmpEnabled = privTr181.boolNull("enableCWMP") ?: privObj.boolNull("cwmp_enabled"),
+                fwCheckEnabled = privTr181.boolNull("fwCheckEnable") ?: privObj.boolNull("fw_check_enabled"),
+                fwAutoUpgradeEnabled = privTr181.boolNull("fwAutoUpgradeEnable") ?: privObj.boolNull("fw_auto_upgrade_enabled"),
+                bulkDataEnabled = privTr181.boolNull("bulkDataEnable") ?: privObj.boolNull("bulk_data_enabled"),
                 daemons = privDaemons,
             ),
             diagStream = DiagStreamStatus(
@@ -639,15 +681,29 @@ object NxRouterJsonMapper {
     }
 
     fun parseRfPerf(o: JsonObject): RfPerfProfile {
-        val blocks = o.arr("blocks").map { b ->
-            val act = b.boolNull("active") ?: false
-            RfPerfBlockState(
-                key = b.strOr("key"),
-                label = b.strOr("label"),
-                description = b.strOr("description"),
-                active = act,
-                nvramActive = b.boolNull("nvram_active") ?: act,
-            )
+        val rawBlocks = o["blocks"]
+        val blocks: List<RfPerfBlockState> = when (rawBlocks) {
+            is JsonObject -> rawBlocks.entries.mapNotNull { (key, el) ->
+                val b = el as? JsonObject ?: return@mapNotNull null
+                val act = b.boolNull("active") ?: false
+                RfPerfBlockState(
+                    key = key,
+                    label = b.strOr("label", key),
+                    description = b.strOr("description"),
+                    active = act,
+                    nvramActive = b.boolNull("nvram_active") ?: act,
+                )
+            }
+            else -> o.arr("blocks").map { b ->
+                val act = b.boolNull("active") ?: false
+                RfPerfBlockState(
+                    key = b.strOr("key"),
+                    label = b.strOr("label"),
+                    description = b.strOr("description"),
+                    active = act,
+                    nvramActive = b.boolNull("nvram_active") ?: act,
+                )
+            }
         }
         return RfPerfProfile(
             state = o.strOr("state", "default"),
@@ -823,39 +879,129 @@ object NxRouterJsonMapper {
         mobileCli = o.strOr("mobile_cli"),
     )
 
-    fun parseLanClients(o: JsonObject): List<LanClientInfo> = o.arr("clients").map { c ->
-        LanClientInfo(
-            ip = c.strOr("ip"),
-            mac = c.strOr("mac"),
-            hostname = c.strOr("hostname"),
-            iface = c.strOr("iface"),
-        )
+    fun parseLanClients(o: JsonObject): List<LanClientInfo> {
+        val direct = o.arr("clients")
+        if (direct.isNotEmpty()) {
+            return direct.map { c ->
+                LanClientInfo(
+                    ip = c.strOr("ip"),
+                    mac = c.strOr("mac"),
+                    hostname = c.strOr("hostname"),
+                    iface = c.strOr("iface"),
+                )
+            }
+        }
+        val dhcpByMac = mutableMapOf<String, JsonObject>()
+        val dhcpByIp = mutableMapOf<String, JsonObject>()
+        o.arr("dhcp_clients").forEach { d ->
+            val mac = d.strOr("chaddr").ifBlank { d.strOr("MACAddress") }.lowercase(Locale.US)
+            val ip = d.strOr("IPAddress").ifBlank { d.strOr("ip") }
+            if (mac.isNotBlank()) dhcpByMac[mac] = d
+            if (ip.isNotBlank()) dhcpByIp[ip] = d
+        }
+        val out = mutableListOf<LanClientInfo>()
+        val seenKeys = mutableSetOf<String>()
+        o.arr("arp").forEach { a ->
+            val mac = a.strOr("mac").lowercase(Locale.US)
+            val ip = a.strOr("ip")
+            val flags = a.strOr("flags")
+            if (ip.isBlank() || mac == "00:00:00:00:00:00" || flags == "0x0") return@forEach
+            val d = dhcpByMac[mac] ?: dhcpByIp[ip]
+            val host = d.strOr("hostName").ifBlank { d.strOr("hostname") }
+            val key = mac.ifBlank { ip }
+            if (seenKeys.add(key)) {
+                out.add(
+                    LanClientInfo(
+                        ip = ip,
+                        mac = mac.uppercase(Locale.US),
+                        hostname = host,
+                        iface = a.strOr("dev"),
+                    ),
+                )
+            }
+        }
+        o.arr("dhcp_clients").forEach { d ->
+            val mac = d.strOr("chaddr").ifBlank { d.strOr("MACAddress") }.lowercase(Locale.US)
+            val ip = d.strOr("IPAddress").ifBlank { d.strOr("ip") }
+            val key = mac.ifBlank { ip }
+            if (ip.isNotBlank() && seenKeys.add(key)) {
+                out.add(
+                    LanClientInfo(
+                        ip = ip,
+                        mac = mac.uppercase(Locale.US),
+                        hostname = d.strOr("hostName").ifBlank { d.strOr("hostname") },
+                        iface = "br0",
+                    ),
+                )
+            }
+        }
+        return out
     }
 
-    fun parseBandScan(o: JsonObject): List<BandScanEntry> = o.arr("results").map { b ->
-        BandScanEntry(
-            band = b.intNull("band") ?: 0,
-            rsrp = b.dblNull("rsrp"),
-            sinr = b.dblNull("sinr"),
-            pci = b.intNull("pci"),
-            earfcn = b.intNull("earfcn"),
-            cellCount = b.intNull("cell_count") ?: 0,
-        )
+    fun parseBandScan(o: JsonObject): List<BandScanEntry> {
+        val raw = o["results"]
+        if (raw is JsonObject) {
+            return raw.entries.mapNotNull { (bandKey, el) ->
+                val bandNum = bandKey.toIntOrNull() ?: return@mapNotNull null
+                val cells = (el as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+                val best = cells.firstOrNull { it.boolNull("is_serving") == true }
+                    ?: cells.maxByOrNull { it.dblNull("rsrp") ?: Double.NEGATIVE_INFINITY }
+                BandScanEntry(
+                    band = bandNum,
+                    rsrp = best.dblNull("rsrp"),
+                    sinr = best.dblNull("sinr"),
+                    pci = best.intNull("pci"),
+                    earfcn = best.intNull("arfcn") ?: best.intNull("earfcn"),
+                    cellCount = cells.size,
+                )
+            }.sortedBy { it.band }
+        }
+        return o.arr("results").map { b ->
+            BandScanEntry(
+                band = b.intNull("band") ?: 0,
+                rsrp = b.dblNull("rsrp"),
+                sinr = b.dblNull("sinr"),
+                pci = b.intNull("pci"),
+                earfcn = b.intNull("earfcn"),
+                cellCount = b.intNull("cell_count") ?: 0,
+            )
+        }
     }
 
     fun parseRebootPrompt(o: JsonObject): RebootPromptState {
-        val pending = o.boolNull("pending") ?: false
-        val items = o.arr("items").map { it ->
+        val obj = o.obj("reboot_prompt") ?: o
+        val pending = obj.boolNull("pending") ?: false
+        val items = obj.arr("items").map { it ->
             RebootPromptItem(
                 key = it.strOr("key"),
                 label = it.strOr("label"),
                 detail = it.strOr("detail"),
             )
         }
+        val mode = obj.strOr("mode").ifBlank { "auto" }
+        val lastRunObj = obj.obj("last_run")
+        val lastRun = lastRunObj?.let { lr ->
+            val applied = (lr["applied"] as? JsonArray)?.mapNotNull {
+                (it as? JsonPrimitive)?.contentOrNull
+            } ?: emptyList()
+            val errs = lr.obj("errors")?.entries?.associate { (k, v) ->
+                k to ((v as? JsonPrimitive)?.contentOrNull ?: v.toString())
+            } ?: emptyMap()
+            BootLastRun(
+                ts = lr.dblNull("ts") ?: 0.0,
+                trigger = lr.strOr("trigger").ifBlank { "auto" },
+                ok = lr.boolNull("ok") ?: errs.isEmpty(),
+                applied = applied,
+                errors = errs,
+            )
+        }
         return RebootPromptState(
             pending = pending && items.isNotEmpty(),
-            bootEpochSec = o.longNull("boot_epoch") ?: o.longNull("boot_epoch_sec"),
+            bootEpochSec = obj.longNull("boot_epoch") ?: obj.longNull("boot_epoch_sec"),
+            mode = mode,
+            applying = obj.boolNull("applying") ?: false,
             items = items,
+            lastRun = lastRun,
         )
     }
 
@@ -903,19 +1049,21 @@ object NxRouterJsonMapper {
         return recId to list
     }
 
+    fun parseAnatelSync(sync: JsonObject?): AnatelSyncState = AnatelSyncState(
+        running = sync.boolNull("running") ?: false,
+        phase = sync.strOr("phase", "idle"),
+        progress = sync.intNull("progress") ?: sync.dblNull("progress")?.roundToLong()?.toInt() ?: 0,
+        imported = sync.intNull("imported") ?: 0,
+        error = sync.strOr("error"),
+    )
+
     fun parseAnatelStatus(o: JsonObject): AnatelStatus {
         val db = o.obj("db") ?: o
-        val sync = o.obj("sync")
+        val sync = o.obj("sync") ?: if (o["running"] != null || o["phase"] != null) o else null
         return AnatelStatus(
             totalSites = db.intNull("total_sites") ?: 0,
             ufs = db.strList("ufs"),
-            sync = AnatelSyncState(
-                running = sync.boolNull("running") ?: false,
-                phase = sync.strOr("phase", "idle"),
-                progress = sync.intNull("progress") ?: 0,
-                imported = sync.intNull("imported") ?: 0,
-                error = sync.strOr("error"),
-            ),
+            sync = parseAnatelSync(sync),
         )
     }
 
@@ -958,7 +1106,7 @@ object NxRouterJsonMapper {
                 lat = lat,
                 lon = lon,
                 bandsText = s.strOr("bands_text"),
-                vendors = s.strOr("vendors"),
+                vendors = s.strOr("vendors_text").ifBlank { s.strOr("vendors") },
                 hasMassiveMimo = s.boolNull("has_massive_mimo") ?: false,
                 distanceKm = dist,
                 bearingDeg = brg,
@@ -966,4 +1114,88 @@ object NxRouterJsonMapper {
             )
         }
     }
+
+    fun parseWireguardStatus(o: JsonObject): WgStatus {
+        val wanObj = o.obj("wan")
+        val srvObj = o.obj("server")
+        val cliObj = o.obj("client")
+        return WgStatus(
+            active = o.boolNull("active") ?: false,
+            mode = o.strOr("mode", "off"),
+            activeMode = o.strOr("active_mode"),
+            engine = o.strOr("engine", "wireguard-go"),
+            engineAvailable = o.boolNull("engine_available") ?: true,
+            iface = o.strOr("iface", "wg0"),
+            mtu = o.intNull("mtu") ?: 0,
+            bootReapply = o.boolNull("boot_reapply") ?: false,
+            error = o.strOr("error"),
+            wan = WgWanInfo(
+                type = wanObj.strOr("type", "offline"),
+                ipv4 = wanObj.strOr("ipv4"),
+                ipv6 = wanObj.strOr("ipv6"),
+                ipv6Direct = wanObj.boolNull("ipv6_direct") ?: false,
+                iface = wanObj.strOr("iface"),
+                mtu = wanObj.intNull("mtu") ?: 1500,
+                suggestedMtu = wanObj.intNull("suggested_mtu") ?: 1360,
+                lanCidr = wanObj.strOr("lan_cidr", "192.168.1.0/24"),
+            ),
+            totalRxBytes = o.longNull("total_rx_bytes") ?: 0L,
+            totalTxBytes = o.longNull("total_tx_bytes") ?: 0L,
+            activePeers = o.intNull("active_peers") ?: 0,
+            server = WgServerState(
+                enabled = srvObj.boolNull("enabled") ?: false,
+                listenPort = srvObj.intNull("listen_port") ?: 51820,
+                addressV4 = srvObj.strOr("address_v4", "10.66.66.1/24"),
+                addressV6 = srvObj.strOr("address_v6"),
+                dns = srvObj.strOr("dns", "1.1.1.1, 8.8.8.8"),
+                mtu = srvObj.intNull("mtu") ?: 0,
+                endpoint = srvObj.strOr("endpoint"),
+                allowPanelAccess = srvObj.boolNull("allow_panel_access") ?: false,
+                publicKey = srvObj.strOr("public_key"),
+                peers = srvObj.arr("peers").map { p ->
+                    WgPeerInfo(
+                        id = p.strOr("id"),
+                        name = p.strOr("name"),
+                        enabled = p.boolNull("enabled") ?: true,
+                        accessMode = p.strOr("access_mode", "split"),
+                        addressV4 = p.strOr("address_v4"),
+                        addressV6 = p.strOr("address_v6"),
+                        publicKey = p.strOr("public_key"),
+                        hasPresharedKey = p.boolNull("has_preshared_key") ?: false,
+                        privKeyWiped = p.boolNull("privkey_wiped") ?: false,
+                        rxBytes = p.longNull("rx_bytes") ?: 0L,
+                        txBytes = p.longNull("tx_bytes") ?: 0L,
+                        lastHandshakeSec = p.longNull("last_handshake_sec") ?: 0L,
+                        endpoint = p.strOr("endpoint"),
+                        online = p.boolNull("online") ?: false,
+                    )
+                },
+            ),
+            client = WgClientState(
+                configured = cliObj.boolNull("configured") ?: false,
+                enabled = cliObj.boolNull("enabled") ?: false,
+                name = cliObj.strOr("name"),
+                publicKey = cliObj.strOr("public_key"),
+                addressV4 = cliObj.strOr("address_v4"),
+                addressV6 = cliObj.strOr("address_v6"),
+                dns = cliObj.strOr("dns"),
+                mtu = cliObj.intNull("mtu") ?: 0,
+                peerPublicKey = cliObj.strOr("peer_public_key"),
+                endpoint = cliObj.strOr("endpoint"),
+                allowedIps = cliObj.strOr("allowed_ips"),
+                persistentKeepalive = cliObj.intNull("persistent_keepalive") ?: 25,
+                rxBytes = cliObj.longNull("rx_bytes") ?: 0L,
+                txBytes = cliObj.longNull("tx_bytes") ?: 0L,
+                lastHandshakeSec = cliObj.longNull("last_handshake_sec") ?: 0L,
+                online = cliObj.boolNull("online") ?: false,
+            ),
+        )
+    }
+
+    fun parseWireguardPeerExport(o: JsonObject): WgPeerExport = WgPeerExport(
+        peerId = o.strOr("peer_id"),
+        name = o.strOr("name"),
+        filename = o.strOr("filename", "wg-peer.conf"),
+        conf = o.strOr("conf"),
+    )
 }

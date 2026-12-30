@@ -6,6 +6,7 @@ import type {
   AcsStatus,
   AppUpdateInfo,
   BootAllStatus,
+  BootReapplyMode,
   BootReapplyStatus,
   BootstrapData,
   NavTab,
@@ -93,7 +94,11 @@ interface AppContextValue {
   wifi160Guard: Wifi160Guard | null;
   setWifi160Guard: React.Dispatch<React.SetStateAction<Wifi160Guard | null>>;
   rebootPrompt: RebootPromptState | null;
-  applyBootProfile: (keys: string[]) => Promise<void>;
+  bootProfileOpen: boolean;
+  setBootProfileOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setBootReapplyMode: (mode: BootReapplyMode) => Promise<void>;
+  removeBootProfileItem: (key: string) => Promise<void>;
+  applyBootProfile: (keys?: string[]) => Promise<void>;
   dismissBootProfile: () => Promise<void>;
   updateInfo: AppUpdateInfo | null;
   checkAppUpdate: (force?: boolean) => Promise<void>;
@@ -223,6 +228,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [bootReapply, setBootReapply] = useState<BootReapplyStatus | null>(null);
   const [wifi160Guard, setWifi160Guard] = useState<Wifi160Guard | null>(null);
   const [rebootPrompt, setRebootPrompt] = useState<RebootPromptState | null>(null);
+  const [bootProfileOpen, setBootProfileOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
   const [acsStatus, setAcsStatus] = useState<AcsStatus | null>(null);
@@ -470,6 +476,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             void reloadBootstrapRef.current(false);
           }
         } else if (msg.type === 'state_sync') {
+          window.dispatchEvent(new CustomEvent('nx:state_sync', { detail: msg.reason || '' }));
           if (Array.isArray(msg.presets)) setPresets(msg.presets);
           if (Array.isArray(msg.sessions)) setSessions(msg.sessions);
           const st = msg.states || {};
@@ -739,7 +746,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [connectWs, ingestTelemetry, notify, updateWsStatus]);
 
   const applyBootProfile = useCallback(
-    async (keys: string[]) => {
+    async (keys?: string[]) => {
       try {
         const res = await apiFetch<{
           ok: boolean;
@@ -748,7 +755,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           reboot_prompt?: RebootPromptState;
         }>('/api/boot-profile/apply', {
           method: 'POST',
-          body: JSON.stringify({ keys }),
+          body: JSON.stringify(keys ? { keys } : {}),
         });
         if (res.reboot_prompt) setRebootPrompt(res.reboot_prompt);
         const errKeys = Object.keys(res.errors || {});
@@ -757,6 +764,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else {
           notify(tRef.current('dialogs.rebootApplied', { count: res.applied.length }), 'success');
         }
+        await refreshNow();
+      } catch (e) {
+        notify((e as Error).message, 'error');
+      }
+    },
+    [notify, refreshNow]
+  );
+
+  const setBootReapplyMode = useCallback(
+    async (mode: BootReapplyMode) => {
+      try {
+        const res = await apiFetch<{
+          ok: boolean;
+          mode: BootReapplyMode;
+          reboot_prompt?: RebootPromptState;
+          acs?: AcsStatus;
+        }>('/api/boot-profile/mode', {
+          method: 'POST',
+          body: JSON.stringify({ mode }),
+        });
+        if (res.reboot_prompt) setRebootPrompt(res.reboot_prompt);
+        if (res.acs) setAcsStatus(res.acs);
+        const label =
+          mode === 'auto'
+            ? tRef.current('dialogs.bootProfileModeAuto')
+            : mode === 'prompt'
+              ? tRef.current('dialogs.bootProfileModePrompt')
+              : tRef.current('dialogs.bootProfileModeOff');
+        notify(tRef.current('dialogs.bootProfileModeUpdated', { mode: label }), 'success');
+      } catch (e) {
+        notify((e as Error).message, 'error');
+      }
+    },
+    [notify]
+  );
+
+  const removeBootProfileItem = useCallback(
+    async (key: string) => {
+      try {
+        const res = await apiFetch<{
+          ok: boolean;
+          reboot_prompt?: RebootPromptState;
+        }>('/api/boot-profile/remove', {
+          method: 'POST',
+          body: JSON.stringify({ key }),
+        });
+        if (res.reboot_prompt) setRebootPrompt(res.reboot_prompt);
+        notify(tRef.current('dialogs.bootProfileRemoved'), 'info');
         await refreshNow();
       } catch (e) {
         notify((e as Error).message, 'error');
@@ -901,6 +956,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         wifi160Guard,
         setWifi160Guard,
         rebootPrompt,
+        bootProfileOpen,
+        setBootProfileOpen,
+        setBootReapplyMode,
+        removeBootProfileItem,
         applyBootProfile,
         dismissBootProfile,
         updateInfo,

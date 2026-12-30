@@ -39,6 +39,41 @@ func installLANFirewall(sh Runner, port int) {
 	}
 }
 
+// syncWireGuardPanelRule autoriza ou revoga explicitamente o acesso ao painel (:8620)
+// a partir da interface wg0 dentro de NX_ROUTER_GUARD / NX_ROUTER_GUARD6.
+func syncWireGuardPanelRule(sh Runner, port int, allowWG bool) {
+	if sh == nil || port <= 0 || port > 65535 {
+		return
+	}
+	wg4 := ""
+	wg6 := ""
+	if allowWG {
+		wg4 = `iptables -A NX_ROUTER_GUARD -i wg0 -j RETURN; `
+		wg6 = `ip6tables -A NX_ROUTER_GUARD6 -i wg0 -j RETURN; `
+	}
+	cmd := fmt.Sprintf(
+		`if command -v iptables >/dev/null 2>&1; then `+
+			`iptables -N NX_ROUTER_GUARD 2>/dev/null || iptables -F NX_ROUTER_GUARD; `+
+			`iptables -A NX_ROUTER_GUARD -i br0 -j RETURN; `+
+			`iptables -A NX_ROUTER_GUARD -i lo -j RETURN; `+
+			`%s`+
+			`iptables -A NX_ROUTER_GUARD -j DROP; `+
+			`iptables -C INPUT -p tcp --dport %d -j NX_ROUTER_GUARD 2>/dev/null || iptables -I INPUT 1 -p tcp --dport %d -j NX_ROUTER_GUARD; `+
+			`fi; `+
+			`if command -v ip6tables >/dev/null 2>&1; then `+
+			`ip6tables -N NX_ROUTER_GUARD6 2>/dev/null || ip6tables -F NX_ROUTER_GUARD6; `+
+			`ip6tables -A NX_ROUTER_GUARD6 -i lo -j RETURN; `+
+			`%s`+
+			`ip6tables -A NX_ROUTER_GUARD6 -j DROP; `+
+			`ip6tables -C INPUT -p tcp --dport %d -j NX_ROUTER_GUARD6 2>/dev/null || ip6tables -I INPUT 1 -p tcp --dport %d -j NX_ROUTER_GUARD6; `+
+			`fi`,
+		wg4, port, port, wg6, port, port,
+	)
+	if out, err := sh.Run(cmd, 6*time.Second); err != nil {
+		log.Printf("aviso firewall WireGuard painel (allow=%v): %v (%s)", allowWG, err, strings.TrimSpace(out))
+	}
+}
+
 func removeLANFirewall(sh Runner, port int) {
 	if sh == nil || port <= 0 || port > 65535 {
 		return

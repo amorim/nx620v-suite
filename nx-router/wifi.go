@@ -327,6 +327,9 @@ func (w *Wifi) Guard() M {
 
 func (w *Wifi) setGuard(on bool, ch *int) error {
 	kv := map[string]string{"wifi_160_enforce": bit(on)}
+	if on {
+		kv["boot_wifi_160_skipped"] = ""
+	}
 	if ch != nil {
 		if !slices.Contains(valid160, *ch) {
 			return bad("Canal 160 MHz inválido: %d. Use um canal entre 36–64 ou 100–128.", *ch)

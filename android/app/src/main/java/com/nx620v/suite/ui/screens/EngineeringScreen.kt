@@ -222,8 +222,8 @@ fun EngineeringScreen(
                     item {
                         SectionCard(title = "Logs do Roteador", icon = Icons.Filled.Description) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("dmesg", "logread", "ubus").forEach { src ->
-                                    FilterChip(selected = logSource == src, onClick = { logSource = src }, label = { Text(src) })
+                                listOf("dmesg" to "dmesg", "logread" to "logread", "ubus_log" to "ubus").forEach { (src, lbl) ->
+                                    FilterChip(selected = logSource == src, onClick = { logSource = src }, label = { Text(lbl) })
                                 }
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

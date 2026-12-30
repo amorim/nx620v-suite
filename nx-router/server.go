@@ -28,7 +28,7 @@ import (
 //go:embed all:web
 var webFS embed.FS
 
-const version = "2.0.10"
+const version = "2.0.11"
 
 const masked = "••••"
 
@@ -55,12 +55,14 @@ type Server struct {
 	sp     *Speedtest
 	anatel  *Anatel
 	updater *Updater
+	wg      *WireGuard
 	rec     *Sessions
-	ubus  *Ubus
+	ubus    *Ubus
 
 	bootID           func() string
 	bootEp           any
 	bootAutoApplying atomic.Bool
+	bootLastRun      M
 	shellBin        string
 	tmp             string
 	pcap            Runner // fora da fila: uma captura longa nao para o resto
@@ -91,11 +93,15 @@ func NewServer(st *Store, m *Modem, api DataModel) (*Server, error) {
 	baseDir := filepath.Dir(st.path)
 	s.data = NewDataDB(filepath.Join(baseDir, "nx-data.db"))
 	s.anatel = NewAnatel(s.data, baseDir, m.sh)
+	s.wg = NewWireGuard(m.sh, st, baseDir)
 	s.sp = NewSpeedtest(s.data, st, m, s.fan, s.lastTelemetryMap)
+	s.sp.wg = s.wg
 	s.updater = NewUpdater(st, baseDir, m.sh, s.updateBusyReason, s.broadcastState)
 	s.ubus = &Ubus{on: s.onUbus}
 	s.sys.restartUbus = s.ubus.Restart
-	s.wifi.pending = func() bool { return boolean(s.rebootPrompt()["pending"]) }
+	s.wifi.pending = func() bool {
+		return boolean(s.rebootPrompt()["pending"]) || s.bootAutoApplying.Load() || s.bootWifi160Skipped()
+	}
 	var err error
 	s.rec, err = NewSessions(filepath.Join(s.tmp, "nx-router-sessions"))
 	return s, err
@@ -105,6 +111,9 @@ func NewServer(st *Store, m *Modem, api DataModel) (*Server, error) {
 func (s *Server) Close() {
 	s.ubus.Stop()
 	s.rec.Stop()
+	if s.wg != nil {
+		s.wg.Stop()
+	}
 	s.fan.release()
 	if s.data != nil {
 		s.data.Close()

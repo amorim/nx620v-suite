@@ -7,6 +7,7 @@ export type NavTab =
   | 'radio'
   | 'mimo'
   | 'hardware'
+  | 'wireguard'
   | 'comms'
   | 'esim'
   | 'eng';
@@ -410,6 +411,16 @@ export interface RfPerfProfile {
   errors?: string[];
 }
 
+export type BootReapplyMode = 'auto' | 'prompt' | 'off';
+
+export interface BootLastRun {
+  ts: number;
+  trigger: 'auto' | 'manual' | string;
+  ok: boolean;
+  applied: string[];
+  errors: Record<string, string>;
+}
+
 export interface RebootPromptItem {
   key: string;
   label: string;
@@ -421,7 +432,10 @@ export interface RebootPromptState {
   reboot_detected: boolean;
   boot_epoch?: number | null;
   uptime_sec?: number | null;
+  mode?: BootReapplyMode;
+  applying?: boolean;
   items: RebootPromptItem[];
+  last_run?: BootLastRun | null;
 }
 
 export interface AppUpdateInfo {

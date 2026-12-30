@@ -243,6 +243,9 @@ class NxRouterClient(
     fun postJson(path: String, body: JsonObject = buildJsonObject {}, timeoutSec: Long? = null): JsonObject =
         executeJson(baseRequest(path).post(body.toString().toRequestBody(jsonMedia)).build(), timeoutSec)
 
+    fun putJson(path: String, body: JsonObject = buildJsonObject {}, timeoutSec: Long? = null): JsonObject =
+        executeJson(baseRequest(path).put(body.toString().toRequestBody(jsonMedia)).build(), timeoutSec)
+
     fun patchJson(path: String, body: JsonObject, timeoutSec: Long? = null): JsonObject =
         executeJson(baseRequest(path).patch(body.toString().toRequestBody(jsonMedia)).build(), timeoutSec)
 

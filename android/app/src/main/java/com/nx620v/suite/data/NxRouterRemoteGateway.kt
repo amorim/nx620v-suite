@@ -31,8 +31,10 @@ class NxRouterRemoteGateway(
 
     // --- Telemetry & Reboot Prompt ---
 
-    fun getTelemetry(): TelemetrySnapshot =
-        NxRouterJsonMapper.parseTelemetry(client.getJson("/api/telemetry"))
+    fun getTelemetry(fresh: Boolean = false): TelemetrySnapshot {
+        val path = if (fresh) "/api/telemetry?fresh=true" else "/api/telemetry"
+        return NxRouterJsonMapper.parseTelemetry(client.getJson(path, timeoutSec = if (fresh) 30L else null))
+    }
 
     fun getRebootPrompt(): RebootPromptState =
         NxRouterJsonMapper.parseRebootPrompt(client.getJson("/api/boot-profile/status"))
@@ -90,15 +92,33 @@ class NxRouterRemoteGateway(
         return NxRouterJsonMapper.parseRouterAcsStatus(r)
     }
 
+    fun setBootReapplyMode(mode: String): RebootPromptState {
+        val r = client.postJson(
+            "/api/boot-profile/mode",
+            buildJsonObject { put("mode", JsonPrimitive(mode)) },
+        )
+        return NxRouterJsonMapper.parseRebootPrompt(r)
+    }
+
+    fun removeBootProfileItem(key: String): RebootPromptState {
+        val r = client.postJson(
+            "/api/boot-profile/remove",
+            buildJsonObject { put("key", JsonPrimitive(key)) },
+        )
+        return NxRouterJsonMapper.parseRebootPrompt(r)
+    }
+
     fun dismissRebootPrompt() {
         client.postJson("/api/boot-profile/dismiss")
     }
 
-    fun applyRebootPrompt(keys: Set<String>): String {
+    fun applyRebootPrompt(keys: Set<String>? = null): String {
         val r = client.postJson(
             "/api/boot-profile/apply",
             buildJsonObject {
-                put("keys", JsonArray(keys.map { JsonPrimitive(it) }))
+                if (keys != null) {
+                    put("keys", JsonArray(keys.map { JsonPrimitive(it) }))
+                }
             },
             timeoutSec = 90L,
         )
@@ -128,8 +148,8 @@ class NxRouterRemoteGateway(
         return "RAT definido para $mode"
     }
 
-    fun set5gOpt(opt: String): String {
-        client.postJson("/api/radio/5g-opt", buildJsonObject { put("option", JsonPrimitive(opt)) })
+    fun set5gOpt(opt: String, cycle: Boolean = true): String {
+        client.postJson("/api/radio/5g-opt?opt=${enc(opt)}&cycle=$cycle")
         return "Modo 5G definido para $opt"
     }
 
@@ -142,8 +162,8 @@ class NxRouterRemoteGateway(
         client.postJson(
             "/api/radio/lock-bands",
             buildJsonObject {
-                put("lte_bands", JsonArray(lte.map { JsonPrimitive(it) }))
-                put("nr_bands", JsonArray(nr.map { JsonPrimitive(it) }))
+                put("lte", JsonArray(lte.map { JsonPrimitive(it) }))
+                put("nr", JsonArray(nr.map { JsonPrimitive(it) }))
             },
             timeoutSec = 30L,
         )
@@ -178,7 +198,8 @@ class NxRouterRemoteGateway(
         client.postJson(
             "/api/radio/lock-5g",
             buildJsonObject {
-                arfcn?.let { put("arfcn", JsonPrimitive(it)) }
+                put("enable", JsonPrimitive(true))
+                arfcn?.let { put("nrarfcn", JsonPrimitive(it)) }
                 pci?.let { put("pci", JsonPrimitive(it)) }
                 put("scs", JsonPrimitive(scs))
                 band?.let { put("band", JsonPrimitive(it)) }
@@ -226,11 +247,9 @@ class NxRouterRemoteGateway(
     }
 
     fun scanLteBands(bands: List<Int>): List<BandScanEntry> {
+        val listParam = bands.joinToString(",")
         val r = client.postJson(
-            "/api/radio/scan-bands",
-            buildJsonObject {
-                put("bands", JsonArray(bands.map { JsonPrimitive(it) }))
-            },
+            "/api/radio/scan-bands?bands=${enc(listParam)}",
             timeoutSec = (bands.size * 12L).coerceIn(30L, 180L),
         )
         return NxRouterJsonMapper.parseBandScan(r)
@@ -238,23 +257,27 @@ class NxRouterRemoteGateway(
 
     // --- Hardware ---
 
-    fun getHardwareOverview(): HardwareOverview {
+    fun getPdnRrcState(): String =
+        runCatching { client.getJson("/api/suites/pdn", timeoutSec = 20L).str("rrc_state") }.getOrDefault("")
+
+    fun getHardwareOverviewWithClients(): Pair<HardwareOverview, List<LanClientInfo>> {
         val ov = client.getJson("/api/suites/overview")
-        val hw = NxRouterJsonMapper.parseHardware(ov)
         val fan = runCatching { client.getJson("/api/fan/status") }.getOrNull()
         val priv = runCatching { client.getJson("/api/suites/privacy") }.getOrNull()
         val diag = runCatching { client.getJson("/api/suites/diag-stream") }.getOrNull()
+        val ledsResp = runCatching { client.getJson("/api/hw/leds") }.getOrNull()
         val merged = buildJsonObject {
             ov.forEach { (k, v) -> put(k, v) }
             if (fan != null) put("fan", fan)
             if (priv != null) put("privacy", priv)
             if (diag != null) put("diag_stream", diag)
+            val ledsArr = ledsResp?.get("leds")
+            if (ledsArr != null) put("leds", ledsArr)
         }
-        return NxRouterJsonMapper.parseHardware(merged).let { parsed ->
-            if (parsed.leds.isEmpty()) hw.copy(fan = parsed.fan, privacy = parsed.privacy, diagStream = parsed.diagStream)
-            else parsed
-        }
+        return NxRouterJsonMapper.parseHardware(merged) to NxRouterJsonMapper.parseLanClients(ov)
     }
+
+    fun getHardwareOverview(): HardwareOverview = getHardwareOverviewWithClients().first
 
     fun setFanConfig(mode: String, manualGear: Int, t1: Double, t2: Double, t3: Double, hyst: Double): String {
         client.postJson(
@@ -262,9 +285,9 @@ class NxRouterRemoteGateway(
             buildJsonObject {
                 put("mode", JsonPrimitive(mode))
                 put("manual_gear", JsonPrimitive(manualGear))
-                put("t1", JsonPrimitive(t1))
-                put("t2", JsonPrimitive(t2))
-                put("t3", JsonPrimitive(t3))
+                put("temp_low", JsonPrimitive(t1))
+                put("temp_mid", JsonPrimitive(t2))
+                put("temp_turbo", JsonPrimitive(t3))
                 put("hysteresis", JsonPrimitive(hyst))
             },
         )
@@ -333,7 +356,7 @@ class NxRouterRemoteGateway(
 
     fun setTelemetryPrivacy(block: Boolean): PrivacyStatus {
         val r = client.postJson(if (block) "/api/suites/privacy/disable" else "/api/suites/privacy/revert")
-        val privObj = (r["privacy"] as? JsonObject) ?: r
+        val privObj = (r["status"] as? JsonObject) ?: (r["privacy"] as? JsonObject) ?: r
         return NxRouterJsonMapper.parseHardware(buildJsonObject { put("privacy", privObj) }).privacy
     }
 
@@ -415,7 +438,8 @@ class NxRouterRemoteGateway(
             },
             timeoutSec = 30L,
         )
-        return NxRouterJsonMapper.parseWifi(buildJsonObject { put("base2", r) }).base2
+        val wrapper = if (r["base2"] is JsonObject) r else buildJsonObject { put("base2", r) }
+        return NxRouterJsonMapper.parseWifi(wrapper).base2
     }
 
     fun revertWifi160Mhz(): String {
@@ -523,7 +547,7 @@ class NxRouterRemoteGateway(
             "/api/esim/enable",
             buildJsonObject {
                 put("iccid", JsonPrimitive(iccid))
-                put("reset_mode", JsonPrimitive(resetMode))
+                put("reset", JsonPrimitive(resetMode))
             },
             timeoutSec = 60L,
         )
@@ -547,7 +571,7 @@ class NxRouterRemoteGateway(
             "/api/esim/delete",
             buildJsonObject {
                 put("iccid", JsonPrimitive(iccid))
-                put("confirm_last4", JsonPrimitive(confirmLast4))
+                put("confirm", JsonPrimitive(confirmLast4))
             },
             timeoutSec = 45L,
         )
@@ -788,20 +812,45 @@ class NxRouterRemoteGateway(
         client.postJson("/api/eng/at", buildJsonObject { put("cmd", JsonPrimitive(cmd)) }, timeoutSec = 25L)
             .let { it.str("output").ifBlank { it.str("raw") } }
 
-    fun fetchLogs(source: String, lines: Int = 120, filter: String = ""): String =
-        client.getJson("/api/suites/logs?source=${enc(source)}&lines=$lines&filt=${enc(filter)}")
-            .let { it.str("output").ifBlank { it.str("raw") } }
-
-    fun runTr181(oid: String, op: String, stack: String, kv: String): String =
+    fun runShell(cmd: String): String =
         client.postJson(
+            "/api/suites/cli",
+            buildJsonObject {
+                put("suite", JsonPrimitive("shell"))
+                put("args", JsonPrimitive(cmd))
+            },
+            timeoutSec = 30L,
+        ).let { it.str("output").ifBlank { it.str("raw") } }
+
+    fun fetchLogs(source: String, lines: Int = 120, filter: String = ""): String {
+        val normSrc = if (source == "ubus") "ubus_log" else source
+        return client.getJson("/api/suites/logs?source=${enc(normSrc)}&lines=$lines&filt=${enc(filter)}")
+            .let { it.str("output").ifBlank { it.str("raw") } }
+    }
+
+    fun runTr181(oid: String, op: String, stack: String, kv: String): String {
+        val dataObj = buildJsonObject {
+            if (stack.isNotBlank()) put("stack", JsonPrimitive(stack.trim()))
+            kv.lines().forEach { rawLine ->
+                val ln = rawLine.trim()
+                if (ln.isEmpty()) return@forEach
+                val idx = ln.indexOf('=')
+                if (idx > 0) {
+                    val k = ln.substring(0, idx).trim()
+                    val v = ln.substring(idx + 1).trim()
+                    if (k.isNotEmpty()) put(k, JsonPrimitive(v))
+                }
+            }
+        }
+        return client.postJson(
             "/api/eng/tr181",
             buildJsonObject {
-                put("oid", JsonPrimitive(oid))
-                put("op", JsonPrimitive(op))
-                put("stack", JsonPrimitive(stack))
-                put("kv", JsonPrimitive(kv))
+                put("oid", JsonPrimitive(oid.trim()))
+                put("operation", JsonPrimitive(op.trim().ifBlank { "go" }))
+                put("data", dataObj)
             },
         ).toString()
+    }
 
     // --- Boot-All Reapply, Quick Fan, RF Sessions & Anatel ---
 
@@ -855,7 +904,7 @@ class NxRouterRemoteGateway(
     fun syncAnatel(uf: String): AnatelSyncState {
         val ufs = if (uf.isBlank()) JsonArray(emptyList()) else JsonArray(listOf(JsonPrimitive(uf.uppercase(Locale.US))))
         val r = client.postJson("/api/anatel/sync", buildJsonObject { put("ufs", ufs) }, timeoutSec = 30L)
-        return NxRouterJsonMapper.parseAnatelStatus(r).sync
+        return NxRouterJsonMapper.parseAnatelSync((r["sync"] as? JsonObject) ?: r)
     }
 
     fun getAntennaCoords(): Pair<String, String> {
@@ -908,4 +957,108 @@ class NxRouterRemoteGateway(
         val r = client.getJson("/api/anatel/sites?${params.joinToString("&")}", timeoutSec = 20L)
         return NxRouterJsonMapper.parseAnatelSites(r, refLat = refLat, refLon = refLon)
     }
+
+    // --- WireGuard VPN ---
+
+    fun getWireguardStatus(): WgStatus =
+        NxRouterJsonMapper.parseWireguardStatus(client.getJson("/api/wireguard/status", timeoutSec = 15L))
+
+    fun updateWireguardServer(
+        enabled: Boolean,
+        listenPort: Int,
+        addressV4: String,
+        addressV6: String,
+        dns: String,
+        mtu: Int,
+        endpoint: String,
+        allowPanelAccess: Boolean,
+    ): WgStatus {
+        val r = client.postJson(
+            "/api/wireguard/server/config",
+            buildJsonObject {
+                put("enabled", JsonPrimitive(enabled))
+                put("listen_port", JsonPrimitive(listenPort))
+                put("address_v4", JsonPrimitive(addressV4.trim()))
+                put("address_v6", JsonPrimitive(addressV6.trim()))
+                put("dns", JsonPrimitive(dns.trim()))
+                put("mtu", JsonPrimitive(mtu))
+                put("endpoint", JsonPrimitive(endpoint.trim()))
+                put("allow_panel_access", JsonPrimitive(allowPanelAccess))
+            },
+            timeoutSec = 25L,
+        )
+        return NxRouterJsonMapper.parseWireguardStatus(r)
+    }
+
+    fun addWireguardPeer(name: String, accessMode: String, usePsk: Boolean): Pair<WgStatus, WgPeerExport?> {
+        val r = client.postJson(
+            "/api/wireguard/server/peers",
+            buildJsonObject {
+                put("name", JsonPrimitive(name))
+                put("access_mode", JsonPrimitive(accessMode))
+                put("use_psk", JsonPrimitive(usePsk))
+            },
+            timeoutSec = 20L,
+        )
+        val stObj = (r["status"] as? JsonObject) ?: r
+        val st = NxRouterJsonMapper.parseWireguardStatus(stObj)
+        val conf = r.str("conf")
+        val pid = r.str("peer_id")
+        val exp = if (conf.isNotBlank() && pid.isNotBlank()) {
+            WgPeerExport(
+                peerId = pid,
+                name = name,
+                filename = "wg-${name.lowercase(Locale.US).replace(Regex("[^a-z0-9_-]+"), "-")}.conf",
+                conf = conf,
+            )
+        } else null
+        return st to exp
+    }
+
+    fun updateWireguardPeer(id: String, enabled: Boolean): WgStatus {
+        val r = client.putJson(
+            "/api/wireguard/server/peers/$id",
+            buildJsonObject { put("enabled", JsonPrimitive(enabled)) },
+            timeoutSec = 20L,
+        )
+        return NxRouterJsonMapper.parseWireguardStatus(r)
+    }
+
+    fun deleteWireguardPeer(id: String): WgStatus =
+        NxRouterJsonMapper.parseWireguardStatus(client.deleteJson("/api/wireguard/server/peers/$id", timeoutSec = 20L))
+
+    fun exportWireguardPeer(id: String): WgPeerExport =
+        NxRouterJsonMapper.parseWireguardPeerExport(client.getJson("/api/wireguard/server/peers/$id/export", timeoutSec = 15L))
+
+    fun wipeWireguardPeerKey(id: String): WgStatus =
+        NxRouterJsonMapper.parseWireguardStatus(client.postJson("/api/wireguard/server/peers/$id/wipe-key", timeoutSec = 15L))
+
+    fun updateWireguardClient(
+        conf: String?,
+        name: String,
+        enabled: Boolean,
+        mtu: Int,
+        keepalive: Int,
+    ): WgStatus {
+        val r = client.postJson(
+            "/api/wireguard/client/config",
+            buildJsonObject {
+                if (!conf.isNullOrBlank()) put("conf", JsonPrimitive(conf))
+                put("name", JsonPrimitive(name))
+                put("enabled", JsonPrimitive(enabled))
+                put("mtu", JsonPrimitive(mtu))
+                put("persistent_keepalive", JsonPrimitive(keepalive))
+            },
+            timeoutSec = 25L,
+        )
+        return NxRouterJsonMapper.parseWireguardStatus(r)
+    }
+
+    fun deleteWireguardClient(): WgStatus =
+        NxRouterJsonMapper.parseWireguardStatus(client.deleteJson("/api/wireguard/client/config", timeoutSec = 20L))
+
+    fun setWireguardBootReapply(enabled: Boolean): WgStatus =
+        NxRouterJsonMapper.parseWireguardStatus(
+            client.postJson("/api/wireguard/boot-reapply", buildJsonObject { put("enabled", JsonPrimitive(enabled)) }),
+        )
 }

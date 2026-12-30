@@ -237,8 +237,12 @@ data class AntennaChains(
     val lteSinr: List<Double> = emptyList(),
     val nrRsrp: List<Double> = emptyList(),
     val nrSinr: List<Double> = emptyList(),
+    val lteRsrpRaw: String = "",
+    val nrRsrpRaw: String = "",
+    val errcNrMeas: String = "",
     val lteMimoRaw: String = "",
     val nrMimoRaw: String = "",
+    val fastDormancy: String = "",
     val caBandInfo: String = "",
     val rrcState: String = "",
     val lteThroughput: String = "",
@@ -407,10 +411,17 @@ data class FanStatus(
     val mode: String = "factory", // factory, manual, curve
     val targetGear: Int = 0,
     val actualGear: Int? = null,
+    val gearName: String = "",
+    val pct: Int? = null,
     val rpm: Int? = null,
     val peakTempC: Double? = null,
+    val tempLow: Double? = null,
+    val tempMid: Double? = null,
+    val tempTurbo: Double? = null,
+    val hysteresis: Double? = null,
     val thermalEnginePaused: Boolean = false,
     val failsafeActive: Boolean = false,
+    val boostActive: Boolean = false,
 )
 
 data class PrivacyStatus(
@@ -746,6 +757,14 @@ data class SavedBootProfile(
     }
 }
 
+data class BootLastRun(
+    val ts: Double = 0.0,
+    val trigger: String = "auto",
+    val ok: Boolean = true,
+    val applied: List<String> = emptyList(),
+    val errors: Map<String, String> = emptyMap(),
+)
+
 data class RebootPromptItem(
     val key: String,
     val label: String,
@@ -755,7 +774,10 @@ data class RebootPromptItem(
 data class RebootPromptState(
     val pending: Boolean = false,
     val bootEpochSec: Long? = null,
+    val mode: String = "auto",
+    val applying: Boolean = false,
     val items: List<RebootPromptItem> = emptyList(),
+    val lastRun: BootLastRun? = null,
 )
 
 // --- In-App OTA Update ---
@@ -811,4 +833,91 @@ data class RouterAcsStatus(
     val gw: String = "",
     val hasRevokeToken: Boolean = false,
     val autoReapplyOnBoot: Boolean = true,
+)
+
+// --- WireGuard VPN ---
+
+data class WgWanInfo(
+    val type: String = "offline", // public_ipv4, cgnat, offline
+    val ipv4: String = "",
+    val ipv6: String = "",
+    val ipv6Direct: Boolean = false,
+    val iface: String = "",
+    val mtu: Int = 1500,
+    val suggestedMtu: Int = 1360,
+    val lanCidr: String = "192.168.1.0/24",
+)
+
+data class WgPeerInfo(
+    val id: String,
+    val name: String,
+    val enabled: Boolean,
+    val accessMode: String = "split", // split, full
+    val addressV4: String = "",
+    val addressV6: String = "",
+    val publicKey: String = "",
+    val hasPresharedKey: Boolean = false,
+    val privKeyWiped: Boolean = false,
+    val rxBytes: Long = 0L,
+    val txBytes: Long = 0L,
+    val lastHandshakeSec: Long = 0L,
+    val endpoint: String = "",
+    val online: Boolean = false,
+)
+
+data class WgServerState(
+    val enabled: Boolean = false,
+    val listenPort: Int = 51820,
+    val addressV4: String = "10.66.66.1/24",
+    val addressV6: String = "fd42:62:62::1/64",
+    val dns: String = "1.1.1.1, 8.8.8.8",
+    val mtu: Int = 0,
+    val endpoint: String = "",
+    val allowPanelAccess: Boolean = false,
+    val publicKey: String = "",
+    val peers: List<WgPeerInfo> = emptyList(),
+)
+
+data class WgClientState(
+    val configured: Boolean = false,
+    val enabled: Boolean = false,
+    val name: String = "",
+    val publicKey: String = "",
+    val addressV4: String = "",
+    val addressV6: String = "",
+    val dns: String = "",
+    val mtu: Int = 0,
+    val peerPublicKey: String = "",
+    val endpoint: String = "",
+    val allowedIps: String = "",
+    val persistentKeepalive: Int = 25,
+    val rxBytes: Long = 0L,
+    val txBytes: Long = 0L,
+    val lastHandshakeSec: Long = 0L,
+    val online: Boolean = false,
+)
+
+data class WgStatus(
+    val active: Boolean = false,
+    val mode: String = "off",
+    val activeMode: String = "",
+    val engine: String = "wireguard-go",
+    val engineAvailable: Boolean = true,
+    val iface: String = "wg0",
+    val mtu: Int = 0,
+    val bootReapply: Boolean = false,
+    val error: String = "",
+    val wan: WgWanInfo = WgWanInfo(),
+    val totalRxBytes: Long = 0L,
+    val totalTxBytes: Long = 0L,
+    val activePeers: Int = 0,
+    val server: WgServerState = WgServerState(),
+    val client: WgClientState = WgClientState(),
+)
+
+data class WgPeerExport(
+    val peerId: String,
+    val name: String,
+    val filename: String,
+    val conf: String,
 )

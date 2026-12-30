@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
+  Box,
   Button,
   Checkbox,
   Chip,
@@ -10,15 +11,21 @@ import {
   DialogTitle,
   Divider,
   FormControlLabel,
+  IconButton,
   Snackbar,
   Stack,
   Switch,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
+  Tooltip,
   Typography,
 } from '@mui/material';
+import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import { useTranslation } from 'react-i18next';
 import { apiFetch, setUiPin } from '../api/client';
 import { useApp } from '../context/AppContext';
+import type { BootReapplyMode } from '../types/api';
 
 const SELF_HOSTED_GUIDE_URL =
   'https://github.com/londresarthur/nx620v-suite/blob/main/docs/how-to/servidor-nx-acs-self-hosted.md';
@@ -43,6 +50,10 @@ export const GlobalModals: React.FC = () => {
     confirmDanger,
     closeConfirm,
     rebootPrompt,
+    bootProfileOpen,
+    setBootProfileOpen,
+    setBootReapplyMode,
+    removeBootProfileItem,
     applyBootProfile,
     dismissBootProfile,
     updaterStatus,
@@ -90,7 +101,7 @@ export const GlobalModals: React.FC = () => {
   const [enrollBusy, setEnrollBusy] = useState(false);
   const [enrollErr, setEnrollErr] = useState('');
   const [enrollDone, setEnrollDone] = useState(false);
-  const [acsSettingsBusy, setAcsSettingsBusy] = useState(false);
+  const [bootProfileBusy, setBootProfileBusy] = useState(false);
   const [acsPromptDismissedSession, setAcsPromptDismissedSession] = useState(false);
   const [acsPromptDismissedForever, setAcsPromptDismissedForever] = useState<boolean>(() => {
     try {
@@ -201,19 +212,31 @@ export const GlobalModals: React.FC = () => {
     }
   };
 
-  const handleToggleAcsAutoReapply = async (enabled: boolean) => {
-    setAcsSettingsBusy(true);
+  const handleChangeBootMode = async (mode: BootReapplyMode | null) => {
+    if (!mode || mode === (rebootPrompt?.mode ?? 'auto')) return;
+    setBootProfileBusy(true);
     try {
-      const res = await apiFetch<{ ok: boolean; acs?: any }>('/api/acs/settings', {
-        method: 'POST',
-        body: JSON.stringify({ auto_reapply_on_boot: enabled }),
-      });
-      if (res.acs) setAcsStatus(res.acs);
-      notify(enabled ? t('dialogs.acsAutoReapplyOn') : t('dialogs.acsAutoReapplyOff'), 'success');
-    } catch (e) {
-      notify((e as Error).message, 'error');
+      await setBootReapplyMode(mode);
     } finally {
-      setAcsSettingsBusy(false);
+      setBootProfileBusy(false);
+    }
+  };
+
+  const handleRemoveBootItem = async (key: string) => {
+    setBootProfileBusy(true);
+    try {
+      await removeBootProfileItem(key);
+    } finally {
+      setBootProfileBusy(false);
+    }
+  };
+
+  const handleApplyBootAllNow = async () => {
+    setBootProfileBusy(true);
+    try {
+      await applyBootProfile();
+    } finally {
+      setBootProfileBusy(false);
     }
   };
 
@@ -588,6 +611,48 @@ export const GlobalModals: React.FC = () => {
                 </Stack>
               </>
             )}
+            <>
+              <Divider sx={{ my: 0.5 }} />
+              <Stack spacing={1}>
+                <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
+                  <Typography variant="subtitle2" fontWeight={600}>
+                    {t('dialogs.bootProfileTitle')}
+                  </Typography>
+                  <Chip
+                    size="small"
+                    label={
+                      (rebootPrompt?.mode ?? 'auto') === 'auto'
+                        ? t('dialogs.bootProfileModeAuto')
+                        : (rebootPrompt?.mode ?? 'auto') === 'prompt'
+                          ? t('dialogs.bootProfileModePrompt')
+                          : t('dialogs.bootProfileModeOff')
+                    }
+                    color={
+                      (rebootPrompt?.mode ?? 'auto') === 'auto'
+                        ? 'success'
+                        : (rebootPrompt?.mode ?? 'auto') === 'prompt'
+                          ? 'warning'
+                          : 'default'
+                    }
+                    variant={(rebootPrompt?.mode ?? 'auto') === 'off' ? 'outlined' : 'filled'}
+                  />
+                </Stack>
+                <Typography variant="caption" color="text.secondary">
+                  {t('dialogs.bootProfileSavedTitle', { count: rebootPrompt?.items?.length ?? 0 })}
+                </Typography>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  sx={{ alignSelf: 'flex-start' }}
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    setBootProfileOpen(true);
+                  }}
+                >
+                  {t('dialogs.bootProfileManageBtn')}
+                </Button>
+              </Stack>
+            </>
             {acsStatus !== null && (
               <>
                 <Divider sx={{ my: 0.5 }} />
@@ -607,21 +672,6 @@ export const GlobalModals: React.FC = () => {
                     <>
                       <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
                         {acsStatus.name || acsStatus.device_uid} · {acsStatus.mgmt_ip || '-'}
-                      </Typography>
-                      <FormControlLabel
-                        sx={{ m: 0 }}
-                        control={
-                          <Switch
-                            size="small"
-                            disabled={acsSettingsBusy}
-                            checked={acsStatus.auto_reapply_on_boot !== false}
-                            onChange={(e) => void handleToggleAcsAutoReapply(e.target.checked)}
-                          />
-                        }
-                        label={<Typography variant="body2">{t('dialogs.acsAutoReapplyLabel')}</Typography>}
-                      />
-                      <Typography variant="caption" color="text.secondary">
-                        {t('dialogs.acsAutoReapplyHint')}
                       </Typography>
                       <Button
                         size="small"
@@ -830,21 +880,21 @@ export const GlobalModals: React.FC = () => {
           {enrollDone ? (
             <Stack spacing={1.5} sx={{ pt: 1 }}>
               <Alert severity="success">{t('dialogs.acsEnrollSuccess')}</Alert>
-              <FormControlLabel
-                sx={{ m: 0 }}
-                control={
-                  <Switch
-                    size="small"
-                    disabled={acsSettingsBusy}
-                    checked={acsStatus?.auto_reapply_on_boot !== false}
-                    onChange={(e) => void handleToggleAcsAutoReapply(e.target.checked)}
-                  />
-                }
-                label={<Typography variant="body2">{t('dialogs.acsAutoReapplyLabel')}</Typography>}
-              />
               <Typography variant="caption" color="text.secondary">
-                {t('dialogs.acsAutoReapplyHint')}
+                {t('dialogs.bootProfileShortcutHint')}
               </Typography>
+              <Button
+                size="small"
+                variant="outlined"
+                sx={{ alignSelf: 'flex-start' }}
+                onClick={() => {
+                  setEnrollDone(false);
+                  closeEnrollDialog();
+                  setBootProfileOpen(true);
+                }}
+              >
+                {t('dialogs.bootProfileTitle')}
+              </Button>
             </Stack>
           ) : (
             <Stack spacing={1.5} sx={{ pt: 1 }}>
@@ -943,6 +993,133 @@ export const GlobalModals: React.FC = () => {
               </Button>
             </>
           )}
+        </DialogActions>
+      </Dialog>
+
+      {/* Unified Post-Boot Persistence Dialog */}
+      <Dialog open={bootProfileOpen} onClose={() => !bootProfileBusy && setBootProfileOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>{t('dialogs.bootProfileTitle')}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 0.5 }}>
+            <Typography variant="body2" color="text.secondary">
+              {t('dialogs.bootProfileDesc')}
+            </Typography>
+
+            <Stack spacing={0.75}>
+              <Typography variant="subtitle2" fontWeight={600}>
+                {t('dialogs.bootProfileModeLabel')}
+              </Typography>
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                fullWidth
+                disabled={bootProfileBusy}
+                value={rebootPrompt?.mode ?? 'auto'}
+                onChange={(_e, v: BootReapplyMode | null) => void handleChangeBootMode(v)}
+              >
+                <ToggleButton value="auto">{t('dialogs.bootProfileModeAuto')}</ToggleButton>
+                <ToggleButton value="prompt">{t('dialogs.bootProfileModePrompt')}</ToggleButton>
+                <ToggleButton value="off">{t('dialogs.bootProfileModeOff')}</ToggleButton>
+              </ToggleButtonGroup>
+              <Typography variant="caption" color="text.secondary">
+                {(rebootPrompt?.mode ?? 'auto') === 'auto'
+                  ? t('dialogs.bootProfileModeAutoHint')
+                  : (rebootPrompt?.mode ?? 'auto') === 'prompt'
+                    ? t('dialogs.bootProfileModePromptHint')
+                    : t('dialogs.bootProfileModeOffHint')}
+              </Typography>
+            </Stack>
+
+            {rebootPrompt?.last_run && (
+              <Alert severity={rebootPrompt.last_run.ok ? 'success' : 'warning'} sx={{ py: 0.5 }}>
+                <Typography variant="caption">
+                  {rebootPrompt.last_run.ok
+                    ? t('dialogs.bootProfileLastRunOk', {
+                        trigger:
+                          rebootPrompt.last_run.trigger === 'auto'
+                            ? t('dialogs.bootProfileModeAuto')
+                            : t('common.manual'),
+                        time: new Date(rebootPrompt.last_run.ts * 1000).toLocaleTimeString(),
+                        count: rebootPrompt.last_run.applied?.length ?? 0,
+                      })
+                    : t('dialogs.bootProfileLastRunErr', {
+                        trigger:
+                          rebootPrompt.last_run.trigger === 'auto'
+                            ? t('dialogs.bootProfileModeAuto')
+                            : t('common.manual'),
+                        time: new Date(rebootPrompt.last_run.ts * 1000).toLocaleTimeString(),
+                        count: rebootPrompt.last_run.applied?.length ?? 0,
+                        errors: Object.keys(rebootPrompt.last_run.errors || {}).join(', '),
+                      })}
+                </Typography>
+              </Alert>
+            )}
+
+            <Divider />
+
+            <Stack spacing={1}>
+              <Typography variant="subtitle2" fontWeight={600}>
+                {t('dialogs.bootProfileSavedTitle', { count: rebootPrompt?.items?.length ?? 0 })}
+              </Typography>
+              {!rebootPrompt?.items?.length ? (
+                <Typography variant="body2" color="text.secondary">
+                  {t('dialogs.bootProfileEmpty')}
+                </Typography>
+              ) : (
+                <Stack spacing={0.75}>
+                  {rebootPrompt.items.map((item) => (
+                    <Box
+                      key={item.key}
+                      sx={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 1,
+                        px: 1.25,
+                        py: 0.75,
+                        borderRadius: 2,
+                        border: '1px solid',
+                        borderColor: 'divider',
+                      }}
+                    >
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography variant="body2" fontWeight={500} noWrap>
+                          {item.label}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" noWrap display="block">
+                          {item.detail}
+                        </Typography>
+                      </Box>
+                      <Tooltip title={t('dialogs.bootProfileRemoveTooltip')}>
+                        <span>
+                          <IconButton
+                            size="small"
+                            disabled={bootProfileBusy}
+                            onClick={() => void handleRemoveBootItem(item.key)}
+                          >
+                            <DeleteOutlineRoundedIcon fontSize="small" />
+                          </IconButton>
+                        </span>
+                      </Tooltip>
+                    </Box>
+                  ))}
+                </Stack>
+              )}
+            </Stack>
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2, justifyContent: 'space-between' }}>
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={bootProfileBusy || !rebootPrompt?.items?.length}
+            onClick={() => void handleApplyBootAllNow()}
+          >
+            {t('common.reapplyNow')}
+          </Button>
+          <Button variant="contained" disabled={bootProfileBusy} onClick={() => setBootProfileOpen(false)}>
+            {t('dialogs.bootProfileClose')}
+          </Button>
         </DialogActions>
       </Dialog>
 

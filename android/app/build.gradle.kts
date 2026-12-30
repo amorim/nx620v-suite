@@ -32,14 +32,14 @@ val hasReleaseSigning = resolvedStoreFile != null &&
 
 val resolvedVersionName = (project.findProperty("versionName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
     ?: System.getenv("ANDROID_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
-    ?: "2.0.10"
+    ?: "2.0.11"
 val rawVersionCode = (project.findProperty("versionCode") as? String)?.trim()?.takeIf { it.isNotEmpty() }
     ?: System.getenv("ANDROID_VERSION_CODE")?.trim()?.takeIf { it.isNotEmpty() }
 val resolvedVersionCode = if (rawVersionCode != null) {
     rawVersionCode.toIntOrNull()?.takeIf { it >= 1 }
         ?: throw GradleException("Invalid versionCode '$rawVersionCode' (expected positive integer)")
 } else {
-    20010
+    20011
 }
 val resolvedGitCommit = providers.exec {
     commandLine("git", "rev-parse", "--short=7", "HEAD")
@@ -143,6 +143,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("com.github.mwiede:jsch:0.2.21")
+    implementation("com.google.zxing:core:3.5.3")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")

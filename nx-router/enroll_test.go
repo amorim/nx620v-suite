@@ -538,3 +538,96 @@ func TestTPLinkForceLogoutOn415AndCleanLogout(t *testing.T) {
 		t.Fatalf("expected clean GDPR /cgi/logout at end of forced session, got logouts=%d (prev=%d)", f.logouts, prevLogouts)
 	}
 }
+
+func TestUnifiedBootPersistenceModes(t *testing.T) {
+	prevDelay, prevRetry := bootAutoApplyDelay, bootAutoRetryDelay
+	bootAutoApplyDelay, bootAutoRetryDelay = 0, 0
+	defer func() { bootAutoApplyDelay, bootAutoRetryDelay = prevDelay, prevRetry }()
+
+	s, r, h := newFull(t)
+	id := "boot-u1"
+	s.bootID = func() string { return id }
+	if s.checkBoot() {
+		t.Fatal("first boot should not report rebooted=true")
+	}
+
+	// Non-enrolled user saves fan manual and CPU governor.
+	okJSON(t, h, "POST", "/api/fan/config", `{"mode":"manual","manual_gear":2}`)
+	okJSON(t, h, "POST", "/api/suites/cpu-governor", `{"governor":"performance"}`)
+
+	st := okJSON(t, h, "GET", "/api/boot-profile/status", "")
+	if st["mode"] != "auto" {
+		t.Fatalf("expected default mode=auto for non-enrolled user, got %+v", st)
+	}
+
+	// 1) Mode "auto" (without nx-acs): kernel reboot auto-applies silently and records last_run.
+	id = "boot-u2"
+	s.fan = NewFan(s.modem, s.store)
+	if !s.checkBoot() {
+		t.Fatal("expected rebooted=true on new boot_id")
+	}
+	s.runAutoReapplyOnBoot(context.Background())
+
+	st = okJSON(t, h, "GET", "/api/boot-profile/status", "")
+	if st["pending"] != false {
+		t.Fatalf("expected pending=false after auto reapply, got %+v", st)
+	}
+	if !s.fan.On() {
+		t.Fatal("expected fan manual mode reapplied automatically without nx-acs")
+	}
+	lastRun, _ := st["last_run"].(map[string]any)
+	if lastRun == nil || lastRun["trigger"] != "auto" || lastRun["ok"] != true {
+		t.Fatalf("expected last_run trigger=auto ok=true, got %+v", lastRun)
+	}
+
+	// 2) Mode "prompt": next reboot keeps pending=true and does NOT auto-apply.
+	res := okJSON(t, h, "POST", "/api/boot-profile/mode", `{"mode":"prompt"}`)
+	if res["mode"] != "prompt" {
+		t.Fatalf("expected mode=prompt, got %+v", res)
+	}
+	id = "boot-u3"
+	s.fan = NewFan(s.modem, s.store)
+	s.checkBoot()
+	s.runAutoReapplyOnBoot(context.Background())
+
+	st = okJSON(t, h, "GET", "/api/boot-profile/status", "")
+	if st["pending"] != true {
+		t.Fatalf("expected pending=true in prompt mode, got %+v", st)
+	}
+	if s.fan.On() {
+		t.Fatal("expected fan NOT to auto-apply in prompt mode")
+	}
+
+	// 3) Mode "off": dismisses immediately, does NOT auto-apply, and suppresses wifi.Check() for this boot.
+	okJSON(t, h, "POST", "/api/wifi/guard-160", `{"enabled":true,"channel":44}`)
+	res = okJSON(t, h, "POST", "/api/boot-profile/mode", `{"mode":"off"}`)
+	if res["mode"] != "off" {
+		t.Fatalf("expected mode=off, got %+v", res)
+	}
+	id = "boot-u4"
+	s.fan = NewFan(s.modem, s.store)
+	s.checkBoot()
+	s.runAutoReapplyOnBoot(context.Background())
+
+	st = okJSON(t, h, "GET", "/api/boot-profile/status", "")
+	if st["pending"] != false {
+		t.Fatalf("expected pending=false in off mode, got %+v", st)
+	}
+	if s.fan.On() {
+		t.Fatal("expected fan NOT to auto-apply in off mode")
+	}
+	r.take()
+	s.wifi.Check()
+	if cmds := r.take(); len(cmds) != 0 {
+		t.Fatalf("expected wifi.Check() suppressed in off mode, got commands: %v", cmds)
+	}
+
+	// 4) Remove individual items cleanly (including fan and wifi_160).
+	okJSON(t, h, "POST", "/api/boot-profile/remove", `{"key":"fan"}`)
+	okJSON(t, h, "POST", "/api/boot-profile/remove", `{"key":"wifi_160"}`)
+	okJSON(t, h, "POST", "/api/boot-profile/remove", `{"key":"cpu_governor"}`)
+	st = okJSON(t, h, "GET", "/api/boot-profile/status", "")
+	if items, _ := st["items"].([]any); len(items) != 0 {
+		t.Fatalf("expected all saved items removed, got %+v", items)
+	}
+}

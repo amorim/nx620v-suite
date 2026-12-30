@@ -163,6 +163,17 @@ fun HardwareScreen(
         // Fan Control
         item {
             val fan = hw.fan
+            val gearBadge = buildString {
+                if (fan.gearName.isNotBlank()) {
+                    append(fan.gearName)
+                    fan.pct?.let { append(" ($it%)") }
+                } else if (fan.actualGear != null) {
+                    append("Gear ${fan.actualGear}")
+                } else {
+                    append(fan.mode.uppercase())
+                }
+                fan.rpm?.let { append(" · $it RPM") }
+            }
             SectionCard(
                 title = "Controle da Ventoinha (Cooler)",
                 icon = Icons.Filled.Air,
@@ -170,7 +181,7 @@ fun HardwareScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (fan.failsafeActive) StatusPill("92°C FAILSAFE", SignalPoor)
                         StatusPill(
-                            text = fan.rpm?.let { "$it RPM" } ?: fan.actualGear?.let { "Gear $it" } ?: fan.mode.uppercase(),
+                            text = gearBadge,
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }

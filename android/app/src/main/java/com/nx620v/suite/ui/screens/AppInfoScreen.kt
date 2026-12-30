@@ -723,7 +723,45 @@ fun AppInfoScreen(
             }
         }
 
-        // Card 4: Boot Automático (nx-acs) — Convite HPKE & Kill Switch
+        // Card 4a: Persistência pós-boot (para todos os usuários)
+        if (state.connected) {
+            item {
+                val rp = state.rebootPrompt
+                val modeLabel = when (rp.mode) {
+                    "auto" -> "AUTOMÁTICO"
+                    "prompt" -> "PERGUNTAR"
+                    else -> "DESLIGADO"
+                }
+                SectionCard(
+                    title = "Persistência pós-boot",
+                    icon = Icons.Filled.Restore,
+                    trailing = {
+                        StatusPill(
+                            text = modeLabel,
+                            color = when (rp.mode) {
+                                "auto" -> SignalGood
+                                "prompt" -> SignalFair
+                                else -> MaterialTheme.colorScheme.outline
+                            },
+                        )
+                    },
+                ) {
+                    Text(
+                        text = "Ajustes salvos para reaplicação após reinício: ${rp.items.size}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = { vm.openBootProfileDialog() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Gerenciar persistência pós-boot")
+                    }
+                }
+            }
+        }
+
+        // Card 4b: Boot Automático (nx-acs) — Convite HPKE & Kill Switch
         if (state.connected && routerAcs != null) {
             item {
                 SectionCard(
@@ -742,29 +780,6 @@ fun AppInfoScreen(
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    text = "Aplicar configurações pessoais no boot",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = "Reaplica Wi-Fi 160 MHz, Cooler, CPU, Privacidade e RF automaticamente ao ligar o roteador, sem perguntar na tela.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = routerAcs.autoReapplyOnBoot,
-                                onCheckedChange = { vm.setRouterAcsAutoReapply(it) },
-                                enabled = !state.routerAcsBusy,
-                            )
-                        }
                         OutlinedButton(
                             onClick = { confirmAcsRevoke = true },
                             enabled = !state.routerAcsBusy,

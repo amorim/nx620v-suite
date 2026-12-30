@@ -56,7 +56,11 @@ func (f *Fan) afterReboot() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.cfg.mode == "manual" {
-		_ = f.st.Set(map[string]string{"boot_fan_mode": f.cfg.mode, "fan_mode": "factory"})
+		kv := map[string]string{"fan_mode": "factory"}
+		if f.st.S("boot_fan_mode") != "none" {
+			kv["boot_fan_mode"] = f.cfg.mode
+		}
+		_ = f.st.Set(kv)
 		f.cfg.mode = "factory"
 	}
 }

@@ -12,6 +12,7 @@ import { AnatelPage } from './pages/AnatelPage';
 import { RadioPage } from './pages/RadioPage';
 import { AntennaMimoPage } from './pages/AntennaMimoPage';
 import { HardwarePage } from './pages/HardwarePage';
+import { WireguardPage } from './pages/WireguardPage';
 import { CommsPage } from './pages/CommsPage';
 import { EsimPage } from './pages/EsimPage';
 import { EngineeringPage } from './pages/EngineeringPage';
@@ -35,6 +36,7 @@ const ThemedContent: React.FC = () => {
         {activeTab === 'radio' && <RadioPage />}
         {activeTab === 'mimo' && <AntennaMimoPage />}
         {activeTab === 'hardware' && <HardwarePage />}
+        {activeTab === 'wireguard' && <WireguardPage />}
         {activeTab === 'comms' && <CommsPage />}
         {activeTab === 'esim' && <EsimPage />}
         {activeTab === 'eng' && <EngineeringPage />}

@@ -8,7 +8,6 @@ import {
   Chip,
   Divider,
   FormControl,
-  FormControlLabel,
   Grid2 as Grid,
   InputLabel,
   MenuItem,
@@ -42,9 +41,6 @@ export const HardwarePage: React.FC = () => {
   const {
     bootstrap,
     telemetry,
-    bootReapply,
-    setBootReapply,
-    setBootAll,
     confirmDanger,
     confirmRevertAllMods,
     notify,
@@ -196,17 +192,6 @@ export const HardwarePage: React.FC = () => {
     }
   };
 
-  const toggleFanBoot = async (enabled: boolean) => {
-    try {
-      const r = await apiFetch('/api/fan/boot-reapply', { method: 'POST', body: JSON.stringify({ enabled }) });
-      if (r.boot_all) setBootAll(r.boot_all);
-      notify(`Fan boot reapply: ${enabled ? 'ON' : 'OFF'}`, 'success');
-      refreshNow();
-    } catch (e) {
-      notify((e as Error).message, 'error');
-    }
-  };
-
   const extractPrivErrors = (r: any): string => {
     const errs: string[] = [];
     if (Array.isArray(r?.errors)) errs.push(...r.errors.map(String));
@@ -301,28 +286,6 @@ export const HardwarePage: React.FC = () => {
       setHwNetOut(r.raw || '--');
     } catch (e) {
       setHwNetOut((e as Error).message);
-    }
-  };
-
-  const toggleSysBootReapply = async (enabled: boolean) => {
-    try {
-      const br = await apiFetch('/api/suites/boot-reapply', { method: 'POST', body: JSON.stringify({ enabled }) });
-      setBootReapply(br);
-      if (br.boot_all) setBootAll(br.boot_all);
-      notify(`Boot reapply: ${enabled ? 'ON' : 'OFF'}`, 'success');
-    } catch (e) {
-      notify((e as Error).message, 'error');
-    }
-  };
-
-  const runBootReapplyNow = async () => {
-    try {
-      const br = await apiFetch('/api/suites/boot-reapply/run', { method: 'POST' });
-      setBootReapply(br);
-      notify(`Reapplied: ${(br.last_actions || []).join(', ') || 'none'}`, 'success');
-      loadSuitesOverview();
-    } catch (e) {
-      notify((e as Error).message, 'error');
     }
   };
 
@@ -456,19 +419,6 @@ export const HardwarePage: React.FC = () => {
             fan
               ? `${(fan.mode || '--').toUpperCase()} · ${fan.gear_name} (${fan.pct}%) · Peak ${fan.peak_temp ?? '--'} °C (${fan.peak_sensor || '-'})`
               : undefined
-          }
-          action={
-            <FormControlLabel
-              sx={{ m: 0 }}
-              control={
-                <Switch
-                  size="small"
-                  checked={Boolean(fan?.boot_reapply)}
-                  onChange={(e) => toggleFanBoot(e.target.checked)}
-                />
-              }
-              label={<Typography variant="caption">{t('common.bootReapply')}</Typography>}
-            />
           }
         />
         <CardContent>
@@ -705,25 +655,9 @@ export const HardwarePage: React.FC = () => {
             <CardHeader
               title={t('hardware.cpuSwitchTitle')}
               action={
-                <Stack direction="row" spacing={1} alignItems="center">
-                  <FormControlLabel
-                    sx={{ m: 0 }}
-                    control={
-                      <Switch
-                        size="small"
-                        checked={Boolean(bootReapply?.enabled)}
-                        onChange={(e) => toggleSysBootReapply(e.target.checked)}
-                      />
-                    }
-                    label={<Typography variant="caption">{t('common.bootReapply')}</Typography>}
-                  />
-                  <Button size="small" onClick={runBootReapplyNow}>
-                    {t('common.reapplyNow')}
-                  </Button>
-                  <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon />} onClick={loadSuitesOverview}>
-                    {t('common.refresh')}
-                  </Button>
-                </Stack>
+                <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon />} onClick={loadSuitesOverview}>
+                  {t('common.refresh')}
+                </Button>
               }
             />
             <CardContent>

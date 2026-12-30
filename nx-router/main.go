@@ -344,10 +344,58 @@ func run(st *Store, sh Runner) error {
 		}
 		serve(lo)
 	}
+	// Listener dinamico dedicado na interface wg0 somente quando allow_panel_access == true.
+	var wgLnMu sync.Mutex
+	var wgLn net.Listener
+	var wgLnIP string
+	srv.wg.SetPanelHook(c.Port, func(wgIP string, allow bool) {
+		wgLnMu.Lock()
+		defer wgLnMu.Unlock()
+		if !allow || wgIP == "" {
+			if wgLn != nil {
+				_ = wgLn.Close()
+				wgLn = nil
+				wgLnIP = ""
+			}
+			return
+		}
+		if wgLn != nil && wgLnIP == wgIP {
+			return
+		}
+		if wgLn != nil {
+			_ = wgLn.Close()
+			wgLn = nil
+			wgLnIP = ""
+		}
+		addr := net.JoinHostPort(wgIP, strconv.Itoa(c.Port))
+		l, lerr := listenBound(ctx, "tcp4", addr, wgIfaceName)
+		if lerr != nil {
+			log.Printf("aviso listener painel WireGuard (%s): %v", addr, lerr)
+			return
+		}
+		wgLn = l
+		wgLnIP = wgIP
+		if tlsCfg != nil {
+			l = newDualListener(l, tlsCfg)
+		}
+		log.Printf("painel autorizado via WireGuard em %s (%s)", addr, wgIfaceName)
+		go func(ln net.Listener) {
+			if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+				log.Printf("listener painel WireGuard encerrado: %v", err)
+			}
+		}(l)
+	})
 	if st.S("status_led_phone") == "1" {
 		setPhoneLED(true)
 	}
-	srv.checkBoot()
+	rebooted := srv.checkBoot()
+	if !rebooted {
+		go func() {
+			if err := srv.wg.ApplyBoot(); err != nil {
+				log.Printf("wireguard restart-restore: %v", err)
+			}
+		}()
+	}
 	go srv.wifi.MigrateFromT4()
 	go srv.runAutoReapplyOnBoot(ctx)
 	go srv.updater.StartLoop(ctx)

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
@@ -62,6 +64,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -133,6 +137,7 @@ import com.nx620v.suite.ui.screens.RadioScreen
 import com.nx620v.suite.ui.screens.SpeedtestScreen
 import com.nx620v.suite.ui.screens.StarlinkScreen
 import com.nx620v.suite.ui.screens.WifiScreen
+import com.nx620v.suite.ui.screens.WireguardScreen
 import com.nx620v.suite.ui.theme.LocalNxSemanticColors
 import com.nx620v.suite.ui.theme.NX620vTheme
 import com.nx620v.suite.ui.theme.SignalFair
@@ -194,6 +199,7 @@ private fun Destination.icon(): ImageVector = when (this) {
     Destination.ANATEL -> Icons.Filled.Map
     Destination.ANTENNA -> Icons.Filled.SettingsInputAntenna
     Destination.HARDWARE -> Icons.Filled.Memory
+    Destination.WIREGUARD -> Icons.Filled.VpnKey
     Destination.WIFI -> Icons.Filled.Wifi
     Destination.SPEEDTEST -> Icons.Filled.Speed
     Destination.STARLINK -> Icons.Filled.SatelliteAlt
@@ -206,7 +212,7 @@ private fun Destination.icon(): ImageVector = when (this) {
 private val DRAWER_SECTIONS: List<Pair<String, List<Destination>>> = listOf(
     "Monitoramento" to listOf(Destination.OVERVIEW, Destination.SPEEDTEST),
     "Celular & Rádio" to listOf(Destination.RADIO, Destination.ANATEL, Destination.ANTENNA, Destination.STARLINK, Destination.ESIM, Destination.COMMS),
-    "Rede & Sistema" to listOf(Destination.WIFI, Destination.HARDWARE, Destination.ENGINEERING),
+    "Rede & Sistema" to listOf(Destination.WIFI, Destination.WIREGUARD, Destination.HARDWARE, Destination.ENGINEERING),
 )
 
 private const val TELEGRAM_INVITE_URL =
@@ -420,7 +426,6 @@ fun NX620vApp(
     }
 
     if (state.showAcsEnrollSuccessDialog && state.routerAcsStatus?.enrolled == true) {
-        val acsNow = state.routerAcsStatus!!
         AlertDialog(
             onDismissRequest = { vm.dismissAcsEnrollSuccessDialog() },
             title = { Text("Boot Automático ativado") },
@@ -430,34 +435,167 @@ fun NX620vApp(
                         "Este NX620v agora desperta o painel automaticamente após qualquer reinício.",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = "Aplicar configurações pessoais no boot",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = "Reaplica Wi-Fi 160 MHz, Cooler, CPU, Privacidade e RF automaticamente sem perguntar na tela.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = acsNow.autoReapplyOnBoot,
-                            onCheckedChange = { vm.setRouterAcsAutoReapply(it) },
-                            enabled = !state.routerAcsBusy,
-                        )
-                    }
+                    Text(
+                        "Seus ajustes pessoais já serão reaplicados automaticamente após o reinício. Você pode ajustar isso em Persistência pós-boot.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        vm.dismissAcsEnrollSuccessDialog()
+                        vm.openBootProfileDialog()
+                    },
+                ) {
+                    Text("Persistência pós-boot")
                 }
             },
             confirmButton = {
                 Button(onClick = { vm.dismissAcsEnrollSuccessDialog() }) {
                     Text("Concluir")
+                }
+            },
+        )
+    }
+
+    if (state.bootProfileDialogOpen) {
+        val rp = state.rebootPrompt
+        val mode = rp.mode
+        AlertDialog(
+            onDismissRequest = { if (!state.bootProfileBusy) vm.closeBootProfileDialog() },
+            title = { Text("Persistência pós-boot") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Define o que o painel faz com seus ajustes em RAM (cooler, CPU, HWNAT, LEDs, privacidade, Wi-Fi 160 MHz, TxP, RF e WireGuard) ao reiniciar o NX620v. Funciona com ou sem Boot Automático (nx-acs).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Comportamento ao reiniciar",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("auto" to "Automático", "prompt" to "Perguntar", "off" to "Desligado").forEach { (id, lbl) ->
+                            FilterChip(
+                                selected = mode == id,
+                                onClick = { if (!state.bootProfileBusy && mode != id) vm.setBootReapplyMode(id) },
+                                enabled = !state.bootProfileBusy,
+                                label = { Text(lbl, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    Text(
+                        text = when (mode) {
+                            "auto" -> "Reaplica automaticamente os itens salvos logo após o reinício, sem abrir janela de confirmação."
+                            "prompt" -> "Mostra uma janela de confirmação quando você abrir o painel após um reinício."
+                            else -> "Não reaplica nenhum ajuste após reinício; o roteador inicia com os padrões originais."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    rp.lastRun?.let { lr ->
+                        val trig = if (lr.trigger == "auto") "Automático" else "Manual"
+                        val timeStr = runCatching {
+                            java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                                .format(java.util.Date((lr.ts * 1000.0).toLong()))
+                        }.getOrDefault("--:--")
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (lr.ok) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = if (lr.ok) {
+                                    "Última reaplicação ($trig · $timeStr): ${lr.applied.size} item(ns) aplicados."
+                                } else {
+                                    "Última reaplicação ($trig · $timeStr): ${lr.applied.size} aplicados, erro em ${lr.errors.keys.joinToString(", ")}."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (lr.ok) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                    HorizontalDivider()
+                    Text(
+                        "Ajustes salvos para reaplicação (${rp.items.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (rp.items.isEmpty()) {
+                        Text(
+                            "Nenhum ajuste personalizado salvo para reaplicação pós-boot.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        rp.items.forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                        Text(item.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(
+                                        onClick = { vm.removeBootProfileItem(item.key) },
+                                        enabled = !state.bootProfileBusy,
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.DeleteOutline,
+                                            contentDescription = "Remover da lista pós-boot",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                if (rp.items.isNotEmpty()) {
+                    TextButton(
+                        enabled = !state.bootProfileBusy,
+                        onClick = { vm.applyAllBootProfile() },
+                    ) {
+                        Text("Reaplicar agora")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !state.bootProfileBusy,
+                    onClick = { vm.closeBootProfileDialog() },
+                ) {
+                    Text("Fechar")
                 }
             },
         )
@@ -800,7 +938,15 @@ fun NX620vApp(
                     "normal" -> "Térmico OK"
                     else -> "Térmico --"
                 }
-                val bootAll = t.bootAll
+                val rp = state.rebootPrompt
+                val bootMode = rp.mode
+                val bootCount = rp.items.size
+                val bootHasErr = rp.lastRun?.ok == false
+                val bootLabel = when (bootMode) {
+                    "auto" -> if (bootCount > 0) "Pós-boot: Auto ($bootCount)" else "Pós-boot: Auto"
+                    "prompt" -> if (bootCount > 0) "Pós-boot: Perguntar ($bootCount)" else "Pós-boot: Perguntar"
+                    else -> "Pós-boot: Off"
+                }
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -830,14 +976,16 @@ fun NX620vApp(
                         },
                     )
                     StatusPill(
-                        text = "Boot ${bootAll.activeCount}/${bootAll.total}",
+                        text = bootLabel,
                         color = when {
-                            bootAll.allEnabled -> sem.success
-                            bootAll.anyEnabled -> SignalFair
+                            bootHasErr -> SignalPoor
+                            bootMode == "auto" -> sem.success
+                            bootMode == "prompt" -> SignalFair
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = Modifier.clickable {
-                            if (state.connected && !state.busy) vm.toggleAllBootReapply()
+                            scope.launch { drawerState.close() }
+                            vm.openBootProfileDialog()
                         },
                     )
                 }
@@ -1005,6 +1153,7 @@ fun NX620vApp(
                                 onClick = {
                                     when (state.destination) {
                                         Destination.WIFI -> vm.refreshWifi()
+                                        Destination.WIREGUARD -> vm.refreshWireguard()
                                         Destination.HARDWARE -> vm.refreshHardware()
                                         Destination.ESIM -> vm.loadEsim()
                                         Destination.ANATEL -> vm.refreshAnatelAll()
@@ -1012,7 +1161,7 @@ fun NX620vApp(
                                             vm.checkOoklaStatus()
                                             vm.refreshNetloadStatus()
                                         }
-                                        Destination.ANTENNA -> vm.refreshTelemetryNow(includeExtraRf = true)
+                                        Destination.ANTENNA -> vm.refreshAntennaPage()
                                         else -> vm.refreshTelemetryNow(includeExtraRf = false)
                                     }
                                 },
@@ -1138,6 +1287,7 @@ fun NX620vApp(
                     Destination.ANATEL -> AnatelScreen(state, vm)
                     Destination.ANTENNA -> AntennaScreen(state, vm)
                     Destination.HARDWARE -> HardwareScreen(state, vm)
+                    Destination.WIREGUARD -> WireguardScreen(state, vm)
                     Destination.WIFI -> WifiScreen(state, vm)
                     Destination.SPEEDTEST -> SpeedtestScreen(state, vm)
                     Destination.STARLINK -> StarlinkScreen(state, vm)

@@ -113,8 +113,22 @@ func (s *Server) routes(mux *http.ServeMux) {
 	}
 	m, sys, wifi, esim := s.modem, s.sys, s.wifi, s.esim
 
-	// Reinicio
+	// Reinicio / Persistencia pos-boot
 	at("GET /api/boot-profile/status", func(r *http.Request) (any, error) { return s.rebootPrompt(), nil })
+	act("POST /api/boot-profile/mode", func(r *http.Request) (any, error) {
+		var q struct{ Mode string }
+		if err := decode(r, &q, "mode"); err != nil {
+			return nil, err
+		}
+		return s.setBootReapplyMode(q.Mode)
+	})
+	act("POST /api/boot-profile/remove", func(r *http.Request) (any, error) {
+		var q struct{ Key string }
+		if err := decode(r, &q, "key"); err != nil {
+			return nil, err
+		}
+		return s.removeSavedItem(q.Key)
+	})
 	act("POST /api/boot-profile/apply", func(r *http.Request) (any, error) {
 		var q struct{ Keys *[]string }
 		if err := decode(r, &q); err != nil {
@@ -1086,6 +1100,56 @@ func (s *Server) routes(mux *http.ServeMux) {
 	at("POST /api/starlink/trigger-pdn", func(r *http.Request) (any, error) {
 		o, err := s.sl.TriggerPDN(query(r, "apn", ""))
 		return M{"output": o}, err
+	})
+
+	// WireGuard (Servidor & Cliente nativo via wireguard-go)
+	at("GET /api/wireguard/status", func(r *http.Request) (any, error) { return s.wg.Status(), nil })
+	act("POST /api/wireguard/server/config", func(r *http.Request) (any, error) {
+		var q wgServerConfigReq
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return s.wg.UpdateServerConfig(q)
+	})
+	act("POST /api/wireguard/server/peers", func(r *http.Request) (any, error) {
+		var q wgAddPeerReq
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return s.wg.AddPeer(q)
+	})
+	act("PUT /api/wireguard/server/peers/{id}", func(r *http.Request) (any, error) {
+		var q wgUpdatePeerReq
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return s.wg.UpdatePeer(r.PathValue("id"), q)
+	})
+	act("DELETE /api/wireguard/server/peers/{id}", func(r *http.Request) (any, error) {
+		return s.wg.DeletePeer(r.PathValue("id"))
+	})
+	at("GET /api/wireguard/server/peers/{id}/export", func(r *http.Request) (any, error) {
+		return s.wg.ExportPeer(r.PathValue("id"))
+	})
+	act("POST /api/wireguard/server/peers/{id}/wipe-key", func(r *http.Request) (any, error) {
+		return s.wg.WipePeerPrivateKey(r.PathValue("id"))
+	})
+	act("POST /api/wireguard/client/config", func(r *http.Request) (any, error) {
+		var q wgClientConfigReq
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return s.wg.UpdateClientConfig(q)
+	})
+	act("DELETE /api/wireguard/client/config", func(r *http.Request) (any, error) {
+		return s.wg.DeleteClientConfig()
+	})
+	act("POST /api/wireguard/boot-reapply", func(r *http.Request) (any, error) {
+		var q toggle
+		if err := decode(r, &q, "enabled"); err != nil {
+			return nil, err
+		}
+		return s.wg.SetBootReapply(*q.On)
 	})
 
 	// Gravacoes

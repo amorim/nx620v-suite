@@ -50,6 +50,8 @@ import com.nx620v.suite.data.UiCatalogs
 import com.nx620v.suite.data.UpdateRelease
 import com.nx620v.suite.data.UpdateStatus
 import com.nx620v.suite.data.WifiFullState
+import com.nx620v.suite.data.WgPeerExport
+import com.nx620v.suite.data.WgStatus
 import com.nx620v.suite.update.AppUpdater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +79,7 @@ enum class Destination(val label: String) {
     ANATEL("Mapa Anatel"),
     ANTENNA("Antena & MIMO"),
     HARDWARE("Hardware"),
+    WIREGUARD("WireGuard"),
     WIFI("Wi-Fi"),
     SPEEDTEST("Speedtest"),
     STARLINK("Starlink D2D"),
@@ -121,10 +124,14 @@ data class AppUiState(
     val rfPerf: RfPerfProfile? = null,
     val rfPerfPendingRenegotiation: Boolean = false,
     val rebootPrompt: RebootPromptState = RebootPromptState(),
+    val bootProfileDialogOpen: Boolean = false,
+    val bootProfileBusy: Boolean = false,
     val siteSurveyOutput: String = "",
     val bandScanResults: List<BandScanEntry> = emptyList(),
     val bandScanProgress: String = "",
     val starlink: StarlinkStatus = StarlinkStatus(),
+    val wireguard: WgStatus = WgStatus(),
+    val wgExportModal: WgPeerExport? = null,
     val esim: EsimInfo? = null,
     val ooklaStatus: OoklaStatus = OoklaStatus(),
     val ooklaServers: List<OoklaServer> = emptyList(),
@@ -158,6 +165,7 @@ data class AppUiState(
     val anatelBusy: Boolean = false,
     val antennaLat: String = "",
     val antennaLon: String = "",
+    val rrcState: String = "",
     val smsOutput: String = "",
     val ussdOutput: String = "",
     val simInfo: SimInfo? = null,
@@ -704,13 +712,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectDestination(dest: Destination) {
         _state.update { it.copy(destination = dest) }
+        sendWsClientState(dest)
         if (dest != Destination.SPEEDTEST) stopNetloadPolling()
         if (!hasLocalNetworkAccess()) return
         when (dest) {
             Destination.RADIO -> loadRfPerfProfile()
             Destination.ANATEL -> refreshAnatelAll()
-            Destination.ANTENNA -> refreshTelemetryNow(includeExtraRf = true)
+            Destination.ANTENNA -> refreshAntennaPage()
             Destination.HARDWARE -> refreshHardware()
+            Destination.WIREGUARD -> refreshWireguard()
             Destination.WIFI -> refreshWifi()
             Destination.ESIM -> if (_state.value.esim == null) loadEsim()
             Destination.SPEEDTEST -> {
@@ -859,6 +869,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(wsConnected = false) }
     }
 
+    private fun destinationToWsTab(dest: Destination): String = when (dest) {
+        Destination.OVERVIEW -> "live"
+        Destination.RADIO -> "radio"
+        Destination.ANATEL -> "anatel"
+        Destination.ANTENNA -> "mimo"
+        Destination.HARDWARE -> "hardware"
+        Destination.WIREGUARD -> "wireguard"
+        Destination.WIFI -> "wifi"
+        Destination.SPEEDTEST -> "speedtest"
+        Destination.STARLINK -> "starlink"
+        Destination.ENGINEERING -> "eng"
+        Destination.ESIM, Destination.COMMS, Destination.APP -> "live"
+    }
+
+    private fun sendWsClientState(dest: Destination = _state.value.destination, visible: Boolean = true) {
+        val tab = destinationToWsTab(dest)
+        runCatching {
+            wsSocket?.send("""{"type":"client_state","tab":"$tab","visible":$visible}""")
+        }
+    }
+
     private fun startTelemetryWebSocket() {
         stopTelemetryWebSocket()
         if (!hasLocalNetworkAccess() || _state.value.pollingPaused) return
@@ -872,6 +903,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         connectionError = null,
                     )
                 }
+                sendWsClientState()
             },
             onTelemetry = { obj ->
                 val snap = runCatching { NxRouterJsonMapper.parseTelemetry(obj) }.getOrNull() ?: return@openTelemetryWebSocket
@@ -910,6 +942,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             "esim" -> if (dest == Destination.ESIM) loadEsim()
             "updater" -> refreshRouterUpdateStatus()
             "acs" -> refreshRouterAcsStatus()
+            else -> if (scope.contains("wireguard") && dest == Destination.WIREGUARD) refreshWireguard()
         }
     }
 
@@ -996,13 +1029,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun pollOnceThinClient() {
+    private suspend fun pollOnceThinClient(fresh: Boolean = false) {
         if (!hasLocalNetworkAccess() || isExclusiveOp) return
         pollMutex.withLock {
             if (!hasLocalNetworkAccess() || isExclusiveOp) return
             val res = runCatchingNonCancel {
                 withContext(Dispatchers.IO) {
-                    val snap = remoteGateway.getTelemetry()
+                    val snap = remoteGateway.getTelemetry(fresh = fresh)
                     val rp = runCatching { remoteGateway.getRebootPrompt() }.getOrDefault(RebootPromptState())
                     val sl = runCatching { remoteGateway.getStarlinkStatus() }.getOrNull()
                     Triple(snap, rp, sl)
@@ -1033,9 +1066,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshTelemetryNow(@Suppress("UNUSED_PARAMETER") includeExtraRf: Boolean = false) {
+    fun refreshTelemetryNow(includeExtraRf: Boolean = false) {
         if (isExclusiveOp || !hasLocalNetworkAccess()) return
-        viewModelScope.launch { pollOnceThinClient() }
+        viewModelScope.launch { pollOnceThinClient(fresh = includeExtraRf) }
+    }
+
+    fun refreshAntennaPage() {
+        if (isExclusiveOp || !hasLocalNetworkAccess()) return
+        sendWsClientState(Destination.ANTENNA)
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                pollOnceThinClient(fresh = true)
+                refreshHardwareSuspend()
+                val rrc = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.getPdnRrcState() }
+                }.getOrDefault("")
+                if (rrc.isNotBlank()) {
+                    _state.update { it.copy(rrcState = rrc) }
+                }
+            } finally {
+                endBusy()
+            }
+        }
     }
 
     private fun runAction(
@@ -1061,6 +1114,85 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 endBusy()
+            }
+        }
+    }
+
+    fun openBootProfileDialog() {
+        _state.update { it.copy(bootProfileDialogOpen = true) }
+        if (hasLocalNetworkAccess()) {
+            viewModelScope.launch {
+                runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getRebootPrompt() } }
+                    .onSuccess { rp -> _state.update { it.copy(rebootPrompt = rp) } }
+            }
+        }
+    }
+
+    fun closeBootProfileDialog() {
+        _state.update { it.copy(bootProfileDialogOpen = false) }
+    }
+
+    fun setBootReapplyMode(mode: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(bootProfileBusy = true) }
+            try {
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.setBootReapplyMode(mode) } }
+                res.onSuccess { rp ->
+                    val lbl = when (rp.mode) {
+                        "auto" -> "Automático"
+                        "prompt" -> "Perguntar"
+                        else -> "Desligado"
+                    }
+                    _state.update { it.copy(rebootPrompt = rp, snackbarMessage = "Modo pós-boot: $lbl") }
+                    refreshRouterAcsStatus()
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao alterar modo pós-boot: ${err.message}") }
+                }
+            } finally {
+                _state.update { it.copy(bootProfileBusy = false) }
+            }
+        }
+    }
+
+    fun removeBootProfileItem(key: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(bootProfileBusy = true) }
+            try {
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.removeBootProfileItem(key) } }
+                res.onSuccess { rp ->
+                    _state.update { it.copy(rebootPrompt = rp, snackbarMessage = "Item removido da lista pós-boot") }
+                    pollOnceThinClient()
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao remover item: ${err.message}") }
+                }
+            } finally {
+                _state.update { it.copy(bootProfileBusy = false) }
+            }
+        }
+    }
+
+    fun applyAllBootProfile() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(bootProfileBusy = true) }
+            try {
+                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.applyRebootPrompt(null) } }
+                res.onSuccess { msg ->
+                    val rp = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getRebootPrompt() } }.getOrNull()
+                    _state.update {
+                        it.copy(
+                            rebootPrompt = rp ?: it.rebootPrompt,
+                            snackbarMessage = msg,
+                        )
+                    }
+                    pollOnceThinClient()
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao reaplicar: ${err.message}") }
+                }
+            } finally {
+                _state.update { it.copy(bootProfileBusy = false) }
             }
         }
     }
@@ -1192,17 +1324,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun set5gCellLock(enable: Boolean, arfcn: Int?, pci: Int?, scs: Int, band: Int?) = runAction("5G Cell Lock") {
         remoteGateway.set5gCellLock(enable, arfcn, pci, scs, band)
     }
-    fun setMimo(tech: String, mode: String) = runAction("MIMO $tech $mode") { remoteGateway.setMimo(tech, mode) }
-    fun setAntennaExternal(external: Boolean) = runAction("Antenna") { remoteGateway.setAntennaExternal(external) }
+    fun setMimo(tech: String, mode: String) = runAction(
+        "MIMO $tech $mode",
+        refreshAfter = false,
+        afterAction = { pollOnceThinClient(fresh = true) },
+    ) { remoteGateway.setMimo(tech, mode) }
+
+    fun setAntennaExternal(external: Boolean) = runAction(
+        "Antenna",
+        refreshAfter = false,
+        afterAction = { refreshHardwareSuspend() },
+    ) { remoteGateway.setAntennaExternal(external) }
     fun setApnIa(apn: String, pdpType: Int) = runAction("APN IA") { remoteGateway.setApnIa(apn, pdpType) }
     fun unlockAllRadio() = runAction("Unlock All") { remoteGateway.unlockAll() }
 
     // --- Hardware actions ---
 
     private suspend fun refreshHardwareSuspend() {
-        val res = withContext(Dispatchers.IO) { runCatching { remoteGateway.getHardwareOverview() } }
-        res.onSuccess { hw -> _state.update { it.copy(busy = false, hardware = hw, connected = true) } }
-            .onFailure { err -> _state.update { it.copy(busy = false, snackbarMessage = "Hardware load failed: ${err.message}") } }
+        val res = withContext(Dispatchers.IO) { runCatching { remoteGateway.getHardwareOverviewWithClients() } }
+        res.onSuccess { (hw, clients) ->
+            _state.update { prev ->
+                val f = hw.fan
+                val syncedCfg = prev.config.copy(
+                    fanMode = f.mode.ifBlank { prev.config.fanMode },
+                    fanManualGear = f.targetGear.coerceIn(0, 3),
+                    fanT1 = f.tempLow ?: prev.config.fanT1,
+                    fanT2 = f.tempMid ?: prev.config.fanT2,
+                    fanT3 = f.tempTurbo ?: prev.config.fanT3,
+                    fanHysteresis = f.hysteresis ?: prev.config.fanHysteresis,
+                )
+                prev.copy(
+                    busy = false,
+                    hardware = hw,
+                    lanClients = clients.ifEmpty { prev.lanClients },
+                    config = syncedCfg,
+                    connected = true,
+                )
+            }
+        }.onFailure { err -> _state.update { it.copy(busy = false, snackbarMessage = "Hardware load failed: ${err.message}") } }
     }
 
     fun refreshHardware() {
@@ -2019,7 +2178,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
-            val res = withContext(Dispatchers.IO) { runCatching { OfflineBootstrapHelper.runSafeShell(ssh, cmd) } }
+            val res = withContext(Dispatchers.IO) {
+                runCatching { remoteGateway.runShell(cmd) }.recoverCatching { err ->
+                    if (_state.value.nxRouterOffline) {
+                        OfflineBootstrapHelper.runSafeShell(ssh, cmd)
+                    } else {
+                        throw err
+                    }
+                }
+            }
             res.onSuccess { out ->
                 _state.update { prev ->
                     val appended = (prev.shellOutput + "\n# $cmd\n$out\n").takeLast(12000)
@@ -2520,6 +2687,255 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 _state.update { it.copy(anatelBusy = false) }
+            }
+        }
+    }
+
+    // --- WireGuard VPN ---
+
+    fun notifyMessage(msg: String) {
+        _state.update { it.copy(snackbarMessage = msg) }
+    }
+
+    fun dismissWireguardExport() {
+        _state.update { it.copy(wgExportModal = null) }
+    }
+
+    fun refreshWireguard() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getWireguardStatus() } }
+                .onSuccess { st -> _state.update { it.copy(wireguard = st) } }
+                .onFailure { err -> _state.update { it.copy(snackbarMessage = "WireGuard: ${err.message}") } }
+        }
+    }
+
+    fun saveWireguardServer(
+        enabled: Boolean,
+        listenPort: Int,
+        addressV4: String,
+        addressV6: String,
+        dns: String,
+        mtu: Int,
+        endpoint: String,
+        allowPanelAccess: Boolean,
+    ) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) {
+                        remoteGateway.updateWireguardServer(
+                            enabled = enabled,
+                            listenPort = listenPort,
+                            addressV4 = addressV4,
+                            addressV6 = addressV6,
+                            dns = dns,
+                            mtu = mtu,
+                            endpoint = endpoint,
+                            allowPanelAccess = allowPanelAccess,
+                        )
+                    }
+                }
+                res.onSuccess { st ->
+                    _state.update { it.copy(wireguard = st, snackbarMessage = "Servidor WireGuard atualizado.") }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro WireGuard: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun addWireguardPeer(name: String, accessMode: String, usePsk: Boolean) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.addWireguardPeer(name, accessMode, usePsk) }
+                }
+                res.onSuccess { (st, exp) ->
+                    _state.update {
+                        it.copy(
+                            wireguard = st,
+                            wgExportModal = exp,
+                            snackbarMessage = "Peer '$name' criado com chaves X25519.",
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao criar peer: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun toggleWireguardPeer(id: String, enabled: Boolean) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.updateWireguardPeer(id, enabled) }
+                }
+                res.onSuccess { st -> _state.update { it.copy(wireguard = st) } }
+                    .onFailure { err -> _state.update { it.copy(snackbarMessage = "Erro peer: ${err.message}") } }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun deleteWireguardPeer(id: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.deleteWireguardPeer(id) }
+                }
+                res.onSuccess { st ->
+                    _state.update { it.copy(wireguard = st, snackbarMessage = "Peer removido.") }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao remover peer: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun exportWireguardPeer(id: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.exportWireguardPeer(id) }
+                }
+                res.onSuccess { exp -> _state.update { it.copy(wgExportModal = exp) } }
+                    .onFailure { err -> _state.update { it.copy(snackbarMessage = "Erro ao exportar peer: ${err.message}") } }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun wipeWireguardPeerKey(id: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.wipeWireguardPeerKey(id) }
+                }
+                res.onSuccess { st ->
+                    _state.update {
+                        it.copy(
+                            wireguard = st,
+                            wgExportModal = null,
+                            snackbarMessage = "Chave privada apagada do NX620v; túnel segue ativo.",
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao apagar chave: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun saveWireguardClient(conf: String?, name: String, enabled: Boolean, mtu: Int, keepalive: Int) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.updateWireguardClient(conf, name, enabled, mtu, keepalive) }
+                }
+                res.onSuccess { st ->
+                    _state.update {
+                        it.copy(
+                            wireguard = st,
+                            snackbarMessage = if (enabled) "Cliente WireGuard conectado." else "Cliente WireGuard desconectado.",
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro cliente WireGuard: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun deleteWireguardClient() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.deleteWireguardClient() }
+                }
+                res.onSuccess { st ->
+                    _state.update { it.copy(wireguard = st, snackbarMessage = "Perfil cliente removido.") }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao remover cliente: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun setWireguardBootReapply(enabled: Boolean) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.setWireguardBootReapply(enabled) }
+                }
+                res.onSuccess { st ->
+                    _state.update {
+                        it.copy(
+                            wireguard = st,
+                            snackbarMessage = if (enabled) "WireGuard no boot ativado." else "WireGuard no boot desativado.",
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro boot WireGuard: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun shareWireguardConf(context: Context, filename: String, conf: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val safeName = filename.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val dir = File(context.cacheDir, "reports").apply { mkdirs() }
+                val f = File(dir, safeName)
+                f.writeText(conf, Charsets.UTF_8)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, safeName)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(intent, "Compartilhar configuração WireGuard (.conf)")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(chooser)
+            }.onFailure { err ->
+                _state.update { it.copy(snackbarMessage = "Falha ao compartilhar .conf: ${err.message}") }
             }
         }
     }

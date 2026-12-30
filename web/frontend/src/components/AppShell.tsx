@@ -37,6 +37,7 @@ import MapRoundedIcon from '@mui/icons-material/MapRounded';
 import CellTowerRoundedIcon from '@mui/icons-material/CellTowerRounded';
 import SettingsInputAntennaRoundedIcon from '@mui/icons-material/SettingsInputAntennaRounded';
 import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
+import VpnKeyRoundedIcon from '@mui/icons-material/VpnKeyRounded';
 import SmsRoundedIcon from '@mui/icons-material/SmsRounded';
 import SimCardRoundedIcon from '@mui/icons-material/SimCardRounded';
 import TerminalRoundedIcon from '@mui/icons-material/TerminalRounded';
@@ -73,6 +74,7 @@ const NAV_ITEMS: NavDef[] = [
   { id: 'radio', labelKey: 'nav.radio', icon: <CellTowerRoundedIcon /> },
   { id: 'mimo', labelKey: 'nav.mimo', icon: <SettingsInputAntennaRoundedIcon /> },
   { id: 'hardware', labelKey: 'nav.hardware', icon: <MemoryRoundedIcon /> },
+  { id: 'wireguard', labelKey: 'nav.wireguard', icon: <VpnKeyRoundedIcon /> },
   { id: 'comms', labelKey: 'nav.comms', icon: <SmsRoundedIcon /> },
   { id: 'esim', labelKey: 'nav.esim', icon: <SimCardRoundedIcon /> },
   { id: 'eng', labelKey: 'nav.eng', icon: <TerminalRoundedIcon />, requiresEng: true },
@@ -108,8 +110,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     recordingId,
     setRecordingId,
     setSessions,
-    bootAll,
-    toggleAllBootReapply,
+    rebootPrompt,
+    setBootProfileOpen,
     confirmRevertAllMods,
     updateInfo,
     updaterStatus,
@@ -142,6 +144,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       { label: t('nav.radio'), category: 'Tab', run: () => setActiveTab('radio') },
       { label: t('nav.mimo'), category: 'Tab', run: () => setActiveTab('mimo') },
       { label: t('nav.hardware'), category: 'Tab', run: () => setActiveTab('hardware') },
+      { label: t('nav.wireguard'), category: 'Tab', run: () => setActiveTab('wireguard') },
       { label: t('nav.comms'), category: 'Tab', run: () => setActiveTab('comms') },
       { label: t('nav.esim'), category: 'Tab', run: () => setActiveTab('esim') },
       {
@@ -259,6 +262,34 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         : wsStatus === 'reconnecting'
           ? t('topbar.wsReconnecting')
           : t('topbar.wsConnecting');
+
+  const bootMode = rebootPrompt?.mode ?? 'auto';
+  const bootCount = rebootPrompt?.items?.length ?? 0;
+  const bootHasErr = rebootPrompt?.last_run ? !rebootPrompt.last_run.ok : false;
+  const bootModeShort =
+    bootMode === 'auto'
+      ? t('topbar.bootModeAuto')
+      : bootMode === 'prompt'
+        ? t('topbar.bootModePrompt')
+        : t('topbar.bootModeOff');
+  const bootChipLabel =
+    bootMode === 'off'
+      ? `${t('topbar.bootLabel')}: ${bootModeShort}`
+      : `${t('topbar.bootLabel')}: ${bootModeShort}${bootCount > 0 ? ` (${bootCount})` : ''}`;
+  const bootChipBg = bootHasErr
+    ? theme.m3.errorContainer
+    : bootMode === 'auto'
+      ? theme.m3.successContainer
+      : bootMode === 'prompt'
+        ? theme.m3.warningContainer
+        : theme.m3.surfaceContainerHigh;
+  const bootChipFg = bootHasErr
+    ? theme.m3.onErrorContainer
+    : bootMode === 'auto'
+      ? theme.m3.onSuccessContainer
+      : bootMode === 'prompt'
+        ? theme.m3.onWarningContainer
+        : theme.m3.onSurfaceVariant;
 
   const themeIcon =
     themePref === 'system' ? (
@@ -446,19 +477,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <Chip
             size="small"
             clickable
-            onClick={toggleAllBootReapply}
-            label={`${t('topbar.bootLabel')} ${bootAll.active_count}/${bootAll.total}`}
+            onClick={() => {
+              setDrawerOpen(false);
+              setBootProfileOpen(true);
+            }}
+            label={bootChipLabel}
             sx={{
-              bgcolor: bootAll.all_enabled
-                ? theme.m3.successContainer
-                : bootAll.any_enabled
-                  ? theme.m3.warningContainer
-                  : theme.m3.surfaceContainerHigh,
-              color: bootAll.all_enabled
-                ? theme.m3.onSuccessContainer
-                : bootAll.any_enabled
-                  ? theme.m3.onWarningContainer
-                  : theme.m3.onSurfaceVariant,
+              bgcolor: bootChipBg,
+              color: bootChipFg,
             }}
           />
         </Stack>
@@ -733,23 +759,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
               {!isMobile && (
                 <>
-                  <Tooltip title="System · Wi-Fi 160M · Cooler">
+                  <Tooltip title={t('topbar.bootTooltip')}>
                     <Chip
                       size="small"
                       clickable
-                      onClick={toggleAllBootReapply}
-                      label={`${t('topbar.bootLabel')} ${bootAll.active_count}/${bootAll.total}`}
+                      onClick={() => setBootProfileOpen(true)}
+                      label={bootChipLabel}
                       sx={{
-                        bgcolor: bootAll.all_enabled
-                          ? theme.m3.successContainer
-                          : bootAll.any_enabled
-                            ? theme.m3.warningContainer
-                            : theme.m3.surfaceContainerHigh,
-                        color: bootAll.all_enabled
-                          ? theme.m3.onSuccessContainer
-                          : bootAll.any_enabled
-                            ? theme.m3.onWarningContainer
-                            : theme.m3.onSurfaceVariant,
+                        bgcolor: bootChipBg,
+                        color: bootChipFg,
                       }}
                     />
                   </Tooltip>
