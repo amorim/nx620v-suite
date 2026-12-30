@@ -1074,4 +1074,65 @@ class NxRouterRemoteGateway(
         NxRouterJsonMapper.parseWireguardStatus(
             client.postJson("/api/wireguard/boot-reapply", buildJsonObject { put("enabled", JsonPrimitive(enabled)) }),
         )
+
+    // --- DDNS Dinamico ---
+
+    fun getDdnsStatus(): DdnsStatus =
+        NxRouterJsonMapper.parseDdnsStatus(client.getJson("/api/ddns/status", timeoutSec = 15L))
+
+    fun saveDdnsProfile(
+        id: String?,
+        provider: String,
+        domain: String,
+        ipMode: String,
+        token: String,
+        username: String,
+        password: String,
+        zoneId: String,
+        serverUrl: String,
+        customUrl: String,
+        useForWireGuard: Boolean,
+        runTest: Boolean,
+    ): DdnsStatus {
+        val body = buildJsonObject {
+            put("provider", JsonPrimitive(provider))
+            put("domain", JsonPrimitive(domain.trim()))
+            put("ip_mode", JsonPrimitive(ipMode))
+            put("use_for_wireguard", JsonPrimitive(useForWireGuard))
+            put("test", JsonPrimitive(runTest))
+            if (token.isNotBlank()) put("token", JsonPrimitive(token.trim()))
+            if (username.isNotBlank()) put("username", JsonPrimitive(username.trim()))
+            if (password.isNotBlank()) put("password", JsonPrimitive(password.trim()))
+            if (zoneId.isNotBlank() || id != null) put("zone_id", JsonPrimitive(zoneId.trim()))
+            if (serverUrl.isNotBlank() || id != null) put("server_url", JsonPrimitive(serverUrl.trim()))
+            if (customUrl.isNotBlank() || id != null) put("custom_url", JsonPrimitive(customUrl.trim()))
+        }
+        val r = if (id.isNullOrBlank()) {
+            client.postJson("/api/ddns/profiles", body, timeoutSec = 25L)
+        } else {
+            client.putJson("/api/ddns/profiles/$id", body, timeoutSec = 25L)
+        }
+        return NxRouterJsonMapper.parseDdnsStatus(r)
+    }
+
+    fun toggleDdnsProfile(id: String, enabled: Boolean): DdnsStatus =
+        NxRouterJsonMapper.parseDdnsStatus(
+            client.putJson(
+                "/api/ddns/profiles/$id",
+                buildJsonObject { put("enabled", JsonPrimitive(enabled)) },
+                timeoutSec = 15L,
+            ),
+        )
+
+    fun forceUpdateDdns(id: String): DdnsStatus =
+        NxRouterJsonMapper.parseDdnsStatus(client.postJson("/api/ddns/profiles/$id/update", timeoutSec = 25L))
+
+    fun testDdns(id: String): DdnsStatus =
+        NxRouterJsonMapper.parseDdnsStatus(client.postJson("/api/ddns/profiles/$id/test", timeoutSec = 20L))
+
+    fun setDefaultWireguardDdns(id: String): DdnsStatus =
+        NxRouterJsonMapper.parseDdnsStatus(client.postJson("/api/ddns/profiles/$id/default", timeoutSec = 15L))
+
+    fun deleteDdnsProfile(id: String): DdnsStatus =
+        NxRouterJsonMapper.parseDdnsStatus(client.deleteJson("/api/ddns/profiles/$id", timeoutSec = 15L))
 }

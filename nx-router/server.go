@@ -31,7 +31,7 @@ import (
 //go:embed all:web
 var webFS embed.FS
 
-const version = "2.0.12"
+const version = "2.0.13"
 
 const masked = "••••"
 
@@ -59,6 +59,7 @@ type Server struct {
 	anatel  *Anatel
 	updater *Updater
 	wg      *WireGuard
+	ddns    *DDNS
 	tg      *telegram.Service
 	rec     *Sessions
 	ubus    *Ubus
@@ -98,6 +99,9 @@ func NewServer(st *Store, m *Modem, api DataModel) (*Server, error) {
 	s.data = NewDataDB(filepath.Join(baseDir, "nx-data.db"))
 	s.anatel = NewAnatel(s.data, baseDir, m.sh)
 	s.wg = NewWireGuard(m.sh, st, baseDir)
+	s.ddns = NewDDNS(m.sh, baseDir, s.wg.detectWAN)
+	s.wg.SetDDNSHooks(s.ddns.DefaultWireGuardDomain, s.ddns.WireGuardSummary)
+	s.ddns.onChange = func() { s.broadcastState("/api/ddns") }
 	s.sp = NewSpeedtest(s.data, st, m, s.fan, s.lastTelemetryMap)
 	s.sp.wg = s.wg
 	s.tg = telegram.New(baseDir, s.internal(), func() { s.broadcastState("telegram") })
@@ -757,12 +761,20 @@ func rfCalc(w http.ResponseWriter, r *http.Request) {
 // --- Telemetria ---
 
 func (s *Server) collect(sc Scope) (json.RawMessage, error) {
+	return s.collectWithOpts(sc, true)
+}
+
+func (s *Server) collectWithOpts(sc Scope, needPayload bool) (json.RawMessage, error) {
 	tel, err := s.modem.Collect(sc)
 	if err != nil {
 		return nil, err
 	}
 	tel["fan"] = s.fan.evaluate(tel["fan"].(M))
 	s.sl.Process(tel)
+	if !needPayload {
+		// Sem clientes WS nem gravacao: evita query SQLite Anatel e serializacao JSON desnecessarias.
+		return nil, nil
+	}
 	for k, v := range s.states() {
 		tel[k] = v
 	}
@@ -886,15 +898,17 @@ func (s *Server) Loop(stop <-chan struct{}) {
 			} else if len(n.tabs) == 0 && !n.rec {
 				wait = 5 * time.Second
 			}
-			b, err := s.collect(s.modem.plan(n, float64(time.Now().UnixNano())/1e9))
+			needPayload := len(n.tabs) > 0 || n.rec
+			b, err := s.collectWithOpts(s.modem.plan(n, float64(time.Now().UnixNano())/1e9), needPayload)
 			if err != nil {
 				log.Print("telemetria: ", err)
-				b = toJSON(M{"type": "error", "ts": float64(time.Now().Unix()), "message": err.Error()})
+				if needPayload {
+					s.broadcast(toJSON(M{"type": "error", "ts": float64(time.Now().Unix()), "message": err.Error()}))
+				}
 				wait = 3 * time.Second
-			} else {
-				b = telemetryMsg(b)
+			} else if len(b) > 0 {
+				s.broadcast(telemetryMsg(b))
 			}
-			s.broadcast(b)
 			next = time.After(wait)
 		case s.wifi.guardOn():
 			next = time.After(15 * time.Second)

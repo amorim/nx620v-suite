@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SatelliteAlt
@@ -129,6 +130,7 @@ import com.nx620v.suite.ui.screens.AnatelScreen
 import com.nx620v.suite.ui.screens.AntennaScreen
 import com.nx620v.suite.ui.screens.AppInfoScreen
 import com.nx620v.suite.ui.screens.CommsScreen
+import com.nx620v.suite.ui.screens.DdnsScreen
 import com.nx620v.suite.ui.screens.EngineeringScreen
 import com.nx620v.suite.ui.screens.EsimScreen
 import com.nx620v.suite.ui.screens.HardwareScreen
@@ -200,6 +202,7 @@ private fun Destination.icon(): ImageVector = when (this) {
     Destination.ANTENNA -> Icons.Filled.SettingsInputAntenna
     Destination.HARDWARE -> Icons.Filled.Memory
     Destination.WIREGUARD -> Icons.Filled.VpnKey
+    Destination.DDNS -> Icons.Filled.Public
     Destination.WIFI -> Icons.Filled.Wifi
     Destination.SPEEDTEST -> Icons.Filled.Speed
     Destination.STARLINK -> Icons.Filled.SatelliteAlt
@@ -212,7 +215,7 @@ private fun Destination.icon(): ImageVector = when (this) {
 private val DRAWER_SECTIONS: List<Pair<String, List<Destination>>> = listOf(
     "Monitoramento" to listOf(Destination.OVERVIEW, Destination.SPEEDTEST),
     "Celular & Rádio" to listOf(Destination.RADIO, Destination.ANATEL, Destination.ANTENNA, Destination.STARLINK, Destination.ESIM, Destination.COMMS),
-    "Rede & Sistema" to listOf(Destination.WIFI, Destination.WIREGUARD, Destination.HARDWARE, Destination.ENGINEERING),
+    "Rede & Sistema" to listOf(Destination.WIFI, Destination.WIREGUARD, Destination.DDNS, Destination.HARDWARE, Destination.ENGINEERING),
 )
 
 private const val TELEGRAM_INVITE_URL =
@@ -1154,6 +1157,7 @@ fun NX620vApp(
                                     when (state.destination) {
                                         Destination.WIFI -> vm.refreshWifi()
                                         Destination.WIREGUARD -> vm.refreshWireguard()
+                                        Destination.DDNS -> vm.refreshDdns()
                                         Destination.HARDWARE -> vm.refreshHardware()
                                         Destination.ESIM -> vm.loadEsim()
                                         Destination.ANATEL -> vm.refreshAnatelAll()
@@ -1288,6 +1292,7 @@ fun NX620vApp(
                     Destination.ANTENNA -> AntennaScreen(state, vm)
                     Destination.HARDWARE -> HardwareScreen(state, vm)
                     Destination.WIREGUARD -> WireguardScreen(state, vm)
+                    Destination.DDNS -> DdnsScreen(state, vm)
                     Destination.WIFI -> WifiScreen(state, vm)
                     Destination.SPEEDTEST -> SpeedtestScreen(state, vm)
                     Destination.STARLINK -> StarlinkScreen(state, vm)

@@ -13,6 +13,7 @@ import { RadioPage } from './pages/RadioPage';
 import { AntennaMimoPage } from './pages/AntennaMimoPage';
 import { HardwarePage } from './pages/HardwarePage';
 import { WireguardPage } from './pages/WireguardPage';
+import { DdnsPage } from './pages/DdnsPage';
 import { TelegramPage } from './pages/TelegramPage';
 import { CommsPage } from './pages/CommsPage';
 import { EsimPage } from './pages/EsimPage';
@@ -38,6 +39,7 @@ const ThemedContent: React.FC = () => {
         {activeTab === 'mimo' && <AntennaMimoPage />}
         {activeTab === 'hardware' && <HardwarePage />}
         {activeTab === 'wireguard' && <WireguardPage />}
+        {activeTab === 'ddns' && <DdnsPage />}
         {activeTab === 'telegram' && <TelegramPage />}
         {activeTab === 'comms' && <CommsPage />}
         {activeTab === 'esim' && <EsimPage />}

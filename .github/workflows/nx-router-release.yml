@@ -93,7 +93,7 @@ jobs:
       - name: Compilar NX620v Suite (Desktop) e nx-router (NX620v ARM64)
         run: |
           mkdir -p release-assets
-          (cd nx-router && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/nx-router-linux-arm64 .)
+          (cd nx-router && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOARM64=v8.2 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/nx-router-linux-arm64 .)
           (cd nx-wake && \
             CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-Windows-x64.exe . && \
             CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../release-assets/NX620v-Suite-Windows-arm64.exe . && \

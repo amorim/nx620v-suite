@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
@@ -58,6 +59,7 @@ type WGPeerConfig struct {
 	PrivateKey       string  `json:"private_key,omitempty"`
 	PresharedKey     string  `json:"preshared_key,omitempty"`
 	PrivKeyWiped     bool    `json:"privkey_wiped"`
+	ExportedEndpoint string  `json:"exported_endpoint,omitempty"`
 	CreatedAt        float64 `json:"created_at"`
 }
 
@@ -134,6 +136,35 @@ type WireGuard struct {
 	startedAt    float64
 	panelHook    func(wgIP string, allow bool)
 	fwPort       int
+	ddnsDomain   func() string
+	ddnsSummary  func() M
+}
+
+func (w *WireGuard) SetDDNSHooks(domainFn func() string, summaryFn func() M) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.ddnsDomain = domainFn
+	w.ddnsSummary = summaryFn
+}
+
+func (w *WireGuard) currentDDNSDomain() string {
+	w.mu.Lock()
+	fn := w.ddnsDomain
+	w.mu.Unlock()
+	if fn != nil {
+		return strings.TrimSpace(fn())
+	}
+	return ""
+}
+
+func (w *WireGuard) currentDDNSSummary() M {
+	w.mu.Lock()
+	fn := w.ddnsSummary
+	w.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return M{"configured": false, "active_profiles": 0, "domain": "", "status": "off"}
 }
 
 func defaultWGConfig() WGConfig {
@@ -343,6 +374,13 @@ func classifyWAN(ipv4Str, ipv6Str, iface string, wanMTU int, lanIPStr string) WG
 }
 
 func (w *WireGuard) detectWAN() WGWanInfo {
+	// Em Linux real (localShell), le diretamente /proc/net/route + net.Interfaces()
+	// sem fork de /bin/sh nem disputa pelo mutex global do shell.
+	if _, isLocal := w.sh.(*localShell); isLocal {
+		if info, ok := detectWANLinux(); ok {
+			return info
+		}
+	}
 	if w.sh == nil {
 		return classifyWAN("", "", "", 1500, "192.168.1.1")
 	}
@@ -553,22 +591,32 @@ func formatEndpointHostPort(host string, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-func buildWGPeerConf(srv WGServerConfig, peer WGPeerConfig, wan WGWanInfo) (string, error) {
+func effectiveServerEndpoint(srv WGServerConfig, wan WGWanInfo, ddnsDomain string) (endpoint string, source string) {
+	if epHost := strings.TrimSpace(srv.Endpoint); epHost != "" {
+		return formatEndpointHostPort(epHost, srv.ListenPort), "manual"
+	}
+	if ddns := strings.TrimSpace(ddnsDomain); ddns != "" {
+		return formatEndpointHostPort(ddns, srv.ListenPort), "ddns"
+	}
+	switch {
+	case wan.Type == "public_ipv4" && wan.IPv4 != "":
+		return formatEndpointHostPort(wan.IPv4, srv.ListenPort), "wan_ipv4"
+	case wan.IPv6Direct && wan.IPv6 != "":
+		return formatEndpointHostPort(wan.IPv6, srv.ListenPort), "wan_ipv6"
+	default:
+		return formatEndpointHostPort("SEU_DDNS_OU_IP_PUBLICO", srv.ListenPort), "placeholder"
+	}
+}
+
+func buildWGPeerConf(srv WGServerConfig, peer WGPeerConfig, wan WGWanInfo, ddnsDomain ...string) (string, error) {
 	if peer.PrivKeyWiped || peer.PrivateKey == "" {
 		return "", bad("A chave privada deste peer foi apagada do NX620v. Crie um novo peer para gerar outro arquivo .conf.")
 	}
-	epHost := strings.TrimSpace(srv.Endpoint)
-	if epHost == "" {
-		switch {
-		case wan.Type == "public_ipv4" && wan.IPv4 != "":
-			epHost = wan.IPv4
-		case wan.IPv6Direct && wan.IPv6 != "":
-			epHost = wan.IPv6
-		default:
-			epHost = "SEU_DDNS_OU_IP_PUBLICO"
-		}
+	ddns := ""
+	if len(ddnsDomain) > 0 {
+		ddns = ddnsDomain[0]
 	}
-	endpoint := formatEndpointHostPort(epHost, srv.ListenPort)
+	endpoint, _ := effectiveServerEndpoint(srv, wan, ddns)
 
 	addrs := []string{}
 	if peer.AddressV4 != "" {
@@ -734,10 +782,13 @@ if command -v iptables >/dev/null 2>&1; then
   while iptables -D FORWARD -j NX_WG_FWD 2>/dev/null; do :; done
   while iptables -t nat -D POSTROUTING -j NX_WG_NAT 2>/dev/null; do :; done
   while iptables -t mangle -D FORWARD -j NX_WG_MANGLE 2>/dev/null; do :; done
+  while iptables -t raw -D PREROUTING -j NX_WG_RAW 2>/dev/null; do :; done
+  while iptables -t raw -D OUTPUT -j NX_WG_RAW 2>/dev/null; do :; done
   iptables -F NX_WG_IN 2>/dev/null || true; iptables -X NX_WG_IN 2>/dev/null || true
   iptables -F NX_WG_FWD 2>/dev/null || true; iptables -X NX_WG_FWD 2>/dev/null || true
   iptables -t nat -F NX_WG_NAT 2>/dev/null || true; iptables -t nat -X NX_WG_NAT 2>/dev/null || true
   iptables -t mangle -F NX_WG_MANGLE 2>/dev/null || true; iptables -t mangle -X NX_WG_MANGLE 2>/dev/null || true
+  iptables -t raw -F NX_WG_RAW 2>/dev/null || true; iptables -t raw -X NX_WG_RAW 2>/dev/null || true
 fi
 if command -v ip6tables >/dev/null 2>&1; then
   while ip6tables -D INPUT -j NX_WG_IN6 2>/dev/null; do :; done
@@ -770,12 +821,25 @@ func (w *WireGuard) applyServerNetLocked(mtu int, wan WGWanInfo) error {
 	cmd := fmt.Sprintf(`export PATH=/sbin:/usr/sbin:/bin:/usr/bin
 echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
 echo 1 > /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || true
-echo 4194304 > /proc/sys/net/core/rmem_max 2>/dev/null || true
-echo 4194304 > /proc/sys/net/core/wmem_max 2>/dev/null || true
-echo 2000 > /proc/sys/net/core/netdev_max_backlog 2>/dev/null || true
+echo 8388608 > /proc/sys/net/core/rmem_max 2>/dev/null || true
+echo 8388608 > /proc/sys/net/core/wmem_max 2>/dev/null || true
+echo 1048576 > /proc/sys/net/core/rmem_default 2>/dev/null || true
+echo 1048576 > /proc/sys/net/core/wmem_default 2>/dev/null || true
+echo 65536 > /proc/sys/net/core/optmem_max 2>/dev/null || true
+echo 4000 > /proc/sys/net/core/netdev_max_backlog 2>/dev/null || true
+echo 600 > /proc/sys/net/core/netdev_budget 2>/dev/null || true
+echo 4096 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || true
 ip link set dev %s mtu %d txqueuelen 1000 up
+echo e > /sys/class/net/%s/queues/rx-0/rps_cpus 2>/dev/null || true
+echo 1024 > /sys/class/net/%s/queues/rx-0/rps_flow_cnt 2>/dev/null || true
+for q in /sys/class/net/ccmni[0-3]/queues/rx-0; do [ -d "$q" ] && echo e > "$q/rps_cpus" 2>/dev/null && echo 1024 > "$q/rps_flow_cnt" 2>/dev/null || true; done
 ip -4 addr replace %s dev %s
 %sif command -v iptables >/dev/null 2>&1; then
+  iptables -t raw -N NX_WG_RAW 2>/dev/null || iptables -t raw -F NX_WG_RAW 2>/dev/null || true
+  iptables -t raw -A NX_WG_RAW -p udp --dport %d -j CT --notrack 2>/dev/null || true
+  iptables -t raw -A NX_WG_RAW -p udp --sport %d -j CT --notrack 2>/dev/null || true
+  iptables -t raw -C PREROUTING -j NX_WG_RAW 2>/dev/null || iptables -t raw -I PREROUTING 1 -j NX_WG_RAW 2>/dev/null || true
+  iptables -t raw -C OUTPUT -j NX_WG_RAW 2>/dev/null || iptables -t raw -I OUTPUT 1 -j NX_WG_RAW 2>/dev/null || true
   iptables -N NX_WG_IN 2>/dev/null || iptables -F NX_WG_IN
   iptables -A NX_WG_IN -p udp --dport %d -j ACCEPT
   iptables -A NX_WG_IN -i %s -p icmp -j ACCEPT
@@ -808,7 +872,8 @@ if command -v ip6tables >/dev/null 2>&1; then
   ip6tables -t mangle -A NX_WG_MANGLE6 -i %s -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
   ip6tables -t mangle -C FORWARD -j NX_WG_MANGLE6 2>/dev/null || ip6tables -t mangle -I FORWARD 1 -j NX_WG_MANGLE6
 fi`,
-		wgIfaceName, mtu, shArg(srv.AddressV4), wgIfaceName, addr6Cmd,
+		wgIfaceName, mtu, wgIfaceName, wgIfaceName, shArg(srv.AddressV4), wgIfaceName, addr6Cmd,
+		srv.ListenPort, srv.ListenPort,
 		srv.ListenPort, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, natCmd, wgIfaceName, wgIfaceName,
 		srv.ListenPort, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName)
 	if out, err := w.sh.Run(cmd, 10*time.Second); err != nil {
@@ -829,10 +894,18 @@ func (w *WireGuard) applyClientNetLocked(mtu int, wan WGWanInfo) error {
 	var sb strings.Builder
 	sb.WriteString("export PATH=/sbin:/usr/sbin:/bin:/usr/bin\n")
 	sb.WriteString("echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true\n")
-	sb.WriteString("echo 4194304 > /proc/sys/net/core/rmem_max 2>/dev/null || true\n")
-	sb.WriteString("echo 4194304 > /proc/sys/net/core/wmem_max 2>/dev/null || true\n")
-	sb.WriteString("echo 2000 > /proc/sys/net/core/netdev_max_backlog 2>/dev/null || true\n")
+	sb.WriteString("echo 8388608 > /proc/sys/net/core/rmem_max 2>/dev/null || true\n")
+	sb.WriteString("echo 8388608 > /proc/sys/net/core/wmem_max 2>/dev/null || true\n")
+	sb.WriteString("echo 1048576 > /proc/sys/net/core/rmem_default 2>/dev/null || true\n")
+	sb.WriteString("echo 1048576 > /proc/sys/net/core/wmem_default 2>/dev/null || true\n")
+	sb.WriteString("echo 65536 > /proc/sys/net/core/optmem_max 2>/dev/null || true\n")
+	sb.WriteString("echo 4000 > /proc/sys/net/core/netdev_max_backlog 2>/dev/null || true\n")
+	sb.WriteString("echo 600 > /proc/sys/net/core/netdev_budget 2>/dev/null || true\n")
+	sb.WriteString("echo 4096 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || true\n")
 	fmt.Fprintf(&sb, "ip link set dev %s mtu %d txqueuelen 1000 up\n", wgIfaceName, mtu)
+	fmt.Fprintf(&sb, "echo e > /sys/class/net/%s/queues/rx-0/rps_cpus 2>/dev/null || true\n", wgIfaceName)
+	fmt.Fprintf(&sb, "echo 1024 > /sys/class/net/%s/queues/rx-0/rps_flow_cnt 2>/dev/null || true\n", wgIfaceName)
+	sb.WriteString("for q in /sys/class/net/ccmni[0-3]/queues/rx-0; do [ -d \"$q\" ] && echo e > \"$q/rps_cpus\" 2>/dev/null && echo 1024 > \"$q/rps_flow_cnt\" 2>/dev/null || true; done\n")
 	if c.AddressV4 != "" {
 		fmt.Fprintf(&sb, "ip -4 addr replace %s dev %s\n", shArg(c.AddressV4), wgIfaceName)
 	}
@@ -936,6 +1009,22 @@ func (w *WireGuard) stopLocked() {
 	w.syncPanelAccessLocked()
 }
 
+func (w *WireGuard) tuneKernelNetLocked() {
+	if w.sh == nil {
+		return
+	}
+	// Aplica buffers de socket ANTES de w.eng.Start() para que os sockets UDP
+	// abertos pelo wireguard-go ja herdem rmem/wmem/optmem ampliados (7 MiB alvo).
+	_, _ = w.sh.Run(`echo 8388608 > /proc/sys/net/core/rmem_max 2>/dev/null || true
+echo 8388608 > /proc/sys/net/core/wmem_max 2>/dev/null || true
+echo 1048576 > /proc/sys/net/core/rmem_default 2>/dev/null || true
+echo 1048576 > /proc/sys/net/core/wmem_default 2>/dev/null || true
+echo 65536 > /proc/sys/net/core/optmem_max 2>/dev/null || true
+echo 4000 > /proc/sys/net/core/netdev_max_backlog 2>/dev/null || true
+echo 600 > /proc/sys/net/core/netdev_budget 2>/dev/null || true
+echo 4096 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || true`, 5*time.Second)
+}
+
 func (w *WireGuard) startServerLocked() error {
 	ok, reason := w.eng.Available()
 	if !ok {
@@ -948,6 +1037,7 @@ func (w *WireGuard) startServerLocked() error {
 	wan := w.detectWAN()
 	mtu := w.effectiveMTU(w.cfg.Server.MTU, wan)
 	w.stopLocked()
+	w.tuneKernelNetLocked()
 	if err := w.eng.Start(wgIfaceName, mtu, uapi); err != nil {
 		w.lastErr = err.Error()
 		return err
@@ -983,6 +1073,7 @@ func (w *WireGuard) startClientLocked() error {
 	wan := w.detectWAN()
 	mtu := w.effectiveMTU(w.cfg.Client.MTU, wan)
 	w.stopLocked()
+	w.tuneKernelNetLocked()
 	if err := w.eng.Start(wgIfaceName, mtu, uapi); err != nil {
 		w.lastErr = err.Error()
 		return err
@@ -1117,6 +1208,9 @@ func (w *WireGuard) Status() M {
 	w.mu.Unlock()
 
 	wan := w.detectWAN()
+	ddnsDom := w.currentDDNSDomain()
+	ddnsSum := w.currentDDNSSummary()
+	effEndpoint, effSource := effectiveServerEndpoint(cfg.Server, wan, ddnsDom)
 	if rt == nil {
 		rt = map[string]wgPeerRuntime{}
 	}
@@ -1124,6 +1218,7 @@ func (w *WireGuard) Status() M {
 	peersOut := make([]M, 0, len(cfg.Server.Peers))
 	var totalRx, totalTx int64
 	activePeers := 0
+	outdatedPeers := 0
 	nowSec := time.Now().Unix()
 	for _, p := range cfg.Server.Peers {
 		pubHex, _ := wgKeyToHex(p.PublicKey)
@@ -1133,6 +1228,16 @@ func (w *WireGuard) Status() M {
 		online := st.LastHandshakeSec > 0 && (nowSec-st.LastHandshakeSec) <= 180
 		if online {
 			activePeers++
+		}
+		epOutdated := false
+		if effSource == "ddns" || effSource == "manual" {
+			if p.ExportedEndpoint == "" || p.ExportedEndpoint != effEndpoint {
+				epOutdated = true
+				outdatedPeers++
+			}
+		} else if p.ExportedEndpoint != "" && p.ExportedEndpoint != effEndpoint {
+			epOutdated = true
+			outdatedPeers++
 		}
 		peersOut = append(peersOut, M{
 			"id":                 p.ID,
@@ -1145,6 +1250,8 @@ func (w *WireGuard) Status() M {
 			"public_key":         p.PublicKey,
 			"has_preshared_key":  p.PresharedKey != "",
 			"privkey_wiped":      p.PrivKeyWiped || p.PrivateKey == "",
+			"exported_endpoint":  p.ExportedEndpoint,
+			"endpoint_outdated":  epOutdated,
 			"created_at":         p.CreatedAt,
 			"rx_bytes":           st.RxBytes,
 			"tx_bytes":           st.TxBytes,
@@ -1176,9 +1283,13 @@ func (w *WireGuard) Status() M {
 		"mtu":              activeMTU,
 		"started_at":       startedAt,
 		"boot_reapply":     cfg.BootReapply,
-		"error":            lastErr,
-		"wan":              wan,
-		"total_rx_bytes":   totalRx,
+		"error":                   lastErr,
+		"wan":                     wan,
+		"ddns":                    ddnsSum,
+		"effective_endpoint":      effEndpoint,
+		"endpoint_source":         effSource,
+		"peers_outdated_endpoint": outdatedPeers,
+		"total_rx_bytes":          totalRx,
 		"total_tx_bytes":   totalTx,
 		"active_peers":     activePeers,
 		"server": M{
@@ -1437,10 +1548,19 @@ func (w *WireGuard) AddPeer(q wgAddPeerReq) (M, error) {
 	srvCopy := w.cfg.Server
 	w.mu.Unlock()
 	wan := w.detectWAN()
-	conf, _ := buildWGPeerConf(srvCopy, peer, wan)
+	ddnsDom := w.currentDDNSDomain()
+	effEP, _ := effectiveServerEndpoint(srvCopy, wan, ddnsDom)
+	w.mu.Lock()
+	if i := slices.IndexFunc(w.cfg.Server.Peers, func(x WGPeerConfig) bool { return x.ID == peer.ID }); i >= 0 {
+		w.cfg.Server.Peers[i].ExportedEndpoint = effEP
+		peer.ExportedEndpoint = effEP
+		_ = w.saveLocked()
+	}
+	w.mu.Unlock()
+	conf, _ := buildWGPeerConf(srvCopy, peer, wan, ddnsDom)
 	st := w.Status()
 	w.mu.Lock()
-	return M{"ok": true, "peer_id": peer.ID, "conf": conf, "status": st}, nil
+	return M{"ok": true, "peer_id": peer.ID, "conf": conf, "endpoint": effEP, "status": st}, nil
 }
 
 type wgUpdatePeerReq struct {
@@ -1532,16 +1652,27 @@ func (w *WireGuard) ExportPeer(id string) (M, error) {
 	w.mu.Unlock()
 
 	wan := w.detectWAN()
-	conf, err := buildWGPeerConf(srv, peer, wan)
+	ddnsDom := w.currentDDNSDomain()
+	effEP, _ := effectiveServerEndpoint(srv, wan, ddnsDom)
+	conf, err := buildWGPeerConf(srv, peer, wan, ddnsDom)
 	if err != nil {
 		return nil, err
 	}
+	w.mu.Lock()
+	if i := slices.IndexFunc(w.cfg.Server.Peers, func(x WGPeerConfig) bool { return x.ID == peer.ID }); i >= 0 {
+		if w.cfg.Server.Peers[i].ExportedEndpoint != effEP {
+			w.cfg.Server.Peers[i].ExportedEndpoint = effEP
+			_ = w.saveLocked()
+		}
+	}
+	w.mu.Unlock()
 	fname := wgSafeFilename(peer.Name, peer.ID)
 	return M{
 		"peer_id":       peer.ID,
 		"name":          peer.Name,
 		"filename":      fname,
 		"conf":          conf,
+		"endpoint":      effEP,
 		"privkey_wiped": peer.PrivKeyWiped,
 		"access_mode":   peer.AccessMode,
 	}, nil
@@ -1732,6 +1863,68 @@ func parseUAPIStats(raw string) map[string]wgPeerRuntime {
 	}
 	flush()
 	return out
+}
+
+// StartDNSWatchdog re-resolve o hostname DNS do Endpoint quando wg0 esta ativo em modo Cliente
+// e o handshake envelhece (> 180s) — contornando a troca de IP dinamico (DDNS) no servidor remoto.
+func (w *WireGuard) StartDNSWatchdog(ctx context.Context) {
+	tk := time.NewTicker(30 * time.Second)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			w.checkClientEndpointDNS(resolveEndpointIP)
+		}
+	}
+}
+
+func (w *WireGuard) checkClientEndpointDNS(resolver func(string) string) bool {
+	w.mu.Lock()
+	active := w.active && w.activeMode == "client"
+	ep := strings.TrimSpace(w.cfg.Client.Endpoint)
+	pub := w.cfg.Client.PeerPublicKey
+	startedAt := w.startedAt
+	eng := w.eng
+	w.mu.Unlock()
+	if !active || ep == "" || pub == "" || eng == nil {
+		return false
+	}
+	host, _, err := net.SplitHostPort(ep)
+	if err != nil || net.ParseIP(host) != nil {
+		return false // ja e IP literal, nao ha DNS para re-resolver
+	}
+	pubHex, err := wgKeyToHex(pub)
+	if err != nil {
+		return false
+	}
+	stats, err := eng.Stats()
+	if err != nil {
+		return false
+	}
+	nowSec := time.Now().Unix()
+	rt := stats[pubHex]
+	stale := false
+	if rt.LastHandshakeSec > 0 {
+		stale = (nowSec - rt.LastHandshakeSec) > 180
+	} else if startedAt > 0 && (float64(nowSec)-startedAt) > 60 {
+		stale = true
+	}
+	if !stale {
+		return false
+	}
+	resolved := resolver(ep)
+	if resolved == "" || resolved == ep || resolved == rt.Endpoint {
+		return false
+	}
+	uapi := fmt.Sprintf("public_key=%s\nendpoint=%s\n", pubHex, resolved)
+	if err := eng.Reconfigure(uapi); err != nil {
+		log.Printf("wireguard dns-watchdog: falha ao atualizar endpoint (%s -> %s): %v", ep, resolved, err)
+		return false
+	}
+	log.Printf("wireguard dns-watchdog: endpoint %s re-resolvido para %s", ep, resolved)
+	return true
 }
 
 var errWGUnsupported = errors.New("motor WireGuard requer Linux com /dev/net/tun")

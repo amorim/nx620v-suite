@@ -200,13 +200,25 @@ func tblGet(tbl []string, idx uint64, label string) (string, error) {
 	return "", fmt.Errorf("índice fora dos limites em '%s': %d >= %d", label, idx, len(tbl))
 }
 
+type anatelEstCache struct {
+	key string
+	out []M
+}
+
 type Anatel struct {
 	db      *DataDB
 	dataDir string
 	sh      Runner
 
-	mu    sync.Mutex
-	state M
+	mu       sync.Mutex
+	state    M
+	estCache anatelEstCache
+}
+
+func (a *Anatel) invalidateEstCache() {
+	a.mu.Lock()
+	a.estCache = anatelEstCache{}
+	a.mu.Unlock()
 }
 
 func NewAnatel(db *DataDB, dataDir string, sh Runner) *Anatel {
@@ -436,6 +448,7 @@ func (a *Anatel) runSync(cleanUFs []string) {
 		failSync(err)
 		return
 	}
+	a.invalidateEstCache()
 	a.setSync(M{
 		"running": false, "phase": fmt.Sprintf("Concluído! %d ERBs importadas.", imported),
 		"progress": 1.0, "error": "", "imported": imported,
@@ -911,6 +924,14 @@ func (a *Anatel) EstimateServingTower(userLat, userLon float64, operator, tech, 
 	if math.IsNaN(radiusKm) || math.IsInf(radiusKm, 0) || radiusKm < 0.5 || radiusKm > 200 {
 		return nil, bad("Raio inválido (use entre 0.5 e 200 km).")
 	}
+	cacheKey := fmt.Sprintf("%.5f|%.5f|%s|%s|%s|%.1f", userLat, userLon, operator, tech, band, radiusKm)
+	a.mu.Lock()
+	if a.estCache.key == cacheKey && a.estCache.out != nil {
+		cached := a.estCache.out
+		a.mu.Unlock()
+		return cached, nil
+	}
+	a.mu.Unlock()
 	dlat := radiusKm / 111.0
 	dlon := radiusKm / (111.0 * max(0.2, math.Abs(math.Cos(userLat*math.Pi/180))))
 	south, north, west, east := userLat-dlat, userLat+dlat, userLon-dlon, userLon+dlon
@@ -1051,5 +1072,8 @@ func (a *Anatel) EstimateServingTower(userLat, userLon float64, operator, tech, 
 	for i := 0; i < len(scored) && i < 15; i++ {
 		out = append(out, scored[i].m)
 	}
+	a.mu.Lock()
+	a.estCache = anatelEstCache{key: cacheKey, out: out}
+	a.mu.Unlock()
 	return out, nil
 }

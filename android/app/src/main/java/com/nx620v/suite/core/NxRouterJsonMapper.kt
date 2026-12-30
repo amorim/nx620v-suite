@@ -13,7 +13,12 @@ import com.nx620v.suite.data.CellInfo
 import com.nx620v.suite.data.CoolingDeviceInfo
 import com.nx620v.suite.data.CpuFreqInfo
 import com.nx620v.suite.data.DaemonStatus
+import com.nx620v.suite.data.DdnsProfile
+import com.nx620v.suite.data.DdnsProviderMeta
+import com.nx620v.suite.data.DdnsRuntime
+import com.nx620v.suite.data.DdnsStatus
 import com.nx620v.suite.data.DiagStreamStatus
+import com.nx620v.suite.data.WgDdnsSummary
 import com.nx620v.suite.data.Driver5gInfo
 import com.nx620v.suite.data.EsimInfo
 import com.nx620v.suite.data.EsimMemory
@@ -1119,6 +1124,7 @@ object NxRouterJsonMapper {
         val wanObj = o.obj("wan")
         val srvObj = o.obj("server")
         val cliObj = o.obj("client")
+        val ddnsObj = o.obj("ddns")
         return WgStatus(
             active = o.boolNull("active") ?: false,
             mode = o.strOr("mode", "off"),
@@ -1139,6 +1145,21 @@ object NxRouterJsonMapper {
                 suggestedMtu = wanObj.intNull("suggested_mtu") ?: 1360,
                 lanCidr = wanObj.strOr("lan_cidr", "192.168.1.0/24"),
             ),
+            ddns = WgDdnsSummary(
+                configured = ddnsObj.boolNull("configured") ?: false,
+                activeProfiles = ddnsObj.intNull("active_profiles") ?: 0,
+                domain = ddnsObj.strOr("domain"),
+                provider = ddnsObj.strOr("provider"),
+                status = ddnsObj.strOr("status", "off"),
+                message = ddnsObj.strOr("message"),
+                lastOkAt = ddnsObj.dblNull("last_ok_at") ?: 0.0,
+                lastIpv4 = ddnsObj.strOr("last_ipv4"),
+                lastIpv6 = ddnsObj.strOr("last_ipv6"),
+                dnsMatches = ddnsObj.boolNull("dns_matches") ?: false,
+            ),
+            effectiveEndpoint = o.strOr("effective_endpoint"),
+            endpointSource = o.strOr("endpoint_source"),
+            peersOutdatedEndpoint = o.intNull("peers_outdated_endpoint") ?: 0,
             totalRxBytes = o.longNull("total_rx_bytes") ?: 0L,
             totalTxBytes = o.longNull("total_tx_bytes") ?: 0L,
             activePeers = o.intNull("active_peers") ?: 0,
@@ -1164,6 +1185,8 @@ object NxRouterJsonMapper {
                         publicKey = p.strOr("public_key"),
                         hasPresharedKey = p.boolNull("has_preshared_key") ?: false,
                         privKeyWiped = p.boolNull("privkey_wiped") ?: false,
+                        exportedEndpoint = p.strOr("exported_endpoint"),
+                        endpointOutdated = p.boolNull("endpoint_outdated") ?: false,
                         rxBytes = p.longNull("rx_bytes") ?: 0L,
                         txBytes = p.longNull("tx_bytes") ?: 0L,
                         lastHandshakeSec = p.longNull("last_handshake_sec") ?: 0L,
@@ -1199,4 +1222,77 @@ object NxRouterJsonMapper {
         filename = o.strOr("filename", "wg-peer.conf"),
         conf = o.strOr("conf"),
     )
+
+    fun parseDdnsStatus(o: JsonObject): DdnsStatus {
+        val wanObj = o.obj("wan")
+        fun JsonObject?.strList(key: String): List<String> =
+            (this?.get(key) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
+
+        return DdnsStatus(
+            wan = WgWanInfo(
+                type = wanObj.strOr("type", "offline"),
+                ipv4 = wanObj.strOr("ipv4"),
+                ipv6 = wanObj.strOr("ipv6"),
+                ipv6Direct = wanObj.boolNull("ipv6_direct") ?: false,
+                iface = wanObj.strOr("iface"),
+                mtu = wanObj.intNull("mtu") ?: 1500,
+                suggestedMtu = wanObj.intNull("suggested_mtu") ?: 1360,
+                lanCidr = wanObj.strOr("lan_cidr", "192.168.1.0/24"),
+            ),
+            activeCount = o.intNull("active_count") ?: 0,
+            defaultWireguardHost = o.strOr("default_wireguard_host"),
+            testError = o.strOr("test_error"),
+            lastActionOk = o.boolNull("ok"),
+            lastActionError = o.strOr("error"),
+            lastDnsMatches = o.boolNull("dns_matches"),
+            lastDnsError = o.strOr("dns_error"),
+            providers = o.arr("providers").map { pv ->
+                DdnsProviderMeta(
+                    id = pv.strOr("id"),
+                    name = pv.strOr("name"),
+                    category = pv.strOr("category", "free"),
+                    recommended = pv.boolNull("recommended") ?: false,
+                    signupUrl = pv.strOr("signup_url"),
+                    domainSuffix = pv.strOr("domain_suffix"),
+                    needsToken = pv.boolNull("needs_token") ?: false,
+                    needsUserPass = pv.boolNull("needs_user_pass") ?: false,
+                    needsServerUrl = pv.boolNull("needs_server_url") ?: false,
+                    needsCustomUrl = pv.boolNull("needs_custom_url") ?: false,
+                    optionalZoneId = pv.boolNull("optional_zone_id") ?: false,
+                    hint = pv.strOr("hint"),
+                )
+            },
+            profiles = o.arr("profiles").map { p ->
+                val rt = p.obj("runtime")
+                DdnsProfile(
+                    id = p.strOr("id"),
+                    name = p.strOr("name"),
+                    provider = p.strOr("provider"),
+                    enabled = p.boolNull("enabled") ?: true,
+                    useForWireGuard = p.boolNull("use_for_wireguard") ?: false,
+                    domain = p.strOr("domain"),
+                    ipMode = p.strOr("ip_mode", "auto"),
+                    hasToken = p.boolNull("has_token") ?: false,
+                    username = p.strOr("username"),
+                    hasPassword = p.boolNull("has_password") ?: false,
+                    zoneId = p.strOr("zone_id"),
+                    serverUrl = p.strOr("server_url"),
+                    customUrl = p.strOr("custom_url"),
+                    runtime = DdnsRuntime(
+                        status = rt.strOr("status", "idle"),
+                        message = rt.strOr("message"),
+                        lastUpdateAt = rt.dblNull("last_update_at") ?: 0.0,
+                        lastOkAt = rt.dblNull("last_ok_at") ?: 0.0,
+                        lastIpv4 = rt.strOr("last_ipv4"),
+                        lastIpv6 = rt.strOr("last_ipv6"),
+                        dnsIpv4 = rt.strList("dns_ipv4"),
+                        dnsIpv6 = rt.strList("dns_ipv6"),
+                        dnsCheckedAt = rt.dblNull("dns_checked_at") ?: 0.0,
+                        dnsMatches = rt.boolNull("dns_matches") ?: false,
+                        latencyMs = rt.longNull("latency_ms") ?: 0L,
+                    ),
+                )
+            },
+        )
+    }
 }

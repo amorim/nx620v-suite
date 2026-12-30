@@ -1155,6 +1155,37 @@ func (s *Server) routes(mux *http.ServeMux) {
 		return s.wg.SetBootReapply(*q.On)
 	})
 
+	// DDNS (nativo, dual-stack IPv4/IPv6 ciente de CGNAT)
+	at("GET /api/ddns/status", func(r *http.Request) (any, error) {
+		return s.ddns.Status(), nil
+	})
+	act("POST /api/ddns/profiles", func(r *http.Request) (any, error) {
+		var q ddnsProfileReq
+		if err := decode(r, &q, "provider"); err != nil {
+			return nil, err
+		}
+		return s.ddns.CreateProfile(r.Context(), q)
+	})
+	act("PUT /api/ddns/profiles/{id}", func(r *http.Request) (any, error) {
+		var q ddnsProfileReq
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return s.ddns.UpdateProfile(r.Context(), r.PathValue("id"), q)
+	})
+	act("DELETE /api/ddns/profiles/{id}", func(r *http.Request) (any, error) {
+		return s.ddns.DeleteProfile(r.PathValue("id"))
+	})
+	act("POST /api/ddns/profiles/{id}/update", func(r *http.Request) (any, error) {
+		return s.ddns.ForceUpdate(r.Context(), r.PathValue("id"))
+	})
+	at("POST /api/ddns/profiles/{id}/test", func(r *http.Request) (any, error) {
+		return s.ddns.TestDNS(r.Context(), r.PathValue("id"))
+	})
+	act("POST /api/ddns/profiles/{id}/default", func(r *http.Request) (any, error) {
+		return s.ddns.SetDefaultWireGuard(r.PathValue("id"))
+	})
+
 	// Telegram
 	tgErr := func(v any, err error) (any, error) {
 		var u telegram.UserError
