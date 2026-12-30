@@ -853,6 +853,7 @@ data class WgPeerInfo(
     val name: String,
     val enabled: Boolean,
     val accessMode: String = "split", // split, full
+    val allowPanelAccess: Boolean = false,
     val addressV4: String = "",
     val addressV6: String = "",
     val publicKey: String = "",

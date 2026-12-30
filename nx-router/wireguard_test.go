@@ -115,17 +115,22 @@ func TestWireGuardServerPeersExportWipeAndClientFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpdateServerConfig: %v", err)
 	}
-	if !hookAllow || hookIP != "10.66.66.1" {
-		t.Fatalf("expected panel hook active on 10.66.66.1, got allow=%v ip=%q", hookAllow, hookIP)
+	// Sem peers autorizados ainda, hook do painel fica fechado ate existir peer autorizado
+	if hookAllow {
+		t.Fatalf("expected panel hook inactive with 0 peers, got allow=%v ip=%q", hookAllow, hookIP)
 	}
 	if !wg.ContainsIP("10.66.66.2") || wg.ContainsIP("192.168.1.50") {
 		t.Fatalf("ContainsIP failed for wg0 subnet")
 	}
 
-	// Adiciona peer split e peer full
+	// Adiciona peer split (autorizado no painel por heranca) e peer full (sem acesso ao painel)
+	allowFalse := false
 	res1, err := wg.AddPeer(wgAddPeerReq{Name: "Celular", AccessMode: "split", UsePSK: true})
 	if err != nil {
 		t.Fatalf("AddPeer split: %v", err)
+	}
+	if !hookAllow || hookIP != "10.66.66.1" {
+		t.Fatalf("expected panel hook active after adding allowed peer, got allow=%v ip=%q", hookAllow, hookIP)
 	}
 	p1ID := str(res1["peer_id"])
 	conf1 := str(res1["conf"])
@@ -133,9 +138,23 @@ func TestWireGuardServerPeersExportWipeAndClientFlow(t *testing.T) {
 		t.Fatalf("unexpected split peer conf:\n%s", conf1)
 	}
 
-	res2, err := wg.AddPeer(wgAddPeerReq{Name: "Notebook", AccessMode: "full", UsePSK: false})
+	res2, err := wg.AddPeer(wgAddPeerReq{Name: "Notebook", AccessMode: "full", UsePSK: false, AllowPanelAccess: &allowFalse})
 	if err != nil {
 		t.Fatalf("AddPeer full: %v", err)
+	}
+	// Revogar acesso do unico peer autorizado fecha o hook do painel
+	if _, err := wg.UpdatePeer(p1ID, wgUpdatePeerReq{AllowPanelAccess: &allowFalse}); err != nil {
+		t.Fatalf("UpdatePeer revoke panel: %v", err)
+	}
+	if hookAllow {
+		t.Fatalf("expected panel hook closed after revoking panel access from all peers")
+	}
+	allowTrue := true
+	if _, err := wg.UpdatePeer(p1ID, wgUpdatePeerReq{AllowPanelAccess: &allowTrue}); err != nil {
+		t.Fatalf("UpdatePeer grant panel: %v", err)
+	}
+	if !hookAllow {
+		t.Fatalf("expected panel hook re-enabled after granting panel access to peer")
 	}
 	conf2 := str(res2["conf"])
 	if !strings.Contains(conf2, "AllowedIPs = 0.0.0.0/0, ::/0") || !strings.Contains(conf2, "DNS = 1.1.1.1, 8.8.8.8") {
@@ -180,14 +199,17 @@ func TestWireGuardServerPeersExportWipeAndClientFlow(t *testing.T) {
 
 func TestWireGuardFirewallRuleAndHTTPAPI(t *testing.T) {
 	sh := &wgMockShell{}
-	syncWireGuardPanelRule(sh, 8620, true)
-	if len(sh.cmds) == 0 || !strings.Contains(sh.cmds[0], "-i wg0 -j RETURN") {
-		t.Fatalf("expected wg0 RETURN rule when allowWG=true, got: %v", sh.cmds)
+	syncWireGuardPanelRule(sh, 8620, true, "10.66.66.1", "192.168.1.1", []string{"10.66.66.2/32"}, []string{"fd42:62:62::2/128"})
+	if len(sh.cmds) == 0 ||
+		!strings.Contains(sh.cmds[0], "-i wg0 -s 10.66.66.2/32 -j ACCEPT") ||
+		!strings.Contains(sh.cmds[0], "-i wg0 -s fd42:62:62::2/128 -j ACCEPT") ||
+		!strings.Contains(sh.cmds[0], "NX_WG_PANEL_NAT") {
+		t.Fatalf("expected per-peer wg0 ACCEPT and NX_WG_PANEL_NAT DNAT rules when allowWG=true, got: %v", sh.cmds)
 	}
 	sh.cmds = nil
-	syncWireGuardPanelRule(sh, 8620, false)
-	if len(sh.cmds) == 0 || strings.Contains(sh.cmds[0], "-i wg0 -j RETURN") {
-		t.Fatalf("did not expect wg0 RETURN rule when allowWG=false, got: %v", sh.cmds)
+	syncWireGuardPanelRule(sh, 8620, false, "", "", nil, nil)
+	if len(sh.cmds) == 0 || strings.Contains(sh.cmds[0], "-i wg0 -s ") || strings.Contains(sh.cmds[0], "--to-destination") {
+		t.Fatalf("did not expect wg0 ACCEPT or DNAT rule when allowWG=false, got: %v", sh.cmds)
 	}
 
 	dir := t.TempDir()

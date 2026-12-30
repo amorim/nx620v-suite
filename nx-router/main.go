@@ -391,7 +391,7 @@ func run(st *Store, sh Runner) error {
 	rebooted := srv.checkBoot()
 	if !rebooted {
 		go func() {
-			if err := srv.wg.ApplyBoot(); err != nil {
+			if err := srv.wg.RestoreActive(); err != nil {
 				log.Printf("wireguard restart-restore: %v", err)
 			}
 		}()

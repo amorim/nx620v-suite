@@ -1158,6 +1158,7 @@ object NxRouterJsonMapper {
                         name = p.strOr("name"),
                         enabled = p.boolNull("enabled") ?: true,
                         accessMode = p.strOr("access_mode", "split"),
+                        allowPanelAccess = p.boolNull("allow_panel_access") ?: (srvObj.boolNull("allow_panel_access") ?: false),
                         addressV4 = p.strOr("address_v4"),
                         addressV6 = p.strOr("address_v6"),
                         publicKey = p.strOr("public_key"),

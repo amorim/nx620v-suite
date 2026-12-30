@@ -2750,13 +2750,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun addWireguardPeer(name: String, accessMode: String, usePsk: Boolean) {
+    fun addWireguardPeer(name: String, accessMode: String, usePsk: Boolean, allowPanelAccess: Boolean? = null) {
         if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
             beginBusy()
             try {
                 val res = runCatchingNonCancel {
-                    withContext(Dispatchers.IO) { remoteGateway.addWireguardPeer(name, accessMode, usePsk) }
+                    withContext(Dispatchers.IO) { remoteGateway.addWireguardPeer(name, accessMode, usePsk, allowPanelAccess) }
                 }
                 res.onSuccess { (st, exp) ->
                     _state.update {
@@ -2781,10 +2781,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             beginBusy()
             try {
                 val res = runCatchingNonCancel {
-                    withContext(Dispatchers.IO) { remoteGateway.updateWireguardPeer(id, enabled) }
+                    withContext(Dispatchers.IO) { remoteGateway.updateWireguardPeer(id, enabled = enabled) }
                 }
                 res.onSuccess { st -> _state.update { it.copy(wireguard = st) } }
                     .onFailure { err -> _state.update { it.copy(snackbarMessage = "Erro peer: ${err.message}") } }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun toggleWireguardPeerPanelAccess(id: String, name: String, allow: Boolean) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.updateWireguardPeer(id, allowPanelAccess = allow) }
+                }
+                res.onSuccess { st ->
+                    _state.update {
+                        it.copy(
+                            wireguard = st,
+                            snackbarMessage = if (allow) {
+                                "Acesso ao painel (:8620) liberado para $name."
+                            } else {
+                                "Acesso ao painel (:8620) bloqueado para $name."
+                            },
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro permissão do peer: ${err.message}") }
+                }
             } finally {
                 endBusy()
             }

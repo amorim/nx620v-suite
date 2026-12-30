@@ -990,13 +990,19 @@ class NxRouterRemoteGateway(
         return NxRouterJsonMapper.parseWireguardStatus(r)
     }
 
-    fun addWireguardPeer(name: String, accessMode: String, usePsk: Boolean): Pair<WgStatus, WgPeerExport?> {
+    fun addWireguardPeer(
+        name: String,
+        accessMode: String,
+        usePsk: Boolean,
+        allowPanelAccess: Boolean? = null,
+    ): Pair<WgStatus, WgPeerExport?> {
         val r = client.postJson(
             "/api/wireguard/server/peers",
             buildJsonObject {
                 put("name", JsonPrimitive(name))
                 put("access_mode", JsonPrimitive(accessMode))
                 put("use_psk", JsonPrimitive(usePsk))
+                if (allowPanelAccess != null) put("allow_panel_access", JsonPrimitive(allowPanelAccess))
             },
             timeoutSec = 20L,
         )
@@ -1015,10 +1021,17 @@ class NxRouterRemoteGateway(
         return st to exp
     }
 
-    fun updateWireguardPeer(id: String, enabled: Boolean): WgStatus {
+    fun updateWireguardPeer(
+        id: String,
+        enabled: Boolean? = null,
+        allowPanelAccess: Boolean? = null,
+    ): WgStatus {
         val r = client.putJson(
             "/api/wireguard/server/peers/$id",
-            buildJsonObject { put("enabled", JsonPrimitive(enabled)) },
+            buildJsonObject {
+                if (enabled != null) put("enabled", JsonPrimitive(enabled))
+                if (allowPanelAccess != null) put("allow_panel_access", JsonPrimitive(allowPanelAccess))
+            },
             timeoutSec = 20L,
         )
         return NxRouterJsonMapper.parseWireguardStatus(r)

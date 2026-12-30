@@ -63,6 +63,7 @@ interface WgPeer {
   name: string;
   enabled: boolean;
   access_mode: 'split' | 'full';
+  allow_panel_access: boolean;
   address_v4: string;
   address_v6?: string;
   public_key: string;
@@ -171,6 +172,7 @@ export const WireguardPage: React.FC = () => {
   const [peerName, setPeerName] = useState('');
   const [peerMode, setPeerMode] = useState<'split' | 'full'>('split');
   const [peerPsk, setPeerPsk] = useState(true);
+  const [peerAllowPanel, setPeerAllowPanel] = useState(false);
 
   // Pairing / Export modal
   const [exportModal, setExportModal] = useState<{
@@ -278,6 +280,7 @@ export const WireguardPage: React.FC = () => {
           name: peerName.trim() || `Peer ${(status?.server.peers.length || 0) + 1}`,
           access_mode: peerMode,
           use_psk: peerPsk,
+          allow_panel_access: peerAllowPanel,
         }),
       });
       setStatus(r.status);
@@ -303,6 +306,22 @@ export const WireguardPage: React.FC = () => {
         body: JSON.stringify({ enabled }),
       });
       setStatus(st);
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const togglePeerPanelAccess = async (peer: WgPeer, allow: boolean) => {
+    setBusy(true);
+    try {
+      const st = await apiFetch<WgStatus>(`/api/wireguard/server/peers/${peer.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ allow_panel_access: allow }),
+      });
+      setStatus(st);
+      notify(allow ? t('wg.peerPanelAllowed', { name: peer.name }) : t('wg.peerPanelBlocked', { name: peer.name }), 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     } finally {
@@ -656,7 +675,16 @@ export const WireguardPage: React.FC = () => {
                     <CardHeader
                       title={`${t('wg.peersTitle')} (${status?.server.peers.length || 0})`}
                       action={
-                        <Button size="small" variant="contained" startIcon={<AddRoundedIcon />} disabled={busy} onClick={() => setAddPeerOpen(true)}>
+                        <Button
+                          size="small"
+                          variant="contained"
+                          startIcon={<AddRoundedIcon />}
+                          disabled={busy}
+                          onClick={() => {
+                            setPeerAllowPanel(Boolean(status?.server.allow_panel_access));
+                            setAddPeerOpen(true);
+                          }}
+                        >
                           {t('wg.addPeer')}
                         </Button>
                       }
@@ -685,6 +713,31 @@ export const WireguardPage: React.FC = () => {
                                     variant="outlined"
                                     label={p.access_mode === 'full' ? t('wg.modeFull') : t('wg.modeSplit')}
                                   />
+                                  <Tooltip
+                                    title={
+                                      status?.server.allow_panel_access
+                                        ? p.allow_panel_access
+                                          ? t('wg.peerPanelToggleRevoke')
+                                          : t('wg.peerPanelToggleGrant')
+                                        : t('wg.peerPanelServerOffHint')
+                                    }
+                                  >
+                                    <span>
+                                      <Chip
+                                        size="small"
+                                        clickable={Boolean(status?.server.allow_panel_access && !busy)}
+                                        disabled={busy || !status?.server.allow_panel_access}
+                                        color={status?.server.allow_panel_access && p.allow_panel_access ? 'success' : 'default'}
+                                        variant={status?.server.allow_panel_access && p.allow_panel_access ? 'filled' : 'outlined'}
+                                        label={p.allow_panel_access ? t('wg.peerPanelOn') : t('wg.peerPanelOff')}
+                                        onClick={() => {
+                                          if (status?.server.allow_panel_access && !busy) {
+                                            void togglePeerPanelAccess(p, !p.allow_panel_access);
+                                          }
+                                        }}
+                                      />
+                                    </span>
+                                  </Tooltip>
                                   {p.privkey_wiped && (
                                     <Chip size="small" variant="outlined" icon={<ShieldRoundedIcon />} label={t('wg.keyWipedBadge')} />
                                   )}
@@ -887,6 +940,16 @@ export const WireguardPage: React.FC = () => {
             <FormControlLabel
               control={<Switch checked={peerPsk} onChange={(e) => setPeerPsk(e.target.checked)} />}
               label={t('wg.usePsk')}
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={peerAllowPanel}
+                  disabled={!status?.server.allow_panel_access}
+                  onChange={(e) => setPeerAllowPanel(e.target.checked)}
+                />
+              }
+              label={t('wg.peerPanelLabel')}
             />
           </Stack>
         </DialogContent>

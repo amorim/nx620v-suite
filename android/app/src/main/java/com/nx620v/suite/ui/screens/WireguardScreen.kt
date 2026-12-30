@@ -156,6 +156,7 @@ fun WireguardScreen(
     var newPeerName by remember { mutableStateOf("") }
     var newPeerMode by remember { mutableStateOf("split") }
     var newPeerPsk by remember { mutableStateOf(true) }
+    var newPeerAllowPanel by remember(srv.allowPanelAccess) { mutableStateOf(srv.allowPanelAccess) }
 
     // Client form
     var cliNameText by remember(cli.name) { mutableStateOf(cli.name) }
@@ -208,6 +209,18 @@ fun WireguardScreen(
                         Text("Usar PresharedKey (PSK)", style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = newPeerPsk, onCheckedChange = { newPeerPsk = it })
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Permitir acesso ao painel (:8620)", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = newPeerAllowPanel,
+                            enabled = srv.allowPanelAccess,
+                            onCheckedChange = { newPeerAllowPanel = it },
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -216,7 +229,7 @@ fun WireguardScreen(
                         val name = newPeerName.trim().ifBlank { "Peer ${srv.peers.size + 1}" }
                         showAddPeer = false
                         newPeerName = ""
-                        vm.addWireguardPeer(name, newPeerMode, newPeerPsk)
+                        vm.addWireguardPeer(name, newPeerMode, newPeerPsk, newPeerAllowPanel)
                     },
                     enabled = !state.busy,
                 ) { Text("Gerar Peer") }
@@ -596,6 +609,21 @@ fun WireguardScreen(
                                             StatusPill(if (p.accessMode == "full") "Full" else "Split", MaterialTheme.colorScheme.primary)
                                             if (p.privKeyWiped) StatusPill("Chave apagada", SignalFair)
                                         }
+                                        FilterChip(
+                                            selected = srv.allowPanelAccess && p.allowPanelAccess,
+                                            enabled = !state.busy && srv.allowPanelAccess,
+                                            onClick = {
+                                                vm.toggleWireguardPeerPanelAccess(p.id, p.name, !p.allowPanelAccess)
+                                            },
+                                            label = {
+                                                Text(
+                                                    if (srv.allowPanelAccess && p.allowPanelAccess) "Painel :8620 liberado"
+                                                    else if (srv.allowPanelAccess) "Sem acesso ao painel"
+                                                    else "Painel VPN desativado",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            },
+                                        )
                                         Text(
                                             text = "${p.addressV4} · RX ${formatWgBytes(p.rxBytes)} · TX ${formatWgBytes(p.txBytes)} · HS ${formatWgHandshake(p.lastHandshakeSec)}",
                                             style = MaterialTheme.typography.labelSmall,

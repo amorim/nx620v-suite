@@ -47,17 +47,25 @@ type wgPeerRuntime struct {
 }
 
 type WGPeerConfig struct {
-	ID           string  `json:"id"`
-	Name         string  `json:"name"`
-	Enabled      bool    `json:"enabled"`
-	AccessMode   string  `json:"access_mode"` // "split" ou "full"
-	AddressV4    string  `json:"address_v4"`
-	AddressV6    string  `json:"address_v6,omitempty"`
-	PublicKey    string  `json:"public_key"`
-	PrivateKey   string  `json:"private_key,omitempty"`
-	PresharedKey string  `json:"preshared_key,omitempty"`
-	PrivKeyWiped bool    `json:"privkey_wiped"`
-	CreatedAt    float64 `json:"created_at"`
+	ID               string  `json:"id"`
+	Name             string  `json:"name"`
+	Enabled          bool    `json:"enabled"`
+	AccessMode       string  `json:"access_mode"` // "split" ou "full"
+	AllowPanelAccess *bool   `json:"allow_panel_access,omitempty"`
+	AddressV4        string  `json:"address_v4"`
+	AddressV6        string  `json:"address_v6,omitempty"`
+	PublicKey        string  `json:"public_key"`
+	PrivateKey       string  `json:"private_key,omitempty"`
+	PresharedKey     string  `json:"preshared_key,omitempty"`
+	PrivKeyWiped     bool    `json:"privkey_wiped"`
+	CreatedAt        float64 `json:"created_at"`
+}
+
+func peerPanelPermission(p WGPeerConfig, srv WGServerConfig) bool {
+	if p.AllowPanelAccess != nil {
+		return *p.AllowPanelAccess
+	}
+	return srv.AllowPanelAccess
 }
 
 type WGServerConfig struct {
@@ -770,6 +778,9 @@ ip -4 addr replace %s dev %s
 %sif command -v iptables >/dev/null 2>&1; then
   iptables -N NX_WG_IN 2>/dev/null || iptables -F NX_WG_IN
   iptables -A NX_WG_IN -p udp --dport %d -j ACCEPT
+  iptables -A NX_WG_IN -i %s -p icmp -j ACCEPT
+  iptables -A NX_WG_IN -i %s -p udp --dport 53 -j ACCEPT
+  iptables -A NX_WG_IN -i %s -p tcp --dport 53 -j ACCEPT
   iptables -C INPUT -j NX_WG_IN 2>/dev/null || iptables -I INPUT 2 -j NX_WG_IN
   iptables -N NX_WG_FWD 2>/dev/null || iptables -F NX_WG_FWD
   iptables -A NX_WG_FWD -i %s -j ACCEPT
@@ -786,6 +797,7 @@ fi
 if command -v ip6tables >/dev/null 2>&1; then
   ip6tables -N NX_WG_IN6 2>/dev/null || ip6tables -F NX_WG_IN6
   ip6tables -A NX_WG_IN6 -p udp --dport %d -j ACCEPT
+  ip6tables -A NX_WG_IN6 -i %s -p ipv6-icmp -j ACCEPT
   ip6tables -C INPUT -j NX_WG_IN6 2>/dev/null || ip6tables -I INPUT 2 -j NX_WG_IN6
   ip6tables -N NX_WG_FWD6 2>/dev/null || ip6tables -F NX_WG_FWD6
   ip6tables -A NX_WG_FWD6 -i %s -j ACCEPT
@@ -797,8 +809,8 @@ if command -v ip6tables >/dev/null 2>&1; then
   ip6tables -t mangle -C FORWARD -j NX_WG_MANGLE6 2>/dev/null || ip6tables -t mangle -I FORWARD 1 -j NX_WG_MANGLE6
 fi`,
 		wgIfaceName, mtu, shArg(srv.AddressV4), wgIfaceName, addr6Cmd,
-		srv.ListenPort, wgIfaceName, wgIfaceName, wgIfaceName, natCmd, wgIfaceName, wgIfaceName,
-		srv.ListenPort, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName)
+		srv.ListenPort, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, natCmd, wgIfaceName, wgIfaceName,
+		srv.ListenPort, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName)
 	if out, err := w.sh.Run(cmd, 10*time.Second); err != nil {
 		return fmt.Errorf("falha ao configurar rede/firewall wg0 servidor: %w (%s)", err, strings.TrimSpace(out))
 	}
@@ -878,15 +890,32 @@ fi`, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName)
 }
 
 func (w *WireGuard) syncPanelAccessLocked() {
-	allow := w.active && w.activeMode == "server" && w.cfg.Server.AllowPanelAccess
+	serverAllows := w.active && w.activeMode == "server" && w.cfg.Server.AllowPanelAccess
+	var allowedV4, allowedV6 []string
+	if serverAllows {
+		for _, p := range w.cfg.Server.Peers {
+			if !p.Enabled || !peerPanelPermission(p, w.cfg.Server) {
+				continue
+			}
+			if p.AddressV4 != "" {
+				allowedV4 = append(allowedV4, p.AddressV4)
+			}
+			if p.AddressV6 != "" {
+				allowedV6 = append(allowedV6, p.AddressV6)
+			}
+		}
+	}
+	allow := serverAllows && (len(allowedV4) > 0 || len(allowedV6) > 0)
 	wgIP := ""
+	lanIP := ""
 	if allow {
 		if ip, _, err := net.ParseCIDR(w.cfg.Server.AddressV4); err == nil && ip.To4() != nil {
 			wgIP = ip.To4().String()
 		}
+		lanIP = detectLanIPv4()
 	}
 	if w.fwPort > 0 && isLinuxHost() {
-		syncWireGuardPanelRule(w.sh, w.fwPort, allow)
+		syncWireGuardPanelRule(w.sh, w.fwPort, allow, wgIP, lanIP, allowedV4, allowedV6)
 	}
 	if w.panelHook != nil {
 		w.panelHook(wgIP, allow)
@@ -980,6 +1009,18 @@ func (w *WireGuard) ApplyBoot() error {
 	if !w.cfg.BootReapply {
 		return nil
 	}
+	return w.restoreActiveLocked()
+}
+
+// RestoreActive restaura wg0 em reinicios do proprio processo nx-router (ex.: atualizacao)
+// sem exigir reboot do kernel ou boot_reapply ativo.
+func (w *WireGuard) RestoreActive() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.restoreActiveLocked()
+}
+
+func (w *WireGuard) restoreActiveLocked() error {
 	switch w.cfg.Mode {
 	case "server":
 		if w.cfg.Server.Enabled {
@@ -1098,6 +1139,7 @@ func (w *WireGuard) Status() M {
 			"name":               p.Name,
 			"enabled":            p.Enabled,
 			"access_mode":        p.AccessMode,
+			"allow_panel_access": peerPanelPermission(p, cfg.Server),
 			"address_v4":         p.AddressV4,
 			"address_v6":         p.AddressV6,
 			"public_key":         p.PublicKey,
@@ -1325,9 +1367,10 @@ func (w *WireGuard) nextPeerAddrsLocked() (string, string, error) {
 }
 
 type wgAddPeerReq struct {
-	Name       string `json:"name"`
-	AccessMode string `json:"access_mode"` // "split" ou "full"
-	UsePSK     bool   `json:"use_psk"`
+	Name             string `json:"name"`
+	AccessMode       string `json:"access_mode"` // "split" ou "full"
+	UsePSK           bool   `json:"use_psk"`
+	AllowPanelAccess *bool  `json:"allow_panel_access"`
 }
 
 func (w *WireGuard) AddPeer(q wgAddPeerReq) (M, error) {
@@ -1364,17 +1407,22 @@ func (w *WireGuard) AddPeer(q wgAddPeerReq) (M, error) {
 	if err != nil {
 		return nil, err
 	}
+	allowPanel := w.cfg.Server.AllowPanelAccess
+	if q.AllowPanelAccess != nil {
+		allowPanel = *q.AllowPanelAccess
+	}
 	peer := WGPeerConfig{
-		ID:           "p-" + randHex() + randHex(),
-		Name:         name,
-		Enabled:      true,
-		AccessMode:   mode,
-		AddressV4:    a4,
-		AddressV6:    a6,
-		PublicKey:    pub,
-		PrivateKey:   priv,
-		PresharedKey: psk,
-		CreatedAt:    unixNow(time.Now()),
+		ID:               "p-" + randHex() + randHex(),
+		Name:             name,
+		Enabled:          true,
+		AccessMode:       mode,
+		AllowPanelAccess: &allowPanel,
+		AddressV4:        a4,
+		AddressV6:        a6,
+		PublicKey:        pub,
+		PrivateKey:       priv,
+		PresharedKey:     psk,
+		CreatedAt:        unixNow(time.Now()),
 	}
 	w.cfg.Server.Peers = append(w.cfg.Server.Peers, peer)
 	if err := w.saveLocked(); err != nil {
@@ -1384,6 +1432,7 @@ func (w *WireGuard) AddPeer(q wgAddPeerReq) (M, error) {
 		if uapi, err := w.buildServerUAPILocked(); err == nil {
 			_ = w.eng.Reconfigure(uapi)
 		}
+		w.syncPanelAccessLocked()
 	}
 	srvCopy := w.cfg.Server
 	w.mu.Unlock()
@@ -1395,9 +1444,10 @@ func (w *WireGuard) AddPeer(q wgAddPeerReq) (M, error) {
 }
 
 type wgUpdatePeerReq struct {
-	Name       *string `json:"name"`
-	AccessMode *string `json:"access_mode"`
-	Enabled    *bool   `json:"enabled"`
+	Name             *string `json:"name"`
+	AccessMode       *string `json:"access_mode"`
+	Enabled          *bool   `json:"enabled"`
+	AllowPanelAccess *bool   `json:"allow_panel_access"`
 }
 
 func (w *WireGuard) UpdatePeer(id string, q wgUpdatePeerReq) (M, error) {
@@ -1427,6 +1477,10 @@ func (w *WireGuard) UpdatePeer(id string, q wgUpdatePeerReq) (M, error) {
 	if q.Enabled != nil {
 		p.Enabled = *q.Enabled
 	}
+	if q.AllowPanelAccess != nil {
+		v := *q.AllowPanelAccess
+		p.AllowPanelAccess = &v
+	}
 	w.cfg.Server.Peers[idx] = p
 	if err := w.saveLocked(); err != nil {
 		return nil, err
@@ -1435,6 +1489,7 @@ func (w *WireGuard) UpdatePeer(id string, q wgUpdatePeerReq) (M, error) {
 		if uapi, err := w.buildServerUAPILocked(); err == nil {
 			_ = w.eng.Reconfigure(uapi)
 		}
+		w.syncPanelAccessLocked()
 	}
 	w.mu.Unlock()
 	st := w.Status()
@@ -1457,6 +1512,7 @@ func (w *WireGuard) DeletePeer(id string) (M, error) {
 		if uapi, err := w.buildServerUAPILocked(); err == nil {
 			_ = w.eng.Reconfigure(uapi)
 		}
+		w.syncPanelAccessLocked()
 	}
 	w.mu.Unlock()
 	st := w.Status()
