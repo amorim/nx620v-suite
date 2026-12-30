@@ -108,17 +108,28 @@ func packBins() int {
 	writeGzip(filepath.Join("assets", "bin", "nx_netload"), "nx_netload.gz", true)
 	writeGzip(filepath.Join("assets", "bin", "nx_speedd"), "nx_speedd.gz", true)
 
-	// Optional prebuilt E0 kernel bridge (.ko) + ABI metadata (when present locally in data/precal/)
-	if matches, _ := filepath.Glob(filepath.Join("..", "data", "precal", "*_nx_precal_bridge_*.ko")); len(matches) > 0 {
-		writeGzip(matches[0], "nx_precal_bridge.ko.gz", false)
-		if abiMatches, _ := filepath.Glob(filepath.Join("..", "data", "precal", "*_abi_*.json")); len(abiMatches) > 0 {
-			if raw, err := os.ReadFile(abiMatches[0]); err == nil {
-				out := filepath.Join(dst, "nx_precal_abi.json")
-				if err := os.WriteFile(out, raw, 0o644); err == nil {
-					total += len(raw)
-				}
-			}
+	// Required E0 kernel bridge (.ko) + ABI metadata from assets/bin/
+	// (with optional local override from ../data/precal/ when testing a custom firmware build).
+	koSrc := filepath.Join("assets", "bin", "nx_precal_bridge.ko")
+	abiSrc := filepath.Join("assets", "bin", "nx_precal_abi.json")
+	if _, err := os.Stat(koSrc); err != nil {
+		if matches, _ := filepath.Glob(filepath.Join("..", "data", "precal", "*_nx_precal_bridge_*.ko")); len(matches) > 0 {
+			koSrc = matches[0]
 		}
 	}
+	if _, err := os.Stat(abiSrc); err != nil {
+		if abiMatches, _ := filepath.Glob(filepath.Join("..", "data", "precal", "*_abi_*.json")); len(abiMatches) > 0 {
+			abiSrc = abiMatches[0]
+		}
+	}
+	writeGzip(koSrc, "nx_precal_bridge.ko.gz", true)
+	rawABI, err := os.ReadFile(abiSrc)
+	if err != nil {
+		log.Fatalf("metadado ABI E0 obrigatorio ausente (%s): %v", abiSrc, err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "nx_precal_abi.json"), rawABI, 0o644); err != nil {
+		log.Fatal(err)
+	}
+	total += len(rawABI)
 	return total
 }

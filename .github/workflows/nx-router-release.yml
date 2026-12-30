@@ -54,13 +54,24 @@ jobs:
             nx-wake/go.sum
 
       - name: Verificar versão no código
-        working-directory: nx-router
         env:
           TARGET_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           VER="${TARGET_REF#nx-router-}"
           VER="${VER#v}"
-          grep -qF "const version = \"${VER}\"" server.go
+          grep -qF "const version = \"${VER}\"" nx-router/server.go
+          grep -qF "const version = \"${VER}\"" nx-wake/main.go
+
+      - name: Compilar módulo E0 (nx_precal_bridge.ko) a partir do código-fonte
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/zigvenv
+          /tmp/zigvenv/bin/pip install --no-cache-dir -q ziglang
+          /tmp/zigvenv/bin/python tools/nx_precal_kmod/build_kmod.py \
+            --src tools/nx_precal_kmod/nx_precal_bridge.c \
+            --abi-json nx-router/assets/bin/nx_precal_abi.json \
+            --out nx-router/assets/bin/nx_precal_bridge.ko
+          rm -rf /tmp/zigvenv
 
       - name: Empacotar e testar nx-router
         working-directory: nx-router

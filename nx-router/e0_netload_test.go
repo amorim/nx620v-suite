@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"strings"
 	"testing"
@@ -72,6 +73,29 @@ func TestEmbeddedHelperBinsReadable(t *testing.T) {
 	sp, err := readEmbeddedGzip("bin/nx_speedd.gz")
 	if err != nil || len(sp) < 10000 || string(sp[:4]) != "\x7fELF" {
 		t.Fatalf("embedded nx_speedd.gz invalid: len=%d err=%v", len(sp), err)
+	}
+	ko, abi, err := loadE0BridgeAndABI("")
+	if err != nil {
+		t.Fatalf("embedded E0 module/ABI missing or invalid: %v", err)
+	}
+	if len(ko) < 4096 || string(ko[:4]) != "\x7fELF" || ko[4] != 2 || ko[5] != 1 {
+		t.Fatalf("embedded nx_precal_bridge.ko is not a valid 64-bit LE ELF (len=%d)", len(ko))
+	}
+	eType := binary.LittleEndian.Uint16(ko[16:18])
+	eMachine := binary.LittleEndian.Uint16(ko[18:20])
+	if eType != 1 || eMachine != 183 {
+		t.Fatalf("embedded nx_precal_bridge.ko unexpected ELF type=%d machine=%d (want ET_REL=1, EM_AARCH64=183)", eType, eMachine)
+	}
+	if !bytes.Contains(ko, []byte("vermagic="+abi.Vermagic)) {
+		t.Fatalf("embedded nx_precal_bridge.ko missing vermagic %q", abi.Vermagic)
+	}
+	if abi.N9BuildDate != e0ExpectedN9BuildDate || abi.RefSHA256 == "" || abi.RefMD5 == "" {
+		t.Fatalf("embedded nx_precal_abi.json incomplete: %+v", abi)
+	}
+	for _, forbidden := range []string{"C:\\Users\\", "C:/Users/", "Londero", "AppData"} {
+		if bytes.Contains(ko, []byte(forbidden)) {
+			t.Fatalf("embedded nx_precal_bridge.ko leaked local path marker %q", forbidden)
+		}
 	}
 }
 

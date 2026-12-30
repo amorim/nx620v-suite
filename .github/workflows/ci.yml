@@ -75,6 +75,13 @@ jobs:
             nx-router/go.sum
             nx-wake/go.sum
 
+      - name: Verificar integridade ELF/ABI do módulo E0 (nx_precal_bridge.ko)
+        run: |
+          python3 tools/nx_precal_kmod/build_kmod.py \
+            --abi-json nx-router/assets/bin/nx_precal_abi.json \
+            --out nx-router/assets/bin/nx_precal_bridge.ko \
+            --verify-only
+
       - name: Pack, vet, test and cross-build nx-router
         working-directory: nx-router
         run: |

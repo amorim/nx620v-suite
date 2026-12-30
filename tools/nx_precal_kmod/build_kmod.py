@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -182,9 +183,11 @@ def extract_undef_symbols(obj_path: Path) -> List[str]:
 def find_zig_cmd() -> List[str]:
     if shutil.which("zig"):
         return ["zig"]
+    if importlib.util.find_spec("ziglang") is not None:
+        return [sys.executable, "-m", "ziglang"]
     if shutil.which("uvx"):
         return ["uvx", "--from", "ziglang", "python-zig"]
-    raise RuntimeError("Neither 'zig' nor 'uvx' found in PATH")
+    raise RuntimeError("Neither 'zig', Python 'ziglang', nor 'uvx' found")
 
 
 def generate_mod_glue_c(mod_name: str, abi: Dict[str, Any], undef_syms: List[str]) -> str:
@@ -326,6 +329,8 @@ def build_ko_from_abi(src_c: Path, out_ko: Path, abi: Dict[str, Any], mod_name: 
         "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables",
         "-fno-unwind-tables",
+        "-fno-ident",
+        "-g0",
         "-mno-outline-atomics",
         "-mcmodel=small",
         "-mgeneral-regs-only",
