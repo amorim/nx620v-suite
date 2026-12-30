@@ -25,6 +25,10 @@ var (
 	reGDPREE    = regexp.MustCompile(`var\s+ee\s*=\s*"([^"]+)"`)
 	reGDPRSeq   = regexp.MustCompile(`var\s+seq\s*=\s*"([^"]+)"`)
 	reGDPRToken = regexp.MustCompile(`var\s+token\s*=\s*"([^"]+)"`)
+	reGDPRBusy  = regexp.MustCompile(`var\s+isBusy\s*=\s*(\d+)`)
+
+	errAuthRejected   = errors.New("senha de administrador (/superadmin) rejeitada pelo roteador")
+	errSessionInUse   = errors.New("sessao web do roteador em uso")
 )
 
 type gdprCrypt struct {
@@ -100,8 +104,17 @@ func findSub(re *regexp.Regexp, s string) string {
 	return ""
 }
 
+func isGDPRSessionConflict(status int, body string) bool {
+	if status == 415 {
+		return true
+	}
+	low := strings.ToLower(body)
+	return strings.Contains(low, "user account has logged in") || strings.Contains(low, "another user has logged in")
+}
+
 // wakeDropbearLAN enables local SSH (Dropbear) on the NX620v over LAN HTTP using
-// HTTP/1.1 Keep-Alive on a single TCP connection and logs out immediately after.
+// HTTP/1.1 Keep-Alive on a single TCP connection, automatically retrying with
+// force-logout if a stock web session is open, and logs out immediately after.
 func wakeDropbearLAN(ctx context.Context, host, user, pass string, sshPort int) error {
 	tr := &http.Transport{
 		MaxIdleConns:        1,
@@ -148,53 +161,136 @@ func wakeDropbearLAN(ctx context.Context, host, user, pass string, sshPort int) 
 		return resp.StatusCode, resp.Header, string(raw), err
 	}
 
-	st, _, parm, err := doReq(http.MethodPost, "/cgi/getGDPRParm", "", false)
-	if err != nil {
-		return fmt.Errorf("nao foi possivel acessar %s: %w", baseURL, err)
-	}
-	if st == 415 || strings.Contains(strings.ToLower(parm), "user account has logged in") {
-		return errors.New("sessao web do roteador em uso (faca logout na pagina http://" + host + " e tente novamente)")
-	}
-	if st != 200 {
-		return fmt.Errorf("getGDPRParm retornou HTTP %d", st)
-	}
-
-	n, ok1 := new(big.Int).SetString(findSub(reGDPRNN, parm), 16)
-	e, ok2 := new(big.Int).SetString(findSub(reGDPREE, parm), 16)
-	seq, err := strconv.Atoi(findSub(reGDPRSeq, parm))
-	if !ok1 || !ok2 || err != nil || n.Sign() <= 0 {
-		return errors.New("parametros RSA GDPR ausentes")
-	}
-
-	h := md5.Sum([]byte(user + pass))
-	crypt := gdprCrypt{n: n, e: e, seq: seq, key: randDigits16(), iv: randDigits16(), hash: hex.EncodeToString(h[:])}
-
-	loginJSON, _ := json.Marshal(map[string]any{
-		"data": map[string]string{
-			"UserName": base64.StdEncoding.EncodeToString([]byte(user)),
-			"Passwd":   base64.StdEncoding.EncodeToString([]byte(pass)),
-			"Action":   "1",
-			"stack":    "0,0,0,0,0,0",
-			"pstack":   "0,0,0,0,0,0",
-		},
-		"operation": "cgi",
-		"oid":       "/cgi/login",
-	})
-	st, hdr, reply, err := doReq(http.MethodPost, "/cgi_gdpr?9", crypt.encrypt(string(loginJSON), true), false)
-	if err != nil {
-		return fmt.Errorf("falha no login GDPR: %w", err)
-	}
-	if st == 415 || strings.Contains(strings.ToLower(reply), "user account has logged in") {
-		return errors.New("sessao web do roteador em uso (faca logout na pagina http://" + host + ")")
-	}
-	for _, v := range hdr.Values("Set-Cookie") {
-		if strings.Contains(v, "JSESSIONID=") && !strings.Contains(strings.ToLower(v), "deleted") {
-			cookie, _, _ = strings.Cut(v, ";")
-			break
+	waitNotBusy := func() {
+		for i := 0; i < 2; i++ {
+			st, _, raw, err := doReq(http.MethodPost, "/cgi/getBusy", "", false)
+			if err != nil || st != 200 || findSub(reGDPRBusy, raw) != "1" {
+				return
+			}
+			time.Sleep(400 * time.Millisecond)
 		}
 	}
-	if st != 200 || cookie == "" {
-		return fmt.Errorf("senha de administrador rejeitada pelo roteador (HTTP %d)", st)
+
+	tryForceLogout := func() {
+		cookie, token = "", ""
+		for _, ref := range []string{baseURL + "/superadmin", baseURL + "/"} {
+			referer = ref
+			_, _, _, _ = doReq(http.MethodPost, "/cgi/logout", "", false)
+		}
+		referer = baseURL + "/superadmin"
+	}
+
+	var crypt gdprCrypt
+	loggedIn := false
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			tryForceLogout()
+			time.Sleep(350 * time.Millisecond)
+		}
+		cookie, token = "", ""
+		referer = baseURL + "/superadmin"
+
+		stPage, _, page, err := doReq(http.MethodGet, "/superadmin", "", false)
+		if err != nil {
+			return fmt.Errorf("nao foi possivel acessar %s: %w", baseURL, err)
+		}
+		if isGDPRSessionConflict(stPage, page) {
+			tryForceLogout()
+			waitNotBusy()
+		}
+
+		st, _, parm, err := doReq(http.MethodPost, "/cgi/getGDPRParm", "", false)
+		if err != nil {
+			return fmt.Errorf("nao foi possivel acessar %s: %w", baseURL, err)
+		}
+		if isGDPRSessionConflict(st, parm) {
+			tryForceLogout()
+			waitNotBusy()
+			st, _, parm, err = doReq(http.MethodPost, "/cgi/getGDPRParm", "", false)
+			if err != nil {
+				return fmt.Errorf("nao foi possivel acessar %s: %w", baseURL, err)
+			}
+			if isGDPRSessionConflict(st, parm) {
+				referer = baseURL + "/"
+				st, _, parm, err = doReq(http.MethodPost, "/cgi/getGDPRParm", "", false)
+				referer = baseURL + "/superadmin"
+				if err != nil {
+					return fmt.Errorf("nao foi possivel acessar %s: %w", baseURL, err)
+				}
+			}
+			if isGDPRSessionConflict(st, parm) {
+				if attempt == 0 {
+					continue
+				}
+				return fmt.Errorf("%w (faca logout na pagina http://%s e tente novamente)", errSessionInUse, host)
+			}
+		}
+		if st != 200 {
+			return fmt.Errorf("getGDPRParm retornou HTTP %d", st)
+		}
+
+		n, ok1 := new(big.Int).SetString(findSub(reGDPRNN, parm), 16)
+		e, ok2 := new(big.Int).SetString(findSub(reGDPREE, parm), 16)
+		seq, err := strconv.Atoi(findSub(reGDPRSeq, parm))
+		if !ok1 || !ok2 || err != nil || n.Sign() <= 0 {
+			return errors.New("parametros RSA GDPR ausentes")
+		}
+
+		waitNotBusy()
+		h := md5.Sum([]byte(user + pass))
+		crypt = gdprCrypt{n: n, e: e, seq: seq, key: randDigits16(), iv: randDigits16(), hash: hex.EncodeToString(h[:])}
+
+		loginJSON, _ := json.Marshal(map[string]any{
+			"data": map[string]string{
+				"UserName": base64.StdEncoding.EncodeToString([]byte(user)),
+				"Passwd":   base64.StdEncoding.EncodeToString([]byte(pass)),
+				"Action":   "1",
+				"stack":    "0,0,0,0,0,0",
+				"pstack":   "0,0,0,0,0,0",
+			},
+			"operation": "cgi",
+			"oid":       "/cgi/login",
+		})
+		st, hdr, reply, err := doReq(http.MethodPost, "/cgi_gdpr?9", crypt.encrypt(string(loginJSON), true), false)
+		if err != nil {
+			return fmt.Errorf("falha no login GDPR: %w", err)
+		}
+		if isGDPRSessionConflict(st, reply) {
+			if attempt == 0 {
+				continue
+			}
+			return fmt.Errorf("%w (faca logout na pagina http://%s e tente novamente)", errSessionInUse, host)
+		}
+		for _, v := range hdr.Values("Set-Cookie") {
+			if strings.Contains(v, "JSESSIONID=") && !strings.Contains(strings.ToLower(v), "deleted") {
+				cookie, _, _ = strings.Cut(v, ";")
+				break
+			}
+		}
+		if st != 200 || cookie == "" {
+			return fmt.Errorf("%w (HTTP %d)", errAuthRejected, st)
+		}
+
+		stHome, _, home, err := doReq(http.MethodGet, "/superadmin", "", false)
+		if err != nil {
+			return fmt.Errorf("falha ao obter TokenID: %w", err)
+		}
+		if isGDPRSessionConflict(stHome, home) {
+			cookie = ""
+			if attempt == 0 {
+				continue
+			}
+			return fmt.Errorf("%w (faca logout na pagina http://%s e tente novamente)", errSessionInUse, host)
+		}
+		token = findSub(reGDPRToken, home)
+		if token == "" {
+			return errors.New("TokenID ausente apos login")
+		}
+		loggedIn = true
+		break
+	}
+	if !loggedIn {
+		return fmt.Errorf("%w (faca logout na pagina http://%s e tente novamente)", errSessionInUse, host)
 	}
 
 	defer func() {
@@ -208,14 +304,6 @@ func wakeDropbearLAN(ctx context.Context, host, user, pass string, sshPort int) 
 		}
 	}()
 
-	_, _, home, err := doReq(http.MethodGet, "/superadmin", "", false)
-	if err != nil {
-		return fmt.Errorf("falha ao obter TokenID: %w", err)
-	}
-	token = findSub(reGDPRToken, home)
-	if token == "" {
-		return errors.New("TokenID ausente apos login")
-	}
 	referer = baseURL + "/"
 
 	dmSet := func(data map[string]string) error {

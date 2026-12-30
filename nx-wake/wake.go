@@ -75,7 +75,7 @@ func probeHealth(host string, port int, timeout time.Duration) bool {
 func runWakeSSH(ctx context.Context, host string, sshPort int, user, pass string) (string, error) {
 	addr := net.JoinHostPort(host, strconv.Itoa(sshPort))
 	var d net.Dialer
-	d.Timeout = 800 * time.Millisecond
+	d.Timeout = 2500 * time.Millisecond
 	conn, err := d.DialContext(ctx, "tcp4", addr)
 	if err != nil {
 		return "", err
@@ -108,6 +108,9 @@ func runWakeSSH(ctx context.Context, host string, sshPort int, user, pass string
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, sshCfg)
 	if err != nil {
 		conn.Close()
+		if isSSHAuthFailure(err) {
+			return "", fmt.Errorf("%w: %v", errAuthRejected, err)
+		}
 		return "", fmt.Errorf("autenticacao SSH falhou: %w", err)
 	}
 	client := ssh.NewClient(c, chans, reqs)
@@ -194,7 +197,15 @@ func wakeRouter(ctx context.Context, cfg Config) (alreadyUp bool, detail string,
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return false, detail, fmt.Errorf("nx-router iniciado mas nao respondeu em https://%s:%d/healthz", cfg.Host, cfg.Port)
+	return false, detail, fmt.Errorf("nx-router iniciado mas nao respondeu em http://%s:%d/healthz", cfg.Host, cfg.Port)
+}
+
+func isSSHAuthFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "unable to authenticate") || strings.Contains(s, "no supported methods remain")
 }
 
 func isSSHUnreachable(err error) bool {

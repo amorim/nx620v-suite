@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"golang.org/x/term"
 )
+
+var errPromptAborted = errors.New("operacao cancelada pelo usuario")
 
 type Config struct {
 	Host    string `json:"host"`
@@ -86,47 +89,119 @@ func loadDotEnv(paths ...string) map[string]string {
 	return out
 }
 
-func promptCredentials(cur Config, cfgPath string) (Config, error) {
+// readMaskedPassword reads a password from stdin. When attached to a terminal,
+// it switches to raw mode and echoes '*' for each character (handling Backspace
+// and Ctrl+C cleanly) so Windows users get clear typing feedback.
+func readMaskedPassword(rd *bufio.Reader) (string, error) {
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		ln, err := rd.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		if ln == "" && errors.Is(err, io.EOF) {
+			return "", errors.New("nenhuma senha informada")
+		}
+		return strings.TrimSpace(ln), nil
+	}
+
+	oldState, err := term.MakeRaw(fd)
+	if err != nil {
+		// Fallback to non-raw ReadPassword if MakeRaw fails on an exotic terminal.
+		b, rerr := term.ReadPassword(fd)
+		fmt.Println()
+		if rerr != nil {
+			return "", fmt.Errorf("falha ao ler senha: %w", rerr)
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	defer func() { _ = term.Restore(fd, oldState) }()
+
+	var raw []byte
+	var buf [1]byte
+	for {
+		n, rerr := os.Stdin.Read(buf[:])
+		if n > 0 {
+			b := buf[0]
+			switch b {
+			case '\r', '\n':
+				fmt.Print("\r\n")
+				return strings.TrimSpace(string(raw)), nil
+			case 0x03: // Ctrl+C
+				fmt.Print("^C\r\n")
+				return "", errPromptAborted
+			case 0x04: // Ctrl+D
+				if len(raw) == 0 {
+					fmt.Print("\r\n")
+					return "", errPromptAborted
+				}
+			case 0x08, 0x7f: // Backspace / Delete
+				if len(raw) > 0 {
+					// Pop full UTF-8 rune
+					for len(raw) > 0 {
+						last := raw[len(raw)-1]
+						raw = raw[:len(raw)-1]
+						if (last & 0xc0) != 0x80 {
+							break
+						}
+					}
+					fmt.Print("\b \b")
+				}
+			default:
+				if b >= 0x20 {
+					raw = append(raw, b)
+					if (b & 0xc0) != 0x80 {
+						fmt.Print("*")
+					}
+				}
+			}
+		}
+		if rerr != nil {
+			fmt.Print("\r\n")
+			if errors.Is(rerr, io.EOF) {
+				return strings.TrimSpace(string(raw)), nil
+			}
+			return "", fmt.Errorf("falha ao ler senha: %w", rerr)
+		}
+	}
+}
+
+func promptCredentials(cur Config) (Config, error) {
 	rd := bufio.NewReader(os.Stdin)
 	fmt.Printf("IP do NX620v [%s]: ", cur.Host)
-	if ln, err := rd.ReadString('\n'); err == nil {
+	if ln, err := rd.ReadString('\n'); err == nil || ln != "" {
 		if h := strings.TrimSpace(ln); h != "" {
 			cur.Host = h
 		}
 	}
 
 	fmt.Print("Senha de administrador (/superadmin): ")
-	var pass string
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		b, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Println()
-		if err != nil {
-			return cur, fmt.Errorf("falha ao ler senha: %w", err)
-		}
-		pass = strings.TrimSpace(string(b))
-	} else {
-		ln, err := rd.ReadString('\n')
-		if err != nil && ln == "" {
-			return cur, errors.New("nenhuma senha informada")
-		}
-		pass = strings.TrimSpace(ln)
+	pass, err := readMaskedPassword(rd)
+	if err != nil {
+		return cur, err
 	}
 	if pass == "" {
 		return cur, errors.New("senha vazia")
 	}
 	cur.Pass = pass
+	return cur, nil
+}
 
-	if cfgPath != "" {
-		fmt.Printf("Salvar configuracao em %s para abrir em 1 clique? [S/n]: ", cfgPath)
-		ans, _ := rd.ReadString('\n')
-		ans = strings.ToLower(strings.TrimSpace(ans))
-		if ans == "" || ans == "s" || ans == "sim" || ans == "y" || ans == "yes" {
-			if err := saveConfigFile(cfgPath, cur); err != nil {
-				fmt.Fprintf(os.Stderr, "aviso: nao foi possivel salvar %s: %v\n", cfgPath, err)
-			} else {
-				fmt.Printf("Configuracao salva (%s).\n", cfgPath)
-			}
+// offerSaveConfig asks to persist credentials only AFTER authentication succeeded,
+// preventing bad passwords from being locked into config.json.
+func offerSaveConfig(cfg Config, cfgPath string) {
+	if cfgPath == "" || !term.IsTerminal(int(os.Stdin.Fd())) {
+		return
+	}
+	rd := bufio.NewReader(os.Stdin)
+	fmt.Printf("Salvar configuracao em %s para abrir em 1 clique? [S/n]: ", cfgPath)
+	ans, _ := rd.ReadString('\n')
+	ans = strings.ToLower(strings.TrimSpace(ans))
+	if ans == "" || ans == "s" || ans == "sim" || ans == "y" || ans == "yes" {
+		if err := saveConfigFile(cfgPath, cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "aviso: nao foi possivel salvar %s: %v\n", cfgPath, err)
+		} else {
+			fmt.Printf("Configuracao salva (%s).\n", cfgPath)
 		}
 	}
-	return cur, nil
 }

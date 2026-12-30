@@ -314,7 +314,7 @@ func fetchLatestRouterBinary(ctx context.Context, apiBase, repo string) (ver str
 func dialSSHClient(ctx context.Context, host string, sshPort int, user, pass string, timeout time.Duration) (*ssh.Client, error) {
 	addr := net.JoinHostPort(host, strconv.Itoa(sshPort))
 	var d net.Dialer
-	d.Timeout = 800 * time.Millisecond
+	d.Timeout = 2500 * time.Millisecond
 	conn, err := d.DialContext(ctx, "tcp4", addr)
 	if err != nil {
 		return nil, err
@@ -344,6 +344,9 @@ func dialSSHClient(ctx context.Context, host string, sshPort int, user, pass str
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, sshCfg)
 	if err != nil {
 		conn.Close()
+		if isSSHAuthFailure(err) {
+			return nil, fmt.Errorf("%w: %v", errAuthRejected, err)
+		}
 		return nil, fmt.Errorf("autenticacao SSH falhou: %w", err)
 	}
 	return ssh.NewClient(c, chans, reqs), nil

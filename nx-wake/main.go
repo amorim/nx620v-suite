@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -14,9 +15,17 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/term"
 )
 
-const version = "2.0.7"
+const version = "2.0.8"
+
+func exitErr(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	pauseIfOwnedConsole()
+	os.Exit(1)
+}
 
 func main() {
 	hostFlag := flag.String("host", "", "IP do NX620v na LAN (padrao: 192.168.1.1)")
@@ -40,6 +49,8 @@ func main() {
 		return
 	}
 
+	initConsoleTitle("NX620v Suite v" + version)
+
 	cfgPath, _ := configPath()
 	if *resetCfg && cfgPath != "" {
 		_ = os.Remove(cfgPath)
@@ -47,6 +58,8 @@ func main() {
 	}
 
 	cfg := Config{Host: "", Port: 8620, SSHPort: 22, User: "admin"}
+	fromSavedConfig := false
+	explicitPass := false
 
 	// 1. Saved user config (~/.config/nx-wake/config.json or %AppData%\nx-wake\config.json)
 	if cfgPath != "" {
@@ -65,6 +78,7 @@ func main() {
 			}
 			if saved.Pass != "" {
 				cfg.Pass = saved.Pass
+				fromSavedConfig = true
 			}
 		}
 	}
@@ -86,6 +100,8 @@ func main() {
 		}
 		if v := strings.TrimSpace(lookup("NX620V_ADMIN_PASS")); v != "" {
 			cfg.Pass = v
+			fromSavedConfig = false
+			explicitPass = true
 		}
 	}
 	applyEnv(func(k string) string { return dotenv[k] })
@@ -106,6 +122,8 @@ func main() {
 	}
 	if *passFlag != "" {
 		cfg.Pass = *passFlag
+		fromSavedConfig = false
+		explicitPass = true
 	}
 	if cfg.Host == "" {
 		cfg.Host = detectGatewayHost(cfg.Port)
@@ -122,71 +140,113 @@ func main() {
 	if !*watch && !*resetCfg && !*forceInstall && *localFile == "" && probeHealth(cfg.Host, cfg.Port, 1000*time.Millisecond) {
 		fmt.Printf("nx-router ja esta ativo em %s\n", panelURL)
 		if !*noBrowser {
-			_ = openBrowser(panelURL)
+			if err := openBrowser(panelURL); err != nil {
+				fmt.Fprintf(os.Stderr, "aviso: abra manualmente %s (%v)\n", panelURL, err)
+				pauseIfOwnedConsole()
+			}
 		}
 		return
 	}
 
+	fmt.Printf("NX620v Suite v%s — alvo %s\n", version, cfg.Host)
+
+	interactive := term.IsTerminal(int(os.Stdin.Fd()))
+	prompted := false
 	if cfg.Pass == "" {
 		var err error
-		cfg, err = promptCredentials(cfg, cfgPath)
+		cfg, err = promptCredentials(cfg)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "erro:", err)
-			os.Exit(1)
+			exitErr("erro: %v", err)
 		}
+		prompted = true
 		panelURL = fmt.Sprintf("%s://%s:%d", scheme, cfg.Host, cfg.Port)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if *forceInstall || *localFile != "" {
-		if err := installRouterOnDevice(ctx, cfg, *localFile, *repoFlag); err != nil {
-			fmt.Fprintln(os.Stderr, "erro ao instalar nx-router:", err)
-			os.Exit(1)
-		}
-		fmt.Printf("nx-router instalado e ativo em %s\n", panelURL)
-		if !*noBrowser {
-			_ = openBrowser(panelURL)
-		}
-		return
-	}
-
 	if *watch {
 		runWatch(ctx, cfg, scheme, *interval, !*noBrowser)
 		return
 	}
 
-	t0 := time.Now()
-	wCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
-	defer cancel()
-	already, detail, err := wakeRouter(wCtx, cfg)
-	if errors.Is(err, errNotFound) {
-		fmt.Println("nx-router ainda nao esta instalado no NX620v — iniciando primeira instalacao automatica...")
-		if ierr := installRouterOnDevice(ctx, cfg, *localFile, *repoFlag); ierr != nil {
-			fmt.Fprintln(os.Stderr, "erro na primeira instalacao:", ierr)
-			os.Exit(1)
+	const maxAttempts = 3
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		panelURL = fmt.Sprintf("%s://%s:%d", scheme, cfg.Host, cfg.Port)
+		t0 := time.Now()
+		var err error
+		var already bool
+		var detail string
+		installed := false
+
+		if *forceInstall || *localFile != "" {
+			err = installRouterOnDevice(ctx, cfg, *localFile, *repoFlag)
+			installed = err == nil
+		} else {
+			wCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+			already, detail, err = wakeRouter(wCtx, cfg)
+			cancel()
+			if errors.Is(err, errNotFound) {
+				fmt.Println("nx-router ainda nao esta instalado no NX620v — iniciando primeira instalacao automatica...")
+				err = installRouterOnDevice(ctx, cfg, *localFile, *repoFlag)
+				installed = err == nil
+			}
 		}
-		fmt.Printf("nx-router instalado e iniciado em %s (%.1fs)\n", panelURL, time.Since(t0).Seconds())
-		if !*noBrowser {
-			_ = openBrowser(panelURL)
+
+		if err == nil {
+			if !installed {
+				seedRouterAdminPassIfEmpty(ctx, cfg)
+			}
+			if installed {
+				fmt.Printf("nx-router instalado e ativo em %s (%.1fs)\n", panelURL, time.Since(t0).Seconds())
+			} else if already {
+				fmt.Printf("nx-router ja estava ativo em %s\n", panelURL)
+			} else {
+				fmt.Printf("nx-router iniciado em %s (%.1fs)%s\n", panelURL, time.Since(t0).Seconds(), formatDetail(detail))
+			}
+			if prompted {
+				offerSaveConfig(cfg, cfgPath)
+			}
+			if !*noBrowser {
+				if berr := openBrowser(panelURL); berr != nil {
+					fmt.Fprintf(os.Stderr, "aviso: abra manualmente %s (%v)\n", panelURL, berr)
+					pauseIfOwnedConsole()
+				}
+			}
+			return
 		}
-		return
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "erro ao acordar nx-router:", err)
-		os.Exit(1)
-	}
-	seedRouterAdminPassIfEmpty(ctx, cfg)
-	if already {
-		fmt.Printf("nx-router ja estava ativo em %s\n", panelURL)
-	} else {
-		fmt.Printf("nx-router iniciado em %s (%.1fs)%s\n", panelURL, time.Since(t0).Seconds(), formatDetail(detail))
-	}
-	if !*noBrowser {
-		if err := openBrowser(panelURL); err != nil {
-			fmt.Fprintf(os.Stderr, "aviso: abra manualmente %s (%v)\n", panelURL, err)
+
+		// Recoverable interactive retries: bad saved/typed password or active stock web session.
+		if interactive && !explicitPass && attempt < maxAttempts {
+			if errors.Is(err, errAuthRejected) {
+				fmt.Fprintf(os.Stderr, "\n[ERRO] %v\n", err)
+				fmt.Fprintln(os.Stderr, "Dica: informe a senha do /superadmin (nao a senha comum da tela inicial do modem).")
+				if fromSavedConfig && cfgPath != "" {
+					_ = os.Remove(cfgPath)
+					fromSavedConfig = false
+					fmt.Fprintln(os.Stderr, "Configuracao salva anterior removida. Informe novamente:")
+				}
+				fmt.Println()
+				var perr error
+				cfg, perr = promptCredentials(cfg)
+				if perr != nil {
+					exitErr("erro: %v", perr)
+				}
+				prompted = true
+				continue
+			}
+			if errors.Is(err, errSessionInUse) {
+				fmt.Fprintf(os.Stderr, "\n[AVISO] %v\n", err)
+				fmt.Printf("Feche ou faca Logout em http://%s no navegador e tecle Enter para tentar novamente...", cfg.Host)
+				_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+				continue
+			}
 		}
+
+		if *forceInstall || *localFile != "" {
+			exitErr("erro ao instalar nx-router: %v", err)
+		}
+		exitErr("erro ao acordar nx-router: %v", err)
 	}
 }
 

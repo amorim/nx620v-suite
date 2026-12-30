@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -169,5 +174,140 @@ func TestFetchLatestRouterBinaryOKAndTampered(t *testing.T) {
 	tamper = true
 	if _, _, _, err := fetchLatestRouterBinary(context.Background(), srv.URL, "owner/repo"); err == nil || !strings.Contains(err.Error(), "SHA-256") {
 		t.Fatalf("expected SHA-256 mismatch error on tampered binary, got: %v", err)
+	}
+}
+
+func makeTestRSA512(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	p, err := rand.Prime(rand.Reader, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := rand.Prime(rand.Reader, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := new(big.Int).Mul(p, q)
+	e := big.NewInt(65537)
+	phi := new(big.Int).Mul(new(big.Int).Sub(p, big.NewInt(1)), new(big.Int).Sub(q, big.NewInt(1)))
+	d := new(big.Int).ModInverse(e, phi)
+	if d == nil {
+		return makeTestRSA512(t)
+	}
+	return &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: n, E: 65537}, D: d}
+}
+
+func TestWakeDropbearLANForceLogoutAndAuthErrors(t *testing.T) {
+	key := makeTestRSA512(t)
+	const wantPass = "superSecret123"
+	sessionBlocked := true
+	loggedOutAtEnd := false
+	sshSets := 0
+
+	var aesKey, aesIV string
+	decryptBody := func(body string) string {
+		_, dataPart, ok := strings.Cut(body, "data=")
+		if !ok {
+			return ""
+		}
+		g := gdprCrypt{key: aesKey, iv: aesIV}
+		plain, err := g.decrypt(strings.TrimSpace(dataPart))
+		if err != nil {
+			return ""
+		}
+		return plain
+	}
+	encryptReply := func(plain string) string {
+		g := gdprCrypt{n: key.N, e: big.NewInt(int64(key.E)), key: aesKey, iv: aesIV, hash: "0"}
+		enc := g.encrypt(plain, false)
+		_, dataPart, _ := strings.Cut(enc, "data=")
+		return strings.TrimSpace(dataPart)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/superadmin":
+			if r.Header.Get("Cookie") == "JSESSIONID=ok123" {
+				_, _ = w.Write([]byte(`var token="tok999";`))
+				return
+			}
+			if sessionBlocked {
+				w.WriteHeader(415)
+				_, _ = w.Write([]byte("user account has logged in,please log out first"))
+				return
+			}
+			_, _ = w.Write([]byte("<html>login</html>"))
+		case "/cgi/logout":
+			sessionBlocked = false
+			_, _ = w.Write([]byte("$.ret=0;"))
+		case "/cgi/getBusy":
+			_, _ = w.Write([]byte("var isLogined=0;\nvar isBusy=0;\n$.ret=0;"))
+		case "/cgi/getGDPRParm":
+			if sessionBlocked {
+				w.WriteHeader(415)
+				return
+			}
+			_, _ = w.Write([]byte(
+				"var ee=\"" + fmt.Sprintf("%06x", key.E) + "\";\nvar nn=\"" + strings.ToUpper(key.N.Text(16)) + "\";\nvar seq=\"100\";\n",
+			))
+		case "/cgi_gdpr":
+			raw, _ := io.ReadAll(r.Body)
+			s := string(raw)
+			if r.Header.Get("Cookie") == "" {
+				// Decrypt RSA sign to recover AES key & iv (512-bit RSA -> 128 hex chars per 64-byte block)
+				signHex, _, _ := strings.Cut(strings.TrimPrefix(s, "sign="), "\r\n")
+				var sigPlain strings.Builder
+				for i := 0; i+128 <= len(signHex); i += 128 {
+					c, _ := new(big.Int).SetString(signHex[i:i+128], 16)
+					m := new(big.Int).Exp(c, key.D, key.N).Bytes()
+					sigPlain.Write(bytes.TrimRight(m, "\x00"))
+				}
+				for _, kv := range strings.Split(sigPlain.String(), "&") {
+					k, v, _ := strings.Cut(kv, "=")
+					if k == "key" {
+						aesKey = v
+					} else if k == "iv" {
+						aesIV = v
+					}
+				}
+				plain := decryptBody(s)
+				if strings.Contains(plain, base64.StdEncoding.EncodeToString([]byte(wantPass))) {
+					w.Header().Set("Set-Cookie", "JSESSIONID=ok123; Path=/")
+					_, _ = w.Write([]byte(encryptReply(`{"success":true}`)))
+					return
+				}
+				w.WriteHeader(200) // rejected login: no cookie
+				_, _ = w.Write([]byte("$.ret=71233;"))
+				return
+			}
+			plain := decryptBody(s)
+			if strings.Contains(plain, `"oid":"/cgi/logout"`) {
+				loggedOutAtEnd = true
+				_, _ = w.Write([]byte(encryptReply(`{"success":true}`)))
+				return
+			}
+			if strings.Contains(plain, `"oid":"DEV2_SSH_CFG"`) {
+				sshSets++
+				_, _ = w.Write([]byte(encryptReply(`{"success":true}`)))
+				return
+			}
+			w.WriteHeader(400)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	hostPort := strings.TrimPrefix(srv.URL, "http://")
+	if err := wakeDropbearLAN(context.Background(), hostPort, "admin", wantPass, 22); err != nil {
+		t.Fatalf("wakeDropbearLAN failed despite force-logout recovery: %v", err)
+	}
+	if sshSets != 2 || !loggedOutAtEnd {
+		t.Fatalf("expected 2 DEV2_SSH_CFG calls and clean logout, got sshSets=%d loggedOut=%v", sshSets, loggedOutAtEnd)
+	}
+
+	// Wrong password must return errAuthRejected
+	if err := wakeDropbearLAN(context.Background(), hostPort, "admin", "wrongPass", 22); !errors.Is(err, errAuthRejected) {
+		t.Fatalf("expected errAuthRejected on bad password, got: %v", err)
 	}
 }

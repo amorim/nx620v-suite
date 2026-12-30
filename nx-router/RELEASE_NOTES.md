@@ -1,4 +1,11 @@
-Suíte 100% embarcada em Go no TP-Link NX620v — relatório técnico Wi-Fi 160 MHz / ABI E0 em 1 clique (.md), Speedtest LAN nativo `nx_speedd` corrigido e Boot Automático pós-quântico.
+Suíte 100% embarcada em Go no TP-Link NX620v — executável desktop Windows/macOS/Linux corrigido (digitação de senha com `*`, pausa ao abrir por duplo clique, recuperação automática de HTTP 415 e config salvo somente após autenticar), relatório Wi-Fi 160 MHz / ABI E0 (.md) e Boot Automático pós-quântico.
+
+## Novidades da v2.0.8 — Correções no Executável Desktop (`NX620v-Suite` Windows / macOS / Linux)
+
+- **Digitação de senha `/superadmin` visível com `*`:** substituída a leitura silenciosa sem eco por entrada mascarada com `*` (suporte completo a Backspace, Ctrl+C e colagem no console do Windows, macOS e Linux), evitando a falsa impressão de campo travado ao digitar a senha.
+- **Fim do fechamento instantâneo no Windows (duplo clique):** ao abrir `NX620v-Suite-Windows-x64.exe` / `arm64.exe` diretamente pelo Explorer, o console agora detecta janela própria (`GetConsoleProcessList`) e aguarda `Enter` em caso de erro para que a mensagem possa ser lida (sem impactar execuções via terminal ou script).
+- **Configuração salva somente após sucesso + retry interativo:** o `config.json` só é oferecido para gravação depois de a autenticação e inicialização funcionarem. Se houver uma senha salva inválida de tentativas anteriores, ela é descartada automaticamente e o usuário pode redigitar na mesma janela (até 3 tentativas).
+- **Recuperação automática de conflito de sessão web (HTTP `415`):** se a página oficial do roteador (`http://192.168.1.1`) estiver aberta no navegador durante a ativação do SSH local via GDPR, o launcher tenta logout automático da sessão anterior antes de reportar conflito.
 
 ## Novidades da v2.0.7 — Relatório Técnico Wi-Fi 160 MHz / E0-T4 (`.md`) & Speedtest LAN Nativo
 
@@ -75,7 +82,7 @@ A série **v2.0** substitui completamente o antigo backend Python no PC por um *
 
 ### 1. Instalação inicial (PC ou Android — escolha apenas um)
 - **Computador (Windows / macOS / Linux):** baixe o executável da sua plataforma nos **Assets** abaixo (`NX620v-Suite-Windows-x64.exe` / `arm64.exe`, `NX620v-Suite-macOS-arm64` / `x64` ou `NX620v-Suite-Linux-x64` / `arm64`). Na primeira execução conectado à rede do NX620v, ele detecta o IP LAN do roteador (padrão `192.168.1.1`), baixa o `nx-router-linux-arm64` verificado por SHA-256, instala em `/data/nx-router/`, inicia o painel e abre `http://<IP-do-roteador>:8620` (`http://192.168.1.1:8620` no IP padrão).
-- **Celular Android (opcional):** baixe `nx620v-suite-v2.0.7-release.apk` e toque em **Acordar pela LAN** para fazer a instalação inicial direto do celular, sem precisar de PC.
+- **Celular Android (opcional):** baixe `nx620v-suite-v2.0.8-release.apk` e toque em **Acordar pela LAN** para fazer a instalação inicial direto do celular, sem precisar de PC.
 
 ### 2. Uso diário — 100% pelo navegador
 - Após a instalação inicial, **todo o uso acontece direto no navegador** em `http://192.168.1.1:8620` *(IP padrão de fábrica — ou `http://<IP-do-roteador>:8620`, caso você tenha alterado o IP LAN do NX620v)*, com layout Material 3 responsivo com barra inferior no celular Android/iPhone e painel completo no desktop — inclusive atualizações futuras do próprio `nx-router` em 1 clique.
