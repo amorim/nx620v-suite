@@ -422,6 +422,9 @@ class NxRouterRemoteGateway(
         return "Wi-Fi 160 MHz revertido para configuração padrão"
     }
 
+    fun downloadWifiDebugMarkdown(): Pair<String, String> =
+        client.getText("/api/wifi/debug-report.md", timeoutSec = 35L)
+
     fun setWifiTxPowerLive(iface: String, percent: Int): WifiTxPowerLiveResult {
         val r = client.postJson(
             "/api/wifi/txpower-live",

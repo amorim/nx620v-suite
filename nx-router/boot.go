@@ -178,6 +178,8 @@ func (s *Server) applySaved(keys *[]string) (M, error) {
 	done, errs := []string{}, M{}
 	g := s.store.S
 	zero := 0
+	appliedWifi160 := false
+	savedTxp5G := 0
 	for _, it := range s.savedItems() {
 		k := str(it["key"])
 		if keys != nil && !slices.Contains(*keys, k) {
@@ -188,9 +190,16 @@ func (s *Server) applySaved(keys *[]string) (M, error) {
 		switch k {
 		case "wifi_160":
 			r, err = s.wifi.Apply160(s.wifi.guardChannel(), true, "boot_prompt", true, false)
+			if err == nil {
+				appliedWifi160 = true
+			}
 		case "wifi_txp_rai0", "wifi_txp_ra0":
 			i := strings.TrimPrefix(k, "wifi_txp_")
-			r, err = s.wifi.TxPower(i, atoi(g("boot_wifi_txp_"+i)))
+			pct := atoi(g("boot_wifi_txp_" + i))
+			if i == "rai0" {
+				savedTxp5G = pct
+			}
+			r, err = s.wifi.TxPower(i, pct)
 		case "fan":
 			_, err = s.fan.setMode(fanReq{Mode: or(g("boot_fan_mode"), g("fan_mode"))})
 		case "cpu_governor":
@@ -215,6 +224,22 @@ func (s *Server) applySaved(keys *[]string) (M, error) {
 		} else {
 			done = append(done, k)
 		}
+	}
+	// If 160 MHz calibration was dispatched asynchronously alongside a custom 5 GHz TxPower,
+	// re-apply TxPower once /tmp/nx620v_160.lockdir finishes (since apply160 bounces rai0).
+	if appliedWifi160 && inRange(savedTxp5G, 1, 99) {
+		go func(pct int) {
+			time.Sleep(4 * time.Second)
+			deadline := time.Now().Add(180 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(lock160); err != nil {
+					break
+				}
+				time.Sleep(3 * time.Second)
+			}
+			time.Sleep(2 * time.Second)
+			_, _ = s.wifi.TxPower("rai0", pct)
+		}(savedTxp5G)
 	}
 	if len(errs) == 0 { // com erro, o aviso continua para tentar de novo
 		if err := s.dismissBoot(); err != nil {

@@ -214,46 +214,49 @@ func findLocalMtWifiKO() string {
 // prepareE0Artifacts runs the strict composite fail-safe guard (kernel release, mt_wifi.ko digest,
 // N9 build date, 6-word N9 DLM signature, and /proc/kallsyms resolution) and writes
 // /tmp/nx_precal_bridge.ko + /tmp/nx_dpd_identity.bin strictly in RAM.
-// Returns "" on any mismatch/unavailability so apply160 safely falls back to T4.
+// Returns "" on any mismatch/unavailability so apply160 safely falls back to T4,
+// recording the exact reason in w.e0FallbackReason for UI & debug visibility.
 func (w *Wifi) prepareE0Artifacts() string {
-	if _, err := os.Stat("/proc/kallsyms"); err != nil {
+	setReason := func(r string) string {
+		w.e0FallbackReason = r
+		if r != "" {
+			log.Printf("E0 guard: %s (fallback T4)", r)
+		}
 		return ""
+	}
+	if _, err := os.Stat("/proc/kallsyms"); err != nil {
+		return setReason("/proc/kallsyms indisponivel")
 	}
 	koBytes, abi, err := loadE0BridgeAndABI(filepath.Dir(w.st.path))
 	if err != nil {
-		return ""
+		return setReason("modulo E0/ABI nao disponivel: " + err.Error())
 	}
 	if abi.N9BuildDate != "" && abi.N9BuildDate != e0ExpectedN9BuildDate {
-		log.Printf("E0 guard: n9_build_date mismatch (%s)", abi.N9BuildDate)
-		return ""
+		return setReason(fmt.Sprintf("n9_build_date divergente (%s)", abi.N9BuildDate))
 	}
 	// 1. Check live kernel release against vermagic prefix
 	relBytes, err := os.ReadFile("/proc/sys/kernel/osrelease")
 	if err != nil {
-		return ""
+		return setReason("nao foi possivel ler versao do kernel")
 	}
 	unameR := strings.TrimSpace(string(relBytes))
 	if unameR == "" || !strings.HasPrefix(abi.Vermagic, unameR) {
-		log.Printf("E0 guard: vermagic %q nao casa com kernel %q (fallback T4)", abi.Vermagic, unameR)
-		return ""
+		return setReason(fmt.Sprintf("kernel %q diverge do vermagic %q", unameR, abi.Vermagic))
 	}
 	// 2. Verify live mt_wifi.ko cryptographic digest against cached ABI
 	mtPath := findLocalMtWifiKO()
 	if mtPath == "" {
-		log.Printf("E0 guard: mt_wifi.ko nao encontrado (fallback T4)")
-		return ""
+		return setReason("mt_wifi.ko nao encontrado")
 	}
 	live256, liveMD5, err := fileSHA256AndMD5(mtPath)
 	if err != nil {
-		return ""
+		return setReason("erro ao ler mt_wifi.ko: " + err.Error())
 	}
 	if abi.RefSHA256 != "" && !strings.EqualFold(live256, abi.RefSHA256) {
-		log.Printf("E0 guard: mt_wifi.ko SHA-256 divergente (fallback T4)")
-		return ""
+		return setReason(fmt.Sprintf("mt_wifi.ko SHA-256 divergente (%s… != %s…) — firmware diferente", shortHex(live256, 12), shortHex(abi.RefSHA256, 12)))
 	}
 	if abi.RefMD5 != "" && !strings.EqualFold(liveMD5, abi.RefMD5) {
-		log.Printf("E0 guard: mt_wifi.ko MD5 divergente (fallback T4)")
-		return ""
+		return setReason("mt_wifi.ko MD5 divergente — firmware diferente")
 	}
 	// 3. Verify 6-word N9 DLM bypass table signature via iwpriv rai0 mac
 	var macCmds []string
@@ -263,28 +266,25 @@ func (w *Wifi) prepareE0Artifacts() string {
 	macCmds = append(macCmds, "/usr/sbin/iwpriv rai0 mac "+e05GEPAMaskAddr)
 	macOut, err := w.m.run(strings.Join(macCmds, "; "), 12)
 	if err != nil || !verifyE0DLMRegs(macOut) {
-		log.Printf("E0 guard: assinatura DLM N9 divergente (fallback T4)")
-		return ""
+		return setReason("assinatura DLM N9 divergente")
 	}
 	// 4. Resolve all 10 required kernel symbols from /proc/kallsyms
 	ksBytes, err := os.ReadFile("/proc/kallsyms")
 	if err != nil {
-		return ""
+		return setReason("nao foi possivel ler /proc/kallsyms")
 	}
 	params, err := parseKallsymsForE0(string(ksBytes))
 	if err != nil {
-		log.Printf("E0 guard: %v (fallback T4)", err)
-		return ""
+		return setReason(err.Error())
 	}
 	// 5. Stage bridge .ko and 2048 B pure-identity DPD blob strictly in /tmp (RAM)
 	if err := writeAtomic(e0RemoteKOPath, koBytes, 0o600); err != nil {
-		log.Printf("E0 guard: erro ao gravar %s: %v", e0RemoteKOPath, err)
-		return ""
+		return setReason("erro ao gravar " + e0RemoteKOPath + ": " + err.Error())
 	}
 	if err := writeAtomic(e0RemoteBinPath, buildIdentityDPDBlob(), 0o600); err != nil {
-		log.Printf("E0 guard: erro ao gravar %s: %v", e0RemoteBinPath, err)
-		return ""
+		return setReason("erro ao gravar " + e0RemoteBinPath + ": " + err.Error())
 	}
+	w.e0FallbackReason = ""
 	log.Printf("E0: artefatos preparados em RAM (/tmp) com guarda composta N9/DLM/mt_wifi.ko validada")
 	return params
 }

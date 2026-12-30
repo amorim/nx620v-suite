@@ -210,6 +210,36 @@ class NxRouterClient(
     fun getJson(path: String, timeoutSec: Long? = null): JsonObject =
         executeJson(baseRequest(path).get().build(), timeoutSec)
 
+    fun getText(path: String, timeoutSec: Long? = null): Pair<String, String> {
+        val req = baseRequest(path)
+            .header("Accept", "text/markdown, text/plain, */*")
+            .get()
+            .build()
+        val client = if (timeoutSec != null) {
+            httpClient.newBuilder().readTimeout(timeoutSec, TimeUnit.SECONDS).build()
+        } else {
+            httpClient
+        }
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body.string()
+            if (!resp.isSuccessful) {
+                val detail = runCatching {
+                    json.parseToJsonElement(raw).jsonObject["detail"]?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+                throw NxRouterApiException(
+                    statusCode = resp.code,
+                    message = detail?.takeIf { it.isNotBlank() } ?: "HTTP ${resp.code} em ${req.url.encodedPath}",
+                )
+            }
+            val cd = resp.header("Content-Disposition").orEmpty()
+            val fname = Regex("""filename="?([^";\r\n]+)"?""")
+                .find(cd)?.groupValues?.getOrNull(1)?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: "nx620v-wifi-160mhz-debug.md"
+            return fname to raw
+        }
+    }
+
     fun postJson(path: String, body: JsonObject = buildJsonObject {}, timeoutSec: Long? = null): JsonObject =
         executeJson(baseRequest(path).post(body.toString().toRequestBody(jsonMedia)).build(), timeoutSec)
 

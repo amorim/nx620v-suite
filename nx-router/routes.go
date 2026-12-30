@@ -579,6 +579,18 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return wifi.Diagnostic(q)
 	})
+	mux.HandleFunc("GET /api/wifi/debug-report.md", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		fname, md, err := wifi.BuildDebugMarkdown()
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fname))
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(200)
+		_, _ = io.WriteString(w, md)
+	}))
 
 	// Hardware
 	at("GET /api/hw/leds", func(r *http.Request) (any, error) { l, err := m.leds(); return M{"leds": l}, err })

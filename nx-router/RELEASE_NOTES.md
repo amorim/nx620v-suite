@@ -1,4 +1,15 @@
-Suíte 100% embarcada em Go no TP-Link NX620v — módulo E0 de Wi-Fi 160 MHz restaurado no binário oficial, enroll resiliente em 2 fases e Boot Automático pós-quântico.
+Suíte 100% embarcada em Go no TP-Link NX620v — relatório técnico Wi-Fi 160 MHz / ABI E0 em 1 clique (.md), Speedtest LAN nativo `nx_speedd` corrigido e Boot Automático pós-quântico.
+
+## Novidades da v2.0.7 — Relatório Técnico Wi-Fi 160 MHz / E0-T4 (`.md`) & Speedtest LAN Nativo
+
+- **Relatório técnico completo (`.md`) ao clicar no badge E0/T4/80 MHz (Web Desktop, Mobile iOS/Android e App Android):**
+  - Novo endpoint `GET /api/wifi/debug-report.md` no `nx-router`, 100% sanitizado (redige automaticamente MACs, SSIDs, senhas/PSKs e IPs públicos).
+  - **Triagem automática de gargalos > 1 Gbps:** identifica largura negociada por cada cliente (`160M` vs `80M`), streams (`2S` vs `1S`), RSSI/desequilíbrio de antenas, TX PER%, ocupação do canal, DFS `RDMode`, temperatura, `HWNAT`, otimizações MAC, `tx_dropped` e motivo exato caso o E0 caia em fallback `T4` (`e0_fallback_reason`).
+  - **Extrator ELF64 nativo de `mt_wifi.ko` em Go:** extrai diretamente do roteador `vermagic`, layout de `struct module`, `ref_sha256`/`ref_md5`, `n9_build_date` e os 16 CRCs de `__versions` em um bloco JSON pronto no `.md`, facilitando o suporte futuro a outros firmwares sem precisar de SSH ou Python.
+  - **Multiplataforma:** baixa direto no navegador (Desktop/Mobile) e, no App Android, salva em **Downloads** e abre o **Share Sheet nativo** (Telegram/WhatsApp/GitHub).
+- **Daemon nativo `nx_speedd` corrigido no `nx-router` (`POST /api/speedtest/lan/daemon`):** corrigida a passagem de argumentos posicionais (`<porta> <ip_br0> 180`) com *bind* restrito à LAN `br0` (+50–60 Mbps sobre HTTP Go, > 1,14 Gbps em Wi-Fi 6 160 MHz).
+- **Boot Automático (`160 MHz` + `Live TxP`):** reaplica automaticamente a potência 5 GHz customizada após a conclusão do `apply160` (evitando reset para 100% no bounce de `rai0`).
+- **Correções no App Android (aba Wi-Fi):** corrigido rótulo `E1/T4` → `E0/T4`, mapeamento de `cen_ch`, `e0_primed`, `e0_primed_blocks`, `e0_fallback_reason` e `e2p_52/190/197`.
 
 ## Novidades da v2.0.6 — Módulo E0 (Wi-Fi 160 MHz) Restaurado no Git e nas Releases
 
@@ -64,7 +75,7 @@ A série **v2.0** substitui completamente o antigo backend Python no PC por um *
 
 ### 1. Instalação inicial (PC ou Android — escolha apenas um)
 - **Computador (Windows / macOS / Linux):** baixe o executável da sua plataforma nos **Assets** abaixo (`NX620v-Suite-Windows-x64.exe` / `arm64.exe`, `NX620v-Suite-macOS-arm64` / `x64` ou `NX620v-Suite-Linux-x64` / `arm64`). Na primeira execução conectado à rede do NX620v, ele detecta o IP LAN do roteador (padrão `192.168.1.1`), baixa o `nx-router-linux-arm64` verificado por SHA-256, instala em `/data/nx-router/`, inicia o painel e abre `http://<IP-do-roteador>:8620` (`http://192.168.1.1:8620` no IP padrão).
-- **Celular Android (opcional):** baixe `nx620v-suite-v2.0.6-release.apk` e toque em **Acordar pela LAN** para fazer a instalação inicial direto do celular, sem precisar de PC.
+- **Celular Android (opcional):** baixe `nx620v-suite-v2.0.7-release.apk` e toque em **Acordar pela LAN** para fazer a instalação inicial direto do celular, sem precisar de PC.
 
 ### 2. Uso diário — 100% pelo navegador
 - Após a instalação inicial, **todo o uso acontece direto no navegador** em `http://192.168.1.1:8620` *(IP padrão de fábrica — ou `http://<IP-do-roteador>:8620`, caso você tenha alterado o IP LAN do NX620v)*, com layout Material 3 responsivo com barra inferior no celular Android/iPhone e painel completo no desktop — inclusive atualizações futuras do próprio `nx-router` em 1 clique.

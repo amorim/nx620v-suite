@@ -485,7 +485,9 @@ data class WifiBase2Status(
     val state: String = "",
     val detail: String = "",
     val calibrationMode: String = "NONE", // E0, T4, NONE
+    val e0FallbackReason: String = "",
     val tmpfsMounted: Boolean = false,
+    val e0Primed: Boolean = false,
     val t4Primed: Boolean = false,
     val primedBlocks: List<Int> = emptyList(),
     val e2p52: String = "",

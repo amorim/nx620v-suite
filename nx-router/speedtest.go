@@ -1360,6 +1360,17 @@ func (sp *Speedtest) Cancel() M {
 
 // --- Embedded nx_speedd daemon (for Android / CLI TCP LAN tests) + Browser HTTP LAN endpoints ---
 
+func speeddStartCmd(binPath string, port int, bindIP string) string {
+	if port < 1024 || port > 65535 {
+		port = remoteSpeeddPort
+	}
+	if strings.TrimSpace(bindIP) == "" {
+		bindIP = "0.0.0.0"
+	}
+	// nx_speedd takes positional arguments: <port> <bind_ip> <idle_timeout_s>
+	return fmt.Sprintf(`killall nx_speedd 2>/dev/null || true; (%s %d %s 180 </dev/null >/var/tmp/nx_speedd.log 2>&1 &); sleep 0.3`, binPath, port, bindIP)
+}
+
 func (sp *Speedtest) EnsureSpeeddDaemon(port int) (M, error) {
 	if port < 1024 || port > 65535 {
 		port = remoteSpeeddPort
@@ -1371,11 +1382,15 @@ func (sp *Speedtest) EnsureSpeeddDaemon(port int) (M, error) {
 	if err := writeAtomic(remoteSpeeddBin, raw, 0o755); err != nil {
 		return nil, err
 	}
-	_, err = sp.sh.Run(fmt.Sprintf(`killall nx_speedd 2>/dev/null || true; (%s -p %d </dev/null >/var/tmp/nx_speedd.log 2>&1 &); sleep 0.3`, remoteSpeeddBin, port), 6*time.Second)
+	bindIP, err := lanIP()
+	if err != nil || strings.TrimSpace(bindIP) == "" {
+		bindIP = "0.0.0.0"
+	}
+	_, err = sp.sh.Run(speeddStartCmd(remoteSpeeddBin, port, bindIP), 6*time.Second)
 	if err != nil {
 		return nil, err
 	}
-	return M{"ok": true, "port": port, "bin": remoteSpeeddBin}, nil
+	return M{"ok": true, "port": port, "bind_ip": bindIP, "bin": remoteSpeeddBin}, nil
 }
 
 func (sp *Speedtest) RecordLANRun(rec M, clientIP string) (M, error) {

@@ -1,6 +1,13 @@
 package com.nx620v.suite.ui
 
 import android.app.Application
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nx620v.suite.core.CertPinMismatchException
@@ -57,6 +64,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.WebSocket
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -1387,6 +1395,70 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun revertWifi160Mhz() {
         runAction("Revert 160 MHz", refreshAfter = false, afterAction = { startWifi160AutoPoll() }) {
             remoteGateway.revertWifi160Mhz()
+        }
+    }
+
+    fun exportWifiDebugMarkdown(context: Context) {
+        if (!hasLocalNetworkAccess()) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val (filename, md) = remoteGateway.downloadWifiDebugMarkdown()
+                    val safeName = filename.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val reportDir = File(context.cacheDir, "reports").apply { mkdirs() }
+                    val cacheFile = File(reportDir, safeName)
+                    cacheFile.writeText(md, Charsets.UTF_8)
+
+                    var savedToDownloads = false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        runCatching {
+                            val values = ContentValues().apply {
+                                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                                put(MediaStore.Downloads.MIME_TYPE, "text/markdown")
+                                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                            }
+                            val resolver = context.contentResolver
+                            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            if (uri != null) {
+                                resolver.openOutputStream(uri)?.use { it.write(md.toByteArray(Charsets.UTF_8)) }
+                                savedToDownloads = true
+                            }
+                        }
+                    }
+                    Triple(safeName, cacheFile, savedToDownloads)
+                }
+            }
+            res.onSuccess { (safeName, cacheFile, savedToDownloads) ->
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        snackbarMessage = if (savedToDownloads) {
+                            "Relatório salvo em Downloads/$safeName"
+                        } else {
+                            "Relatório pronto para compartilhar ($safeName)"
+                        },
+                    )
+                }
+                runCatching {
+                    val shareUri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        cacheFile,
+                    )
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/markdown"
+                        putExtra(Intent.EXTRA_STREAM, shareUri)
+                        putExtra(Intent.EXTRA_SUBJECT, safeName)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(sendIntent, "Exportar relatório técnico Wi-Fi (.md)")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(chooser)
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(busy = false, snackbarMessage = "Erro ao gerar relatório (.md): ${err.message}") }
+            }
         }
     }
 

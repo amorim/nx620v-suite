@@ -1,19 +1,26 @@
 package com.nx620v.suite.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
@@ -30,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,7 +49,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.nx620v.suite.data.WifiRadioInfo
@@ -167,11 +178,12 @@ fun WifiScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 5 GHz 160 MHz E1/T4 Autonomous RAM Patch
+        // 5 GHz 160 MHz E0/T4 Autonomous RAM Patch
         item {
+            val ctx = LocalContext.current
             val badgeText = when {
-                b2.applying -> b2.state.ifBlank { "APPLYING..." }
-                b2.active && drv5.is160Mhz -> "160 MHz ${b2.calibrationMode} ACTIVE"
+                b2.applying -> b2.state.ifBlank { "APLICANDO..." }
+                b2.active && drv5.is160Mhz -> "160 MHz ${b2.calibrationMode}"
                 drv5.is160Mhz -> "160 MHz"
                 else -> drv5.bwRaw.ifBlank { "80 MHz STOCK" }
             }
@@ -182,21 +194,53 @@ fun WifiScreen(
                 else -> MaterialTheme.colorScheme.outline
             }
             SectionCard(
-                title = "5 GHz 160 MHz (E1/T4 RAM)",
+                title = "5 GHz 160 MHz (E0/T4 RAM)",
                 icon = Icons.Filled.Speed,
-                trailing = { StatusPill(badgeText, badgeColor) },
+                trailing = {
+                    Surface(
+                        color = badgeColor.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(enabled = !state.busy && !b2.applying) {
+                                vm.exportWifiDebugMarkdown(ctx)
+                            },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            if (!b2.applying) {
+                                Icon(
+                                    imageVector = Icons.Filled.Download,
+                                    contentDescription = "Baixar relatório técnico Wi-Fi (.md)",
+                                    tint = badgeColor,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = badgeColor,
+                            )
+                        }
+                    }
+                },
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetricTile("Ch", drv5.channel?.toString() ?: "-", modifier = Modifier.weight(1f))
                     MetricTile("Center", drv5.centerChannel?.toString() ?: "-", modifier = Modifier.weight(1f))
                     MetricTile("Util", wifi.stat5g.utilPct?.let { "$it%" } ?: "-", modifier = Modifier.weight(1f))
                 }
-                if (b2.e2p197.isNotBlank() || b2.detail.isNotBlank()) {
+                if (b2.e2p197.isNotBlank() || b2.detail.isNotBlank() || b2.e0FallbackReason.isNotBlank()) {
                     Text(
                         text = buildString {
                             if (b2.e2p197.isNotBlank()) append("e2p 0x197=${b2.e2p197} · 0x190=${b2.e2p190} ")
                             if (b2.primedBlocks.isNotEmpty()) append("· primed=${b2.primedBlocks.joinToString(",") { "cen$it" }} ")
                             if (b2.detail.isNotBlank()) append("\n${b2.detail}")
+                            if (b2.e0FallbackReason.isNotBlank()) append("\nFallback T4: ${b2.e0FallbackReason}")
                         }.trim(),
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,

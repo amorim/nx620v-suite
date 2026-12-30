@@ -25,6 +25,7 @@ type Wifi struct {
 	count             int
 	at                any
 	reason            string
+	e0FallbackReason  string
 }
 
 const (
@@ -348,6 +349,9 @@ func (w *Wifi) readBase2() (M, error) {
 		return nil, err
 	}
 	w.base2 = parseBase2(raw)
+	if w.e0FallbackReason != "" && str(w.base2["calibration_mode"]) != "E0" {
+		w.base2["e0_fallback_reason"] = w.e0FallbackReason
+	}
 	return w.base2, nil
 }
 

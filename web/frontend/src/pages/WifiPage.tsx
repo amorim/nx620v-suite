@@ -170,6 +170,7 @@ export const WifiPage: React.FC = () => {
   const [driver5, setDriver5] = useState<{ is_160mhz?: boolean; channel?: number; cen_ch?: number }>({});
   const [base2, setBase2] = useState<Wifi160Base2Status>({});
   const [savingRadio, setSavingRadio] = useState(false);
+  const [downloadingDebugMd, setDownloadingDebugMd] = useState(false);
   const [statsText, setStatsText] = useState('--');
   const [statHdr2, setStatHdr2] = useState('');
   const [statHdr5, setStatHdr5] = useState('');
@@ -456,6 +457,33 @@ export const WifiPage: React.FC = () => {
       notify(`${t('common.bootReapply')}: ${g.enabled ? `ON (CH ${g.channel})` : 'OFF'}`, 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
+    }
+  };
+
+  const downloadWifiDebugMd = async () => {
+    if (downloadingDebugMd) return;
+    setDownloadingDebugMd(true);
+    try {
+      const md = await apiFetch<string>('/api/wifi/debug-report.md');
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const filename = `nx620v-wifi-160mhz-debug-${stamp}.md`;
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      notify(`Relatório técnico baixado (${filename})`, 'success');
+    } catch (e: any) {
+      notify(e?.message || 'Erro ao gerar relatório técnico Wi-Fi (.md)', 'error');
+    } finally {
+      setDownloadingDebugMd(false);
     }
   };
 
@@ -870,18 +898,46 @@ export const WifiPage: React.FC = () => {
                       label={t('wifi.calibrating160')}
                       sx={{ bgcolor: theme.m3.primaryContainer, color: theme.m3.onPrimaryContainer }}
                     />
-                  ) : r5.enable === '1' && (driver5.is_160mhz || wifi160Guard?.driver_5g?.is_160mhz) ? (
-                    <Chip
-                      size="small"
-                      label={`160 MHz · CH ${driver5.channel || wifi160Guard?.driver_5g?.channel || '--'}`}
-                      title={
-                        (base2.active || wifi160Guard?.base2?.active)
-                          ? `160 MHz calibrado em RAM (${base2.calibration_mode || wifi160Guard?.base2?.calibration_mode || '--'} · e2p 0x197=${base2.e2p_197 || wifi160Guard?.base2?.e2p_197 || '--'})`
-                          : '160 MHz ativo no driver'
-                      }
-                      sx={{ bgcolor: theme.m3.tertiaryContainer, color: theme.m3.onTertiaryContainer }}
-                    />
-                  ) : null}
+                  ) : r5.enable === '1' ? (() => {
+                    const is160 = Boolean(driver5.is_160mhz || wifi160Guard?.driver_5g?.is_160mhz);
+                    const chLabel = driver5.channel || wifi160Guard?.driver_5g?.channel || r5.channel || '--';
+                    const calMode = base2.calibration_mode || wifi160Guard?.base2?.calibration_mode || '';
+                    const calTag = calMode && calMode !== 'NONE' ? ` · ${calMode}` : '';
+                    const fallbackReason = base2.e0_fallback_reason || wifi160Guard?.base2?.e0_fallback_reason || '';
+                    const e2p197 = base2.e2p_197 || wifi160Guard?.base2?.e2p_197 || '--';
+                    const chipLabel = is160
+                      ? `160 MHz${calTag} · CH ${chLabel}`
+                      : `80 MHz · CH ${chLabel}`;
+                    const tooltip = [
+                      is160
+                        ? ((base2.active || wifi160Guard?.base2?.active)
+                            ? `160 MHz calibrado em RAM (${calMode || '--'} · e2p 0x197=${e2p197})`
+                            : '160 MHz ativo no driver')
+                        : '5 GHz em 80 MHz',
+                      fallbackReason ? `Fallback T4: ${fallbackReason}` : '',
+                      'Clique para baixar o relatório técnico completo (.md)',
+                    ].filter(Boolean).join(' — ');
+                    return (
+                      <Chip
+                        size="small"
+                        clickable
+                        disabled={downloadingDebugMd}
+                        onClick={() => void downloadWifiDebugMd()}
+                        icon={
+                          downloadingDebugMd
+                            ? <CircularProgress size={12} color="inherit" />
+                            : <FileDownloadRoundedIcon sx={{ fontSize: 15 }} />
+                        }
+                        label={chipLabel}
+                        title={tooltip}
+                        sx={{
+                          bgcolor: is160 ? theme.m3.tertiaryContainer : theme.m3.surfaceContainerHigh,
+                          color: is160 ? theme.m3.onTertiaryContainer : theme.m3.onSurfaceVariant,
+                          fontWeight: 600,
+                        }}
+                      />
+                    );
+                  })() : null}
                   <FormControlLabel
                     sx={{ m: 0 }}
                     control={
@@ -1373,7 +1429,12 @@ export const WifiPage: React.FC = () => {
                   />
                   <Chip
                     size="small"
+                    clickable
+                    disabled={downloadingDebugMd}
+                    onClick={() => void downloadWifiDebugMd()}
+                    icon={<FileDownloadRoundedIcon sx={{ fontSize: 15 }} />}
                     color={diagResult.system_and_eeprom?.t4_primed ? 'success' : 'warning'}
+                    title="Baixar relatório técnico completo (.md)"
                     label={`${diagResult.system_and_eeprom?.calibration_mode || (diagResult.system_and_eeprom?.t4_primed ? 'T4' : 'OFF')}: ${diagResult.system_and_eeprom?.t4_primed ? 'OK' : 'OFF'}`}
                   />
                   {diagResult.clients_and_load?.load_window?.mcs_samples_count > 0 && (

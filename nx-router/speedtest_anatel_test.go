@@ -197,3 +197,17 @@ func TestSpeedtestStatusHistoryAndLANEndpoints(t *testing.T) {
 		t.Fatalf("history empty after delete: %d %s", code, b)
 	}
 }
+
+func TestSpeeddStartCmdPositionalArgs(t *testing.T) {
+	cmd := speeddStartCmd("/var/tmp/nx_speedd", 5201, "192.168.1.1")
+	if strings.Contains(cmd, " -p ") {
+		t.Fatalf("nx_speedd does not accept -p flag: %s", cmd)
+	}
+	if !strings.Contains(cmd, "/var/tmp/nx_speedd 5201 192.168.1.1 180") {
+		t.Fatalf("unexpected positional invocation: %s", cmd)
+	}
+	fallback := speeddStartCmd("/var/tmp/nx_speedd", 0, "")
+	if !strings.Contains(fallback, "/var/tmp/nx_speedd 5201 0.0.0.0 180") {
+		t.Fatalf("unexpected fallback invocation: %s", fallback)
+	}
+}
