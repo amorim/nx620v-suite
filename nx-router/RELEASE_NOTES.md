@@ -1,5 +1,11 @@
 Suíte 100% embarcada em Go no TP-Link NX620v — reaplicação automática de configurações no boot, painel web e app Android 1:1, Mapa Anatel e Boot Automático pós-quântico.
 
+## Novidades da v2.0.5 — Fluxo de Enroll Resiliente em 2 Fases & Pre-flight Local
+
+- **Validação local (pre-flight) antes de tocar no servidor:** ao ativar um convite de Boot Automático, o `nx-router` agora testa localmente a senha `/superadmin` e a leitura de `DEV2_IPSEC_CFG` e `DEV2_MANAGEMENT_SERVER` antes de salvar a senha ou contatar o servidor de convite — evitando queimar convites de uso único por senha incorreta.
+- **Logout automático da web stock do NX620v no enroll:** se a sessão `/superadmin` estiver ocupada (HTTP `415` ou navegador aberto na página oficial), o fluxo de enroll limpa a sessão anterior via GDPR (`/cgi/logout` + `/cgi/getBusy`), conclui a configuração e encerra a sessão com logout limpo ao finalizar.
+- **Cadastro em 2 fases (`pending` → `confirmed`) + rollback automático:** em conjunto com o `nx-acs` `v2.0.1-pqc`, o convite só é consumido após a confirmação de que o IPSec/TR-069 foi aplicado com sucesso no roteador (`POST /v1/enroll/confirm`, com fallback em `sa-up`/`inform`). Se a aplicação local falhar, o `nx-router` exibe o `errorcode` real do firmware e cancela a reserva automaticamente no servidor, mantendo o convite reutilizável.
+
 ## Novidades da v2.0.4 — Reaplicação Automática no Boot & Portal de Convite
 
 - **Reaplicação automática das configurações pessoais no boot (com Boot Automático ativo):** ao reiniciar ou voltar de queda de energia, o `nx-router` agora reaplica automaticamente Wi-Fi 160 MHz, Cooler, CPU Governor, HWNAT, LEDs, Privacidade, MIMO e capacidades 5G/4G salvas — sem exigir abrir a página web para confirmar.
@@ -53,7 +59,7 @@ A série **v2.0** substitui completamente o antigo backend Python no PC por um *
 
 ### 1. Instalação inicial (PC ou Android — escolha apenas um)
 - **Computador (Windows / macOS / Linux):** baixe o executável da sua plataforma nos **Assets** abaixo (`NX620v-Suite-Windows-x64.exe` / `arm64.exe`, `NX620v-Suite-macOS-arm64` / `x64` ou `NX620v-Suite-Linux-x64` / `arm64`). Na primeira execução conectado à rede do NX620v, ele detecta o IP LAN do roteador (padrão `192.168.1.1`), baixa o `nx-router-linux-arm64` verificado por SHA-256, instala em `/data/nx-router/`, inicia o painel e abre `http://<IP-do-roteador>:8620` (`http://192.168.1.1:8620` no IP padrão).
-- **Celular Android (opcional):** baixe `nx620v-suite-v2.0.4-release.apk` e toque em **Acordar pela LAN** para fazer a instalação inicial direto do celular, sem precisar de PC.
+- **Celular Android (opcional):** baixe `nx620v-suite-v2.0.5-release.apk` e toque em **Acordar pela LAN** para fazer a instalação inicial direto do celular, sem precisar de PC.
 
 ### 2. Uso diário — 100% pelo navegador
 - Após a instalação inicial, **todo o uso acontece direto no navegador** em `http://192.168.1.1:8620` *(IP padrão de fábrica — ou `http://<IP-do-roteador>:8620`, caso você tenha alterado o IP LAN do NX620v)*, com layout Material 3 responsivo com barra inferior no celular Android/iPhone e painel completo no desktop — inclusive atualizações futuras do próprio `nx-router` em 1 clique.

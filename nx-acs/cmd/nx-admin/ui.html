@@ -74,7 +74,7 @@
 
   <div class="wrap">
     <div class="grid">
-      <div class="card"><div class="kpi-label">Dispositivos Ativos</div><div class="kpi-val" id="kActive">-</div></div>
+      <div class="card"><div class="kpi-label">Dispositivos Ativos</div><div class="kpi-val" id="kActive">-</div><div class="muted" id="kPendingSub"></div></div>
       <div class="card"><div class="kpi-label">Pausados / Revogados</div><div class="kpi-val" id="kOther">-</div></div>
       <div class="card"><div class="kpi-label">Janela de Convite (Edge)</div><div class="kpi-val" style="font-size:1.05rem" id="kWindow">-</div><div class="muted" id="kWindowSub"></div></div>
       <div class="card"><div class="kpi-label">Integridade SHA3-256</div><div class="kpi-val" style="font-size:1.05rem" id="kAudit">-</div><div style="margin-top:6px"><button onclick="verifyAudit()">Verificar Cadeia</button></div></div>
@@ -283,6 +283,7 @@ async function refreshAll() {
     const [ov, devs, invs] = await Promise.all([api('/api/overview'), api('/api/devices'), api('/api/invites')]);
     document.getElementById('hdrMeta').textContent = `GW ${ov.public_gw || '-'} · ${ov.peer_domain || ''} · v${ov.version || ''}`;
     document.getElementById('kActive').textContent = ov.devices_active ?? 0;
+    document.getElementById('kPendingSub').textContent = (ov.devices_pending ?? 0) > 0 ? `${ov.devices_pending} pendente(s) de confirmação` : '';
     document.getElementById('kOther').textContent = `${ov.devices_paused ?? 0} / ${ov.devices_revoked ?? 0}`;
     const win = ov.enroll_window || {};
     const wp = document.getElementById('winPill');
@@ -321,11 +322,12 @@ function renderInvites(list) {
     const act = inv.active
       ? `<button class="danger" onclick="revokeInvite(${inv.id})">Revogar</button>`
       : `<button onclick="deleteInvite(${inv.id})">Apagar</button>`;
+    const pendSuffix = inv.pending_count > 0 ? ` <span class="muted">(${inv.pending_count} pend.)</span>` : '';
     return `<tr>
       <td class="mono">#${inv.id}</td>
       <td>${esc(inv.label || '-')}</td>
       <td>${st}</td>
-      <td class="mono">${inv.used_count}/${inv.max_uses}</td>
+      <td class="mono">${inv.used_count}/${inv.max_uses}${pendSuffix}</td>
       <td class="mono">${esc(inv.expires_at)}</td>
       <td>${act}</td>
     </tr>`;
@@ -339,12 +341,23 @@ function renderDevices(list) {
     return;
   }
   tb.innerHTML = list.map(d => {
+    const isPending = !d.revoked && d.enroll_state === 'pending';
     let st = '<span class="pill ok">ATIVO</span>';
-    if (d.revoked) st = '<span class="pill err">REVOGADO</span>';
-    else if (d.paused) st = '<span class="pill warn">PAUSADO</span>';
+    if (d.revoked) {
+      const revLabel = d.enroll_state === 'expired' ? 'EXPIRADO' : (d.enroll_state === 'cancelled' || d.enroll_state === 'superseded' ? 'CANCELADO' : 'REVOGADO');
+      st = `<span class="pill err">${revLabel}</span>`;
+    } else if (isPending) {
+      st = '<span class="pill warn">PENDENTE</span>';
+    } else if (d.paused) {
+      st = '<span class="pill warn">PAUSADO</span>';
+    }
+    const pendExp = isPending && d.pending_expires_at ? `<div class="muted">Expira: ${esc(d.pending_expires_at)}</div>` : '';
     const cb = d.circuit_fails > 0 ? `<div class="muted" style="color:#f7dc6f">CB falhas: ${d.circuit_fails}</div>` : '';
     const trig = d.last_trigger_status ? `${esc(d.last_trigger_status)} (${esc(d.last_trigger_at || '-')})` : '-';
-    const actions = d.revoked ? '<span class="muted">Credenciais apagadas</span>' : `
+    const actions = d.revoked ? '<span class="muted">Credenciais apagadas</span>' : (isPending ? `
+      <div class="row" style="gap:6px">
+        <button class="danger" onclick="revokeDev('${esc(d.device_uid)}', '${esc(d.name)}')">Cancelar reserva</button>
+      </div>` : `
       <div class="row" style="gap:6px">
         <button onclick="triggerDev('${esc(d.device_uid)}')">Wake</button>
         <button class="warn" onclick="pauseDev('${esc(d.device_uid)}', ${!d.paused})">${d.paused ? 'Reativar' : 'Pausar'}</button>
@@ -352,10 +365,10 @@ function renderDevices(list) {
         ${d.circuit_fails > 0 ? `<button onclick="resetCB('${esc(d.device_uid)}')">Reset CB</button>` : ''}
         <button onclick="downloadBundle('${esc(d.device_uid)}')">.nxacs.json</button>
         <button class="danger" onclick="revokeDev('${esc(d.device_uid)}', '${esc(d.name)}')">Revogar</button>
-      </div>`;
+      </div>`);
     return `<tr>
       <td><strong>${esc(d.name)}</strong><div class="mono muted">${esc(d.device_uid)} · ${esc(d.fqdn)}</div></td>
-      <td>${st}${cb}</td>
+      <td>${st}${pendExp}${cb}</td>
       <td class="mono">${esc(d.mgmt_ip)} (xfrm${d.id})<div class="muted">LAN ${esc(d.router_lan_ip)}</div></td>
       <td class="mono"><div>SA: ${esc(d.last_sa_at || '-')}</div><div class="muted">${trig}</div></td>
       <td>${actions}</td>

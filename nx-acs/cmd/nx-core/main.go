@@ -23,7 +23,7 @@ import (
 	"nx-acs/pkg/pqc"
 )
 
-const coreVersion = "2.0.0-pqc"
+const coreVersion = "2.0.1-pqc"
 
 func envOr(k, def string) string {
 	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
@@ -351,6 +351,21 @@ func cmdServe(args []string) error {
 	sdNotify("READY=1")
 	startWatchdog(ctx.Done())
 
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				jctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				app.expirePendingAndSync(jctx)
+				cancel()
+			}
+		}
+	}()
+
 	select {
 	case <-ctx.Done():
 		log.Println("shutting down nx-core...")
@@ -429,6 +444,10 @@ func cmdDevice(args []string) error {
 			state := "ACTIVE"
 			if d.Revoked {
 				state = "REVOKED"
+			} else if d.EnrollState == "pending" {
+				state = "PENDING"
+			} else if d.Paused {
+				state = "PAUSED"
 			}
 			fmt.Printf("%-12s %-18s %-12s xfrm%-3d %-8s cb=%d sa=%-20s trig=%s (%s)\n",
 				d.UID, d.Name, d.MgmtIP, d.ID, state, d.CircuitFails, d.LastSAAt, d.LastTriggerStatus, d.LastTriggerAt)

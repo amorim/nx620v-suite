@@ -20,7 +20,7 @@ import (
 	"nx-acs/pkg/pqc"
 )
 
-const edgeVersion = "2.0.0-pqc"
+const edgeVersion = "2.0.1-pqc"
 
 func envOr(k, def string) string {
 	if v := strings.TrimSpace(os.Getenv(k)); v != "" {

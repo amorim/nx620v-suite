@@ -108,6 +108,23 @@ func (a *CoreApp) verifyEdge(h func(w http.ResponseWriter, r *http.Request, body
 	}
 }
 
+func (a *CoreApp) expirePendingAndSync(ctx context.Context) {
+	expired, err := a.store.ExpirePendingDevices()
+	if err != nil {
+		log.Printf("expirePendingDevices err: %v", err)
+		return
+	}
+	if len(expired) == 0 {
+		return
+	}
+	if a.edge != nil {
+		for _, uid := range expired {
+			_ = a.edge.TerminateSA(ctx, uid)
+		}
+	}
+	a.syncEdgeAsync()
+}
+
 func (a *CoreApp) syncEdgeAsync() {
 	if a.edge == nil {
 		return
@@ -140,6 +157,7 @@ func (a *CoreApp) InternalHandler() http.Handler {
 
 	// Stateless edge cold-start reconciliation
 	mux.HandleFunc("GET /core/peers", a.verifyEdge(func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		_, _ = a.store.ExpirePendingDevices()
 		peers, err := a.store.ActivePeerSpecs()
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"error": "peer list failed"})
@@ -160,6 +178,17 @@ func (a *CoreApp) InternalHandler() http.Handler {
 		if err != nil || dev.Revoked || dev.Paused {
 			writeJSON(w, 404, map[string]any{"error": "unknown, paused, or revoked peer"})
 			return
+		}
+		if dev.EnrollState == "pending" {
+			confirmedNow, cerr := a.store.ConfirmPendingDevice(dev.UID, "ipsec_sa_up")
+			if cerr != nil {
+				a.syncEdgeAsync()
+				writeJSON(w, 403, map[string]any{"error": cerr.Error()})
+				return
+			}
+			if confirmedNow {
+				a.syncEdgeAsync()
+			}
 		}
 		a.store.MarkSAUp(dev.UID)
 		a.store.AddAudit(dev.UID, "ipsec_sa_up", "ok", "remote_ip="+ev.RemoteIP)
@@ -189,6 +218,17 @@ func (a *CoreApp) InternalHandler() http.Handler {
 				a.store.AddAudit(dev.UID, "cwmp_auth_failed", "denied", "mgmt_ip="+ev.MgmtIP)
 				writeJSON(w, 401, map[string]any{"error": "invalid cwmp credentials"})
 				return
+			}
+		}
+		if dev.EnrollState == "pending" {
+			confirmedNow, cerr := a.store.ConfirmPendingDevice(dev.UID, "tr069_inform")
+			if cerr != nil {
+				a.syncEdgeAsync()
+				writeJSON(w, 403, map[string]any{"error": cerr.Error()})
+				return
+			}
+			if confirmedNow {
+				a.syncEdgeAsync()
 			}
 		}
 		if err := a.store.PinHardware(dev.UID, ev.OUI, ev.SerialNumber); err != nil {
@@ -223,7 +263,7 @@ func (a *CoreApp) InternalHandler() http.Handler {
 		})
 	}))
 
-	// PQC Sealed Enrollment (nx-edge passes opaque HPKE blob it cannot decrypt)
+	// PQC Sealed Enrollment Phase 1: create pending device WITHOUT consuming the invite or closing edge enroll window.
 	mux.HandleFunc("POST /core/enroll", a.verifyEdge(func(w http.ResponseWriter, r *http.Request, body []byte) {
 		var req pqc.EnrollSealedReq
 		if err := pqc.DecodeStrictJSON(bytes.NewReader(body), 8<<10, &req); err != nil {
@@ -248,29 +288,58 @@ func (a *CoreApp) InternalHandler() http.Handler {
 			writeJSON(w, 400, map[string]any{"error": "invalid enrollment payload: " + err.Error()})
 			return
 		}
-		if err := a.store.ConsumeInvite(p.InviteCode); err != nil {
-			writeJSON(w, 403, map[string]any{"error": err.Error()})
-			return
-		}
 		passBytes := []byte(p.SSHPass)
 		defer clear(passBytes)
 
-		dev, psk, cwmpPass, revokeToken, err := a.store.CreateDevice(p.Name, p.RouterLanIP, p.SSHUser, passBytes)
+		dev, psk, cwmpPass, revokeToken, superseded, err := a.store.ReserveInviteAndCreateDevice(p.InviteCode, p.Name, p.RouterLanIP, p.SSHUser, passBytes, PendingEnrollTTL)
 		if err != nil {
+			code := 400
+			if strings.Contains(err.Error(), "invite") {
+				code = 403
+			}
+			writeJSON(w, code, map[string]any{"error": err.Error()})
+			return
+		}
+		// Sync peer table to nx-edge immediately (keeping the invite window open until phase 2 confirm!)
+		if a.edge != nil {
+			for _, oldUID := range superseded {
+				_ = a.edge.TerminateSA(r.Context(), oldUID)
+			}
+			if peers, err := a.store.ActivePeerSpecs(); err == nil {
+				win := a.currentEnrollWindow()
+				_ = a.edge.SyncPeers(r.Context(), peers, &win)
+			}
+		}
+		bundle := a.signedBundle(dev, psk, cwmpPass, revokeToken)
+		writeJSON(w, 200, bundle)
+	}))
+
+	// PQC Sealed Enrollment Phase 2: router confirms local setup succeeded -> consume invite & close edge window if last.
+	mux.HandleFunc("POST /core/enroll/confirm", a.verifyEdge(func(w http.ResponseWriter, r *http.Request, body []byte) {
+		var req pqc.ConfirmEnrollReq
+		if err := pqc.DecodeStrictJSON(bytes.NewReader(body), 2<<10, &req); err != nil {
 			writeJSON(w, 400, map[string]any{"error": err.Error()})
 			return
 		}
-		// Immediately sync new peer & updated invite window to nx-edge so tunnel works right away
-		// and enroll port closes automatically if that was the last open invite!
-		if a.edge != nil {
+		dev, err := a.store.VerifyRevokeToken(req.DeviceUID, req.RevokeToken)
+		if err != nil {
+			writeJSON(w, 403, map[string]any{"error": err.Error()})
+			return
+		}
+		confirmedNow, err := a.store.ConfirmPendingDevice(dev.UID, "router_confirm")
+		if err != nil {
+			a.syncEdgeAsync()
+			writeJSON(w, 403, map[string]any{"error": err.Error()})
+			return
+		}
+		if a.edge != nil && confirmedNow {
 			if peers, err := a.store.ActivePeerSpecs(); err == nil {
 				win := a.currentEnrollWindow()
 				_ = a.edge.SyncPeers(r.Context(), peers, &win)
 			}
 			_, _ = a.syncEnrollWindow(r.Context())
 		}
-		bundle := a.signedBundle(dev, psk, cwmpPass, revokeToken)
-		writeJSON(w, 200, bundle)
+		writeJSON(w, 200, map[string]any{"ok": true, "uid": dev.UID, "confirmed": true})
 	}))
 
 	// Kill Switch: owner deletes their device + wipes encrypted credentials using revoke_token
@@ -345,12 +414,15 @@ func (a *CoreApp) AdminHandler() http.Handler {
 	})
 
 	mux.HandleFunc("GET /api/overview", auth(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = a.store.ExpirePendingDevices()
 		devs, _ := a.store.ListDevices(true)
-		var activeDev, pausedDev, revokedDev int
+		var activeDev, pendingDev, pausedDev, revokedDev int
 		for _, d := range devs {
 			switch {
 			case d.Revoked:
 				revokedDev++
+			case d.EnrollState == "pending":
+				pendingDev++
 			case d.Paused:
 				pausedDev++
 			default:
@@ -367,6 +439,7 @@ func (a *CoreApp) AdminHandler() http.Handler {
 		writeJSON(w, 200, map[string]any{
 			"version":          coreVersion,
 			"devices_active":   activeDev,
+			"devices_pending":  pendingDev,
 			"devices_paused":   pausedDev,
 			"devices_revoked":  revokedDev,
 			"enroll_window":    win,
@@ -380,6 +453,7 @@ func (a *CoreApp) AdminHandler() http.Handler {
 	}))
 
 	mux.HandleFunc("GET /api/devices", auth(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = a.store.ExpirePendingDevices()
 		devs, err := a.store.ListDevices(true)
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"error": err.Error()})

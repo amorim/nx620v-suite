@@ -108,13 +108,21 @@ func TestEdgeScopedDialAndFailoverAndRateLimit(t *testing.T) {
 		}
 	}
 
-	// Rate-limiter on public enrollment triggers 429 on 4th request
+	// Rate-limiter on public enrollment triggers 429 on 4th request, and /v1/enroll/confirm forwards cleanly
 	enrSrv := httptest.NewServer(edgeApp.PublicEnrollHandler())
 	defer enrSrv.Close()
-	for i := 0; i < 4; i++ {
+	respConf, err := enrSrv.Client().Post(enrSrv.URL+"/v1/enroll/confirm", "application/json", bytes.NewReader([]byte(`{"device_uid":"u1","revoke_token":"rvk_test"}`)))
+	if err != nil {
+		t.Fatalf("POST /v1/enroll/confirm err: %v", err)
+	}
+	respConf.Body.Close()
+	if respConf.StatusCode != 200 {
+		t.Fatalf("POST /v1/enroll/confirm got %d, want 200", respConf.StatusCode)
+	}
+	for i := 0; i < 3; i++ {
 		resp, _ := enrSrv.Client().Post(enrSrv.URL+"/v1/enroll", "application/json", bytes.NewReader([]byte(`{"sealed_b64":"x"}`)))
 		resp.Body.Close()
-		if i == 3 && resp.StatusCode != 429 {
+		if i == 2 && resp.StatusCode != 429 {
 			t.Fatalf("expected 429 on 4th request, got %d", resp.StatusCode)
 		}
 	}

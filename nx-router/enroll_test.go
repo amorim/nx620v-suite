@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -50,6 +51,7 @@ func TestACSTicketExtractAndHPKEEnrollAndKillSwitch(t *testing.T) {
 	}
 
 	var gotPass string
+	var gotConfirm bool
 	var gotRevoke bool
 	edgeSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -101,6 +103,9 @@ func TestACSTicketExtractAndHPKEEnrollAndKillSwitch(t *testing.T) {
 			bSig, _ := mldsaSK.Sign(nil, append([]byte("nx-acs-provision-bundle-v2\n"), unsigned...), nil)
 			bundle.SignatureB64 = base64.RawURLEncoding.EncodeToString(bSig)
 			_ = json.NewEncoder(w).Encode(bundle)
+		case "/v1/enroll/confirm":
+			gotConfirm = true
+			_, _ = w.Write([]byte(`{"ok":true,"confirmed":true}`))
 		case "/v1/revoke":
 			gotRevoke = true
 			_, _ = w.Write([]byte(`{"ok":true}`))
@@ -149,6 +154,9 @@ func TestACSTicketExtractAndHPKEEnrollAndKillSwitch(t *testing.T) {
 	}
 	if gotPass != "RouterPass123!" {
 		t.Fatalf("decrypted password mismatch: got %q", gotPass)
+	}
+	if !gotConfirm {
+		t.Fatal("expected phase-2 POST /v1/enroll/confirm after applyProvisionBundle")
 	}
 	if !srv.acsStatus().Enrolled || srv.acsStatus().DeviceUID != "aabbcc112233" {
 		t.Fatalf("unexpected acs status after enroll: %+v", srv.acsStatus())
@@ -337,5 +345,196 @@ func TestACSAutoReapplyOnBoot(t *testing.T) {
 	}
 	if s.fan.On() {
 		t.Fatal("expected fan NOT to auto-apply when auto_reapply_on_boot=false")
+	}
+}
+
+type failingDM struct {
+	failIPSecAdd bool
+	failPreflight error
+	calls        []string
+}
+
+func (d *failingDM) DM(oid, op string, f Fields) (M, error) {
+	d.calls = append(d.calls, oid+":"+op)
+	if d.failPreflight != nil {
+		return nil, d.failPreflight
+	}
+	if d.failIPSecAdd && oid == "DEV2_IPSEC_CFG" && op == "ao" {
+		// Simulates router returning !dmOK with err == nil and an explicit errorcode
+		return M{"success": false, "errorcode": float64(9003)}, nil
+	}
+	return M{"success": true, "data": []any{}}, nil
+}
+
+func (d *failingDM) Session(fn func(dmFunc)) { fn(d.DM) }
+
+func TestACSEnrollPreflightBlocksServerAndRollbackOnApplyFailure(t *testing.T) {
+	mldsaSK, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	hpkeSK, _ := hpke.MLKEM768X25519().GenerateKey()
+	hpkePub := hpkeSK.PublicKey().Bytes()
+	mldsaPub := mldsaSK.PublicKey().Bytes()
+	mldsaHash := sha256.Sum256(mldsaPub)
+	sig, _ := mldsaSK.Sign(nil, append([]byte("nx-acs-enroll-pubkey-v2\n"), hpkePub...), nil)
+
+	var serverHits int
+	var rollbackUID, rollbackTok string
+	edgeSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serverHits++
+		switch r.URL.Path {
+		case "/v1/enroll/pubkey":
+			_ = json.NewEncoder(w).Encode(acsEnrollPubKeyBundle{
+				Version:        2,
+				Suite:          "HPKE-MLKEM768X25519-HKDFSHA256-AES256GCM+MLDSA65",
+				HPKEPubKeyB64:  base64.RawURLEncoding.EncodeToString(hpkePub),
+				MLDSAPubKeyB64: base64.RawURLEncoding.EncodeToString(mldsaPub),
+				SignatureB64:   base64.RawURLEncoding.EncodeToString(sig),
+			})
+		case "/v1/enroll":
+			var bundle acsSignedBundleExact
+			bundle.SchemaVersion = 2
+			bundle.DeviceUID = "deadbeef0001"
+			bundle.Name = "RollbackRouter"
+			bundle.RevokeToken = "rvk_rollback_tok"
+			bundle.IPSec.RemoteGWAddress = "203.0.113.10"
+			bundle.IPSec.RemoteIPAddress = "10.210.0.9"
+			bundle.IPSec.PSK = "psk-256bit-value"
+			bundle.IPSec.Ph1MyId = "nx-deadbeef0001.nxacs.local"
+			bundle.CWMP.URL = "http://10.210.0.9:7547/tr069"
+			unsigned, _ := json.Marshal(bundle)
+			bSig, _ := mldsaSK.Sign(nil, append([]byte("nx-acs-provision-bundle-v2\n"), unsigned...), nil)
+			bundle.SignatureB64 = base64.RawURLEncoding.EncodeToString(bSig)
+			_ = json.NewEncoder(w).Encode(bundle)
+		case "/v1/revoke":
+			var req map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			rollbackUID = req["device_uid"]
+			rollbackTok = req["revoke_token"]
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer edgeSrv.Close()
+
+	certSum := sha256.Sum256(edgeSrv.Certificate().Raw)
+	rawT, _ := json.Marshal(acsInviteTicket{
+		V: 2, Code: "NXINV-PREFLIGHT", EnrollURL: edgeSrv.URL,
+		CertSHA256: hex.EncodeToString(certSum[:]), MLDSASHA256: hex.EncodeToString(mldsaHash[:]),
+		ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Label: "Casa",
+	})
+	ticket := acsTicketPrefix + base64.RawURLEncoding.EncodeToString(rawT)
+
+	// 1. Pre-flight rejects wrong password WITHOUT touching server or persisting admin_pass!
+	st1, _ := openStore(filepath.Join(t.TempDir(), "cfg1.json"))
+	srv1 := &Server{store: st1, api: &failingDM{failPreflight: errBadAdminPass}, clients: map[*client]bool{}}
+	rec1 := httptest.NewRecorder()
+	b1, _ := json.Marshal(M{"ticket": ticket, "name": "NX", "admin_pass": "WrongPass!"})
+	srv1.acsEnroll(rec1, httptest.NewRequest(http.MethodPost, "/api/acs/enroll", bytes.NewReader(b1)))
+	if rec1.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on bad admin password pre-flight, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+	if serverHits != 0 {
+		t.Fatalf("pre-flight failure must NOT contact remote server, got %d hits", serverHits)
+	}
+	if st1.Get().Pass != "" {
+		t.Fatalf("pre-flight failure must NOT save admin_pass, got %q", st1.Get().Pass)
+	}
+
+	// 2. applyProvisionBundle failure (!dmOK with err==nil) reports real errorcode=9003 (never <nil>) and rolls back server reservation!
+	st2, _ := openStore(filepath.Join(t.TempDir(), "cfg2.json"))
+	srv2 := &Server{store: st2, api: &failingDM{failIPSecAdd: true}, clients: map[*client]bool{}}
+	rec2 := httptest.NewRecorder()
+	b2, _ := json.Marshal(M{"ticket": ticket, "name": "NX", "admin_pass": "GoodPass!"})
+	srv2.acsEnroll(rec2, httptest.NewRequest(http.MethodPost, "/api/acs/enroll", bytes.NewReader(b2)))
+	if rec2.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on applyProvisionBundle failure, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	bodyStr := rec2.Body.String()
+	if !strings.Contains(bodyStr, "errorcode=9003") || strings.Contains(bodyStr, "<nil>") {
+		t.Fatalf("expected real errorcode=9003 without <nil>, got: %s", bodyStr)
+	}
+	if rollbackUID != "deadbeef0001" || rollbackTok != "rvk_rollback_tok" {
+		t.Fatalf("expected automatic rollback of pending reservation, got uid=%q tok=%q", rollbackUID, rollbackTok)
+	}
+	if srv2.acsStatus().Enrolled {
+		t.Fatal("router must NOT be marked enrolled after applyProvisionBundle failure")
+	}
+}
+
+func TestTPLinkForceLogoutOn415AndCleanLogout(t *testing.T) {
+	prevDigits := newDigits
+	newDigits = func() string { return "0123456789012345" }
+	defer func() { newDigits = prevDigits }()
+
+	f := &fakeRouterWeb{key: "0123456789012345", iv: "0123456789012345", pass: base64.StdEncoding.EncodeToString([]byte("GoodPass!"))}
+	sessionLocked := true
+	forceLogouts := 0
+	wrapped := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/superadmin":
+			if sessionLocked && r.Header.Get("Cookie") == "" {
+				w.WriteHeader(415)
+				_, _ = w.Write([]byte("Another user account has logged in"))
+				return
+			}
+		case "/cgi/getGDPRParm":
+			if sessionLocked {
+				w.WriteHeader(415)
+				_, _ = w.Write([]byte("Another user account has logged in"))
+				return
+			}
+		case "/cgi/getBusy":
+			_, _ = w.Write([]byte("var isLogined=0;\nvar isBusy=0;\n"))
+			return
+		case "/cgi/logout":
+			forceLogouts++
+			sessionLocked = false
+			w.WriteHeader(200)
+			return
+		}
+		f.ServeHTTP(w, r)
+	}))
+	defer wrapped.Close()
+	host := strings.TrimPrefix(wrapped.URL, "http://")
+
+	tp := NewTPLink(func() (string, string) { return host, "StoredWrongPass" })
+
+	// Normal (non-force) Session must still return errInUse without kicking the stock browser
+	var normalErr error
+	tp.Session(func(dm dmFunc) {
+		_, normalErr = dm("DEV2_IPSEC_CFG", "gl", Fields{{"stack", stack0}})
+	})
+	if !errors.Is(normalErr, errInUse) {
+		t.Fatalf("expected non-force session to return errInUse, got %v", normalErr)
+	}
+	if !sessionLocked {
+		t.Fatal("non-force session must NOT unlock stock web session")
+	}
+
+	// Enroll forced session with wrong override password -> unlocks stock session, rejects password with errBadAdminPass
+	var badPassErr error
+	tp.SessionWithOptions("WrongPass!", true, func(dm dmFunc) {
+		_, badPassErr = dm("DEV2_IPSEC_CFG", "gl", Fields{{"stack", stack0}})
+	})
+	if !errors.Is(badPassErr, errBadAdminPass) {
+		t.Fatalf("expected errBadAdminPass on wrong override password, got %v", badPassErr)
+	}
+	if forceLogouts == 0 {
+		t.Fatal("expected forced /cgi/logout call when HTTP 415 detected")
+	}
+
+	// Re-lock stock session and run forced session with correct password -> succeeds and calls clean /cgi/logout at end!
+	sessionLocked = true
+	prevLogouts := f.logouts
+	var okResp M
+	var okErr error
+	tp.SessionWithOptions("GoodPass!", true, func(dm dmFunc) {
+		okResp, okErr = dm("DEV2_IPSEC_CFG", "gl", Fields{{"stack", stack0}})
+	})
+	if okErr != nil || !dmOK(okResp) {
+		t.Fatalf("expected forced enroll session to succeed after clearing 415, got resp=%v err=%v", okResp, okErr)
+	}
+	if f.logouts != prevLogouts+1 {
+		t.Fatalf("expected clean GDPR /cgi/logout at end of forced session, got logouts=%d (prev=%d)", f.logouts, prevLogouts)
 	}
 }

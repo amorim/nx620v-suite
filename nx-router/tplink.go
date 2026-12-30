@@ -29,6 +29,12 @@ type DataModel interface {
 	Session(func(dm dmFunc)) // encerra a sessao web ao sair
 }
 
+// ForceDataModel estende DataModel permitindo testar uma senha especifica e forcar
+// logout de sessoes presas na interface web stock (usado no fluxo de enroll).
+type ForceDataModel interface {
+	SessionWithOptions(passOverride string, force bool, fn func(dm dmFunc))
+}
+
 type TPLink struct {
 	creds func() (host, pass string)
 	http  http.Client
@@ -142,81 +148,187 @@ func (c *TPLink) do(method, path, body string) (int, http.Header, string, error)
 }
 
 var (
-	reNN     = regexp.MustCompile(`var\s+nn\s*=\s*"([^"]+)"`)
-	reEE     = regexp.MustCompile(`var\s+ee\s*=\s*"([^"]+)"`)
-	reSeq    = regexp.MustCompile(`var\s+seq\s*=\s*"([^"]+)"`)
-	reToken  = regexp.MustCompile(`var\s+token\s*=\s*"([^"]+)"`)
-	errInUse = errors.New("Conflito de sessão web: há um navegador logado na página do roteador. Saia dela antes de executar esta ação.")
+	reNN            = regexp.MustCompile(`var\s+nn\s*=\s*"([^"]+)"`)
+	reEE            = regexp.MustCompile(`var\s+ee\s*=\s*"([^"]+)"`)
+	reSeq           = regexp.MustCompile(`var\s+seq\s*=\s*"([^"]+)"`)
+	reToken         = regexp.MustCompile(`var\s+token\s*=\s*"([^"]+)"`)
+	reBusy          = regexp.MustCompile(`var\s+isBusy\s*=\s*(\d+)`)
+	errInUse        = errors.New("Conflito de sessão web: há um navegador logado na página do roteador. Saia dela antes de executar esta ação.")
+	errBadAdminPass = errors.New("Senha de administrador (/superadmin) incorreta ou recusada pelo roteador.")
 )
 
 func inUse(page string) bool {
-	return strings.Contains(strings.ToLower(page), "user account has logged in")
+	low := strings.ToLower(page)
+	return strings.Contains(low, "user account has logged in") || strings.Contains(low, "another user has logged in")
+}
+
+func isSessionConflict(status int, body string) bool {
+	return status == 415 || inUse(body)
+}
+
+func (c *TPLink) waitNotBusy() {
+	for i := 0; i < 2; i++ {
+		st, _, raw, err := c.do("POST", "/cgi/getBusy", "")
+		if err != nil || st != 200 {
+			return
+		}
+		if find(reBusy, raw) != "1" {
+			return
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+}
+
+func (c *TPLink) tryForceLogout(host string) {
+	if c.cookie != "" && c.token != "" {
+		c.logout()
+	}
+	c.cookie, c.token = "", ""
+	for _, ref := range []string{"http://" + host + "/superadmin", "http://" + host + "/"} {
+		c.referer = ref
+		_, _, _, _ = c.do("POST", "/cgi/logout", "")
+	}
+	c.referer = "http://" + host + "/superadmin"
 }
 
 func (c *TPLink) login() error {
+	return c.loginWith("", false)
+}
+
+func (c *TPLink) loginWith(passOverride string, force bool) error {
 	host, pass := c.creds()
+	usingOverride := passOverride != ""
+	if usingOverride {
+		pass = passOverride
+	}
 	if pass == "" {
 		return bad("Defina a senha de administrador do roteador em Config. para usar esta função.")
 	}
-	if pass == c.badPass && time.Now().Before(c.badUntil) {
+	if !usingOverride && pass == c.badPass && time.Now().Before(c.badUntil) {
 		return c.badErr
 	}
-	c.host, c.cookie, c.token = host, "", ""
-	c.referer = "http://" + host + "/superadmin"
-	_, _, page, err := c.do("GET", "/superadmin", "")
-	if err != nil {
-		return fmt.Errorf("Página do roteador não respondeu: %w", err)
+
+	maxAttempts := 1
+	if force {
+		maxAttempts = 2
 	}
-	if inUse(page) {
-		return errInUse
-	}
-	st, _, parm, err := c.do("POST", "/cgi/getGDPRParm", "")
-	if err != nil || st != 200 {
-		return fmt.Errorf("getGDPRParm HTTP %d", st)
-	}
-	n, ok1 := new(big.Int).SetString(find(reNN, parm), 16)
-	e, ok2 := new(big.Int).SetString(find(reEE, parm), 16)
-	seq, err := strconv.Atoi(find(reSeq, parm))
-	if !ok1 || !ok2 || err != nil || n.Sign() <= 0 {
-		return errors.New("Parâmetros GDPR não encontrados")
-	}
-	h := md5.Sum([]byte(adminUser + pass))
-	c.crypt = gdprCrypt{n: n, e: e, seq: seq, key: newDigits(), iv: newDigits(), hash: hex.EncodeToString(h[:])}
-	var o strings.Builder
-	pyJSON(&o, loginPayload(pass))
-	st, hdr, reply, err := c.do("POST", "/cgi_gdpr?9", c.crypt.encrypt(o.String(), true))
-	if err != nil {
-		return fmt.Errorf("Login no roteador falhou: %w", err)
-	}
-	if inUse(reply) {
-		return errInUse
-	}
-	for _, v := range hdr.Values("Set-Cookie") {
-		if strings.Contains(v, "JSESSIONID=") && !strings.Contains(strings.ToLower(v), "deleted") {
-			c.cookie, _, _ = strings.Cut(v, ";")
-			break
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			c.tryForceLogout(host)
+			time.Sleep(350 * time.Millisecond)
 		}
-	}
-	if st != 200 || c.cookie == "" {
-		c.cookie = ""
-		c.badErr = fmt.Errorf("O roteador recusou o login de administrador (HTTP %d). Confira a senha em Config.; nova tentativa em 1 minuto.", st)
-		c.badPass, c.badUntil = pass, time.Now().Add(time.Minute)
-		return c.badErr
-	}
-	c.badPass = ""
-	_, _, home, err := c.do("GET", "/superadmin", "")
-	if err == nil && inUse(home) {
-		err = errInUse
-	}
-	if c.token = find(reToken, home); c.token == "" {
-		c.cookie = ""
-		if err == nil {
-			err = errors.New("TokenID não encontrado após o login")
+		c.host, c.cookie, c.token = host, "", ""
+		c.referer = "http://" + host + "/superadmin"
+
+		stPage, _, page, err := c.do("GET", "/superadmin", "")
+		if err != nil {
+			return fmt.Errorf("Página do roteador não respondeu: %w", err)
 		}
-		return err
+		if isSessionConflict(stPage, page) {
+			if !force {
+				return errInUse
+			}
+			c.tryForceLogout(host)
+			c.waitNotBusy()
+		}
+
+		st, _, parm, err := c.do("POST", "/cgi/getGDPRParm", "")
+		if err != nil {
+			return fmt.Errorf("Falha ao consultar getGDPRParm: %w", err)
+		}
+		if isSessionConflict(st, parm) {
+			if !force {
+				return errInUse
+			}
+			c.tryForceLogout(host)
+			c.waitNotBusy()
+			st, _, parm, err = c.do("POST", "/cgi/getGDPRParm", "")
+			if err != nil {
+				return fmt.Errorf("Falha ao consultar getGDPRParm: %w", err)
+			}
+			if isSessionConflict(st, parm) {
+				// Alguns firmwares BBA 3.0 retornam 415 com Referer /superadmin enquanto / esta ativo;
+				// tenta obter os parametros RSA via Referer / para enviar o login admin que derruba a sessao.
+				c.referer = "http://" + host + "/"
+				st, _, parm, err = c.do("POST", "/cgi/getGDPRParm", "")
+				c.referer = "http://" + host + "/superadmin"
+				if err != nil {
+					return fmt.Errorf("Falha ao consultar getGDPRParm: %w", err)
+				}
+			}
+			if isSessionConflict(st, parm) {
+				if attempt+1 < maxAttempts {
+					continue
+				}
+				return errInUse
+			}
+		}
+		if st != 200 {
+			return fmt.Errorf("getGDPRParm HTTP %d", st)
+		}
+
+		n, ok1 := new(big.Int).SetString(find(reNN, parm), 16)
+		e, ok2 := new(big.Int).SetString(find(reEE, parm), 16)
+		seq, err := strconv.Atoi(find(reSeq, parm))
+		if !ok1 || !ok2 || err != nil || n.Sign() <= 0 {
+			return errors.New("Parâmetros GDPR não encontrados")
+		}
+		if force {
+			c.waitNotBusy()
+		}
+		h := md5.Sum([]byte(adminUser + pass))
+		c.crypt = gdprCrypt{n: n, e: e, seq: seq, key: newDigits(), iv: newDigits(), hash: hex.EncodeToString(h[:])}
+		var o strings.Builder
+		pyJSON(&o, loginPayload(pass))
+		st, hdr, reply, err := c.do("POST", "/cgi_gdpr?9", c.crypt.encrypt(o.String(), true))
+		if err != nil {
+			return fmt.Errorf("Login no roteador falhou: %w", err)
+		}
+		if isSessionConflict(st, reply) {
+			if force && attempt+1 < maxAttempts {
+				continue
+			}
+			return errInUse
+		}
+		for _, v := range hdr.Values("Set-Cookie") {
+			if strings.Contains(v, "JSESSIONID=") && !strings.Contains(strings.ToLower(v), "deleted") {
+				c.cookie, _, _ = strings.Cut(v, ";")
+				break
+			}
+		}
+		if st != 200 || c.cookie == "" {
+			c.cookie = ""
+			authErr := fmt.Errorf("%w (HTTP %d)", errBadAdminPass, st)
+			if !usingOverride {
+				c.badErr = fmt.Errorf("O roteador recusou o login de administrador (HTTP %d). Confira a senha em Config.; nova tentativa em 1 minuto.", st)
+				c.badPass, c.badUntil = pass, time.Now().Add(time.Minute)
+				return c.badErr
+			}
+			return authErr
+		}
+		if !usingOverride {
+			c.badPass = ""
+		}
+		stHome, _, home, err := c.do("GET", "/superadmin", "")
+		if err == nil && isSessionConflict(stHome, home) {
+			c.cookie = ""
+			if force && attempt+1 < maxAttempts {
+				continue
+			}
+			return errInUse
+		}
+		if c.token = find(reToken, home); c.token == "" {
+			c.cookie = ""
+			if err == nil {
+				err = errors.New("TokenID não encontrado após o login")
+			}
+			return err
+		}
+		c.referer = "http://" + host + "/"
+		return nil
 	}
-	c.referer = "http://" + host + "/"
-	return nil
+	return errInUse
 }
 
 func loginPayload(pass string) Fields {
@@ -278,6 +390,10 @@ func pyNumText(v any) string {
 }
 
 func (c *TPLink) dm(oid, op string, f Fields) (M, error) {
+	return c.dmWith("", false, oid, op, f)
+}
+
+func (c *TPLink) dmWith(passOverride string, force bool, oid, op string, f Fields) (M, error) {
 	op = strings.ToLower(strings.TrimSpace(or(op, "go")))
 	switch op {
 	case "go", "gl", "so", "ao", "do", "act", "cgi":
@@ -287,7 +403,7 @@ func (c *TPLink) dm(oid, op string, f Fields) (M, error) {
 	read := op == "go" || op == "gl"
 	for retry := true; ; retry = false {
 		if c.cookie == "" || c.token == "" {
-			if err := c.login(); err != nil {
+			if err := c.loginWith(passOverride, force); err != nil {
 				return nil, err
 			}
 		}
@@ -300,7 +416,7 @@ func (c *TPLink) dm(oid, op string, f Fields) (M, error) {
 			}
 			return nil, fmt.Errorf("Conexão perdida em %s (%s): %w", oid, op, err)
 		}
-		if (st == 401 || st == 403 || st == 406) && retry {
+		if (st == 401 || st == 403 || st == 406 || (force && st == 415)) && retry {
 			c.cookie, c.token = "", ""
 			continue
 		}
@@ -330,6 +446,18 @@ func (c *TPLink) Session(f func(dmFunc)) {
 	defer c.mu.Unlock()
 	defer c.logout()
 	f(c.dm)
+}
+
+func (c *TPLink) SessionWithOptions(passOverride string, force bool, f func(dmFunc)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if passOverride != "" {
+		c.cookie, c.token = "", ""
+	}
+	defer c.logout()
+	f(func(oid, op string, fl Fields) (M, error) {
+		return c.dmWith(passOverride, force, oid, op, fl)
+	})
 }
 
 func (c *TPLink) DM(oid, op string, f Fields) (out M, err error) {

@@ -130,6 +130,13 @@ type RevokeReq struct {
 	RevokeToken string `json:"revoke_token"`
 }
 
+// ConfirmEnrollReq finalizes a pending enrollment after the router verifies and applies
+// its local IPSec/TR-069 configuration, consuming the invite and closing the edge window.
+type ConfirmEnrollReq struct {
+	DeviceUID   string `json:"device_uid"`
+	RevokeToken string `json:"revoke_token"`
+}
+
 // UpdateLanIPReq lets an enrolled router self-repair its LAN IP over its IPSec tunnel
 // when the owner changes the local subnet/IP, authenticated with its revoke_token.
 type UpdateLanIPReq struct {

@@ -27,7 +27,7 @@ import (
 	"nx-acs/pkg/pqc"
 )
 
-const adminVersion = "2.0.0-pqc"
+const adminVersion = "2.0.1-pqc"
 
 //go:embed ui.html
 var uiFS embed.FS

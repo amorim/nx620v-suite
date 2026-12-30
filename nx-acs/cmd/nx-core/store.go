@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -16,7 +17,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const MaxActiveDevices = 500
+const (
+	MaxActiveDevices = 500
+	PendingEnrollTTL = 15 * time.Minute
+)
 
 type Device struct {
 	ID                int64  `json:"id"`
@@ -37,6 +41,9 @@ type Device struct {
 	CircuitOpenUntil  string `json:"circuit_open_until"`
 	Paused            bool   `json:"paused"`
 	Revoked           bool   `json:"revoked"`
+	EnrollState       string `json:"enroll_state"`
+	InviteID          int64  `json:"invite_id,omitempty"`
+	PendingExpiresAt  string `json:"pending_expires_at,omitempty"`
 	CreatedAt         string `json:"created_at"`
 	LastInformAt      string `json:"last_inform_at"`
 	LastSAAt          string `json:"last_sa_at"`
@@ -57,14 +64,15 @@ type AuditEntry struct {
 }
 
 type Invite struct {
-	ID        int64  `json:"id"`
-	Label     string `json:"label"`
-	MaxUses   int    `json:"max_uses"`
-	UsedCount int    `json:"used_count"`
-	Revoked   bool   `json:"revoked"`
-	Active    bool   `json:"active"`
-	ExpiresAt string `json:"expires_at"`
-	CreatedAt string `json:"created_at"`
+	ID           int64  `json:"id"`
+	Label        string `json:"label"`
+	MaxUses      int    `json:"max_uses"`
+	UsedCount    int    `json:"used_count"`
+	PendingCount int    `json:"pending_count"`
+	Revoked      bool   `json:"revoked"`
+	Active       bool   `json:"active"`
+	ExpiresAt    string `json:"expires_at"`
+	CreatedAt    string `json:"created_at"`
 }
 
 type Store struct {
@@ -143,6 +151,9 @@ CREATE TABLE IF NOT EXISTS devices (
 	circuit_open_until  TEXT NOT NULL DEFAULT '',
 	paused              INTEGER NOT NULL DEFAULT 0,
 	revoked             INTEGER NOT NULL DEFAULT 0,
+	enroll_state        TEXT NOT NULL DEFAULT 'confirmed',
+	invite_id           INTEGER NOT NULL DEFAULT 0,
+	pending_expires_at  TEXT NOT NULL DEFAULT '',
 	created_at          TEXT NOT NULL,
 	last_inform_at      TEXT NOT NULL DEFAULT '',
 	last_sa_at          TEXT NOT NULL DEFAULT '',
@@ -175,8 +186,11 @@ CREATE INDEX IF NOT EXISTS idx_audit_uid_ts ON audit_log(device_uid, id DESC);
 	var err error
 	for attempt := 0; attempt < 6; attempt++ {
 		if _, err = s.db.Exec(schema); err == nil {
-			// Idempotent column upgrades for existing SQLite databases
+			// Idempotent additive column upgrades for zero-downtime rolling updates across nx-core replicas
 			_, _ = s.db.Exec(`ALTER TABLE devices ADD COLUMN paused INTEGER NOT NULL DEFAULT 0`)
+			_, _ = s.db.Exec(`ALTER TABLE devices ADD COLUMN enroll_state TEXT NOT NULL DEFAULT 'confirmed'`)
+			_, _ = s.db.Exec(`ALTER TABLE devices ADD COLUMN invite_id INTEGER NOT NULL DEFAULT 0`)
+			_, _ = s.db.Exec(`ALTER TABLE devices ADD COLUMN pending_expires_at TEXT NOT NULL DEFAULT ''`)
 			_, _ = s.db.Exec(`ALTER TABLE invites ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0`)
 			return nil
 		}
@@ -285,7 +299,305 @@ func (s *Store) CreateDevice(name, routerLanIP, sshUser string, sshPass []byte) 
 	return dev, psk, cwmpPass, revokeToken, err
 }
 
-const deviceCols = `id, name, device_uid, fqdn, mgmt_ip, router_lan_ip, oui, serial_number, ipsec_psk_enc, cwmp_user, cwmp_pass_enc, ssh_user, ssh_pass_enc, revoke_token_hash, circuit_fails, circuit_open_until, paused, revoked, created_at, last_inform_at, last_sa_at, last_trigger_at, last_trigger_status, last_trigger_detail`
+func (s *Store) withImmediateTx(fn func(ctx context.Context, conn *sql.Conn) error) error {
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	if err := fn(ctx, conn); err != nil {
+		_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+		return err
+	}
+	return nil
+}
+
+// ExpirePendingDevices revokes and wipes any unconfirmed pending enrollments past their TTL,
+// freeing their invite slots for retry without ever incrementing invites.used_count.
+func (s *Store) ExpirePendingDevices() ([]string, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	var expired []string
+	err := s.withImmediateTx(func(ctx context.Context, conn *sql.Conn) error {
+		rows, err := conn.QueryContext(ctx,
+			`SELECT device_uid FROM devices WHERE revoked = 0 AND enroll_state = 'pending' AND pending_expires_at != '' AND pending_expires_at <= ?`,
+			now,
+		)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var uid string
+			if err := rows.Scan(&uid); err != nil {
+				rows.Close()
+				return err
+			}
+			expired = append(expired, uid)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if len(expired) == 0 {
+			return nil
+		}
+		_, err = conn.ExecContext(ctx,
+			`UPDATE devices SET revoked = 1, paused = 0, ssh_pass_enc = '', revoke_token_hash = '', enroll_state = 'expired', pending_expires_at = '' WHERE revoked = 0 AND enroll_state = 'pending' AND pending_expires_at != '' AND pending_expires_at <= ?`,
+			now,
+		)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, uid := range expired {
+		s.AddAudit(uid, "enroll_pending_expired", "ok", "pending enrollment TTL expired without confirmation")
+	}
+	return expired, nil
+}
+
+// ReserveInviteAndCreateDevice implements phase 1 of the 2-phase enrollment flow:
+// validates the invite WITHOUT incrementing used_count, supersedes any stale unconfirmed
+// pending reservation occupying the invite's capacity, and creates the device in state 'pending'.
+func (s *Store) ReserveInviteAndCreateDevice(code, name, routerLanIP, sshUser string, sshPass []byte, pendingTTL time.Duration) (*Device, string, string, string, []string, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return nil, "", "", "", nil, errors.New("invite_code is required")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 64 {
+		return nil, "", "", "", nil, errors.New("device name must be 1..64 chars")
+	}
+	routerLanIP = strings.TrimSpace(routerLanIP)
+	if routerLanIP == "" {
+		routerLanIP = "192.168.1.1"
+	}
+	if ip := net.ParseIP(routerLanIP); ip == nil || ip.To4() == nil || !ip.IsPrivate() {
+		return nil, "", "", "", nil, fmt.Errorf("router_lan_ip must be a private IPv4 address: %q", routerLanIP)
+	}
+	sshUser = strings.TrimSpace(sshUser)
+	if sshUser == "" {
+		sshUser = "admin"
+	}
+	if len(sshPass) == 0 || len(sshPass) > 128 {
+		return nil, "", "", "", nil, errors.New("ssh_pass must be 1..128 bytes")
+	}
+	if pendingTTL <= 0 {
+		pendingTTL = PendingEnrollTTL
+	}
+
+	_, _ = s.ExpirePendingDevices()
+
+	uid := pqc.RandomHex(6)
+	domain := sanitizePeerDomain(s.peerDomain)
+	fqdn := fmt.Sprintf("nx-%s.%s", uid, domain)
+	psk := pqc.RandomToken(32)
+	cwmpUser := "nx-" + uid
+	cwmpPass := pqc.RandomToken(24)
+	revokeToken := "rvk_" + pqc.RandomToken(24)
+	revokeHash := pqc.SHA3Hex([]byte(revokeToken))
+
+	pskEnc, err := s.vault.SealSecret([]byte(psk), aadFor(uid, fqdn, "psk"))
+	if err != nil {
+		return nil, "", "", "", nil, err
+	}
+	cwmpEnc, err := s.vault.SealSecret([]byte(cwmpPass), aadFor(uid, fqdn, "cwmp"))
+	if err != nil {
+		return nil, "", "", "", nil, err
+	}
+	sshEnc, err := s.vault.SealSecret(sshPass, aadFor(uid, fqdn, "ssh"))
+	if err != nil {
+		return nil, "", "", "", nil, err
+	}
+
+	codeHash := pqc.SHA3Hex([]byte(code))
+	nowT := time.Now().UTC()
+	now := nowT.Format(time.RFC3339)
+	pendingExp := nowT.Add(pendingTTL).Format(time.RFC3339)
+
+	var invID int64
+	var mgmtIP string
+	var superseded []string
+	var inviteDenied bool
+
+	err = s.withImmediateTx(func(ctx context.Context, conn *sql.Conn) error {
+		var maxUses, usedCount int
+		err := conn.QueryRowContext(ctx,
+			`SELECT id, max_uses, used_count FROM invites WHERE code_hash = ? AND revoked = 0 AND used_count < max_uses AND expires_at > ?`,
+			codeHash, now,
+		).Scan(&invID, &maxUses, &usedCount)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				inviteDenied = true
+				return errors.New("invalid, expired, or already-used invite code")
+			}
+			return err
+		}
+
+		// Supersede oldest unconfirmed pending reservation(s) if this invite's remaining
+		// slots are currently occupied by unconfirmed attempts (e.g. network drop before rollback).
+		rows, err := conn.QueryContext(ctx,
+			`SELECT device_uid FROM devices WHERE invite_id = ? AND revoked = 0 AND enroll_state = 'pending' ORDER BY id ASC`,
+			invID,
+		)
+		if err != nil {
+			return err
+		}
+		var existingPending []string
+		for rows.Next() {
+			var puid string
+			if err := rows.Scan(&puid); err != nil {
+				rows.Close()
+				return err
+			}
+			existingPending = append(existingPending, puid)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if need := (usedCount + len(existingPending) + 1) - maxUses; need > 0 {
+			if need > len(existingPending) {
+				need = len(existingPending)
+			}
+			for _, oldUID := range existingPending[:need] {
+				if _, err := conn.ExecContext(ctx,
+					`UPDATE devices SET revoked = 1, paused = 0, ssh_pass_enc = '', revoke_token_hash = '', enroll_state = 'superseded', pending_expires_at = '' WHERE device_uid = ? AND revoked = 0 AND enroll_state = 'pending'`,
+					oldUID,
+				); err != nil {
+					return err
+				}
+				superseded = append(superseded, oldUID)
+			}
+		}
+
+		var activeCnt int
+		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM devices WHERE revoked = 0`).Scan(&activeCnt); err == nil && activeCnt >= MaxActiveDevices {
+			return errors.New("maximum active device quota reached")
+		}
+
+		res, err := conn.ExecContext(ctx,
+			`INSERT INTO devices (name, device_uid, fqdn, mgmt_ip, router_lan_ip, ipsec_psk_enc, cwmp_user, cwmp_pass_enc, ssh_user, ssh_pass_enc, revoke_token_hash, enroll_state, invite_id, pending_expires_at, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+			name, uid, fqdn, "pending-"+uid, routerLanIP, pskEnc, cwmpUser, cwmpEnc, sshUser, sshEnc, revokeHash, invID, pendingExp, now,
+		)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		mgmtIP, err = allocMgmtIP(id)
+		if err != nil {
+			return err
+		}
+		_, err = conn.ExecContext(ctx, `UPDATE devices SET mgmt_ip = ? WHERE id = ?`, mgmtIP, id)
+		return err
+	})
+	if err != nil {
+		if inviteDenied {
+			s.AddAudit("system", "invite_rejected", "denied", "invalid, expired, or exhausted invite code")
+		}
+		return nil, "", "", "", nil, err
+	}
+	for _, oldUID := range superseded {
+		s.AddAudit(oldUID, "enroll_pending_superseded", "ok", fmt.Sprintf("replaced_by=%s invite_id=%d", uid, invID))
+	}
+	s.AddAudit(uid, "device_pending_created", "ok", fmt.Sprintf("name=%s mgmt_ip=%s lan_ip=%s invite_id=%d expires_at=%s", name, mgmtIP, routerLanIP, invID, pendingExp))
+	dev, err := s.GetByUID(uid)
+	return dev, psk, cwmpPass, revokeToken, superseded, err
+}
+
+// ConfirmPendingDevice implements phase 2 of the 2-phase enrollment flow:
+// transitions a pending device to 'confirmed' and atomically increments invites.used_count.
+// Safe and idempotent across repeated calls (explicit confirm + sa-up/inform fallback).
+func (s *Store) ConfirmPendingDevice(uid, source string) (bool, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	var confirmedNow bool
+	var invID int64
+	var expiredNow bool
+	var inviteInvalid bool
+
+	err := s.withImmediateTx(func(ctx context.Context, conn *sql.Conn) error {
+		var state, pendingExp string
+		var revoked int
+		err := conn.QueryRowContext(ctx,
+			`SELECT enroll_state, invite_id, pending_expires_at, revoked FROM devices WHERE device_uid = ?`,
+			uid,
+		).Scan(&state, &invID, &pendingExp, &revoked)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return errors.New("device not found")
+			}
+			return err
+		}
+		if revoked != 0 {
+			return errors.New("device is revoked")
+		}
+		if state == "confirmed" || state == "" {
+			return nil
+		}
+		if pendingExp != "" && pendingExp <= now {
+			_, _ = conn.ExecContext(ctx,
+				`UPDATE devices SET revoked = 1, paused = 0, ssh_pass_enc = '', revoke_token_hash = '', enroll_state = 'expired', pending_expires_at = '' WHERE device_uid = ?`,
+				uid,
+			)
+			expiredNow = true
+			return nil
+		}
+		if invID > 0 {
+			res, err := conn.ExecContext(ctx,
+				`UPDATE invites SET used_count = used_count + 1 WHERE id = ? AND revoked = 0 AND used_count < max_uses`,
+				invID,
+			)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				_, _ = conn.ExecContext(ctx,
+					`UPDATE devices SET revoked = 1, paused = 0, ssh_pass_enc = '', revoke_token_hash = '', enroll_state = 'cancelled', pending_expires_at = '' WHERE device_uid = ?`,
+					uid,
+				)
+				inviteInvalid = true
+				return nil
+			}
+		}
+		if _, err := conn.ExecContext(ctx,
+			`UPDATE devices SET enroll_state = 'confirmed', pending_expires_at = '' WHERE device_uid = ? AND revoked = 0`,
+			uid,
+		); err != nil {
+			return err
+		}
+		confirmedNow = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if expiredNow {
+		s.AddAudit(uid, "enroll_pending_expired", "denied", "confirmation arrived after pending TTL")
+		return false, errors.New("pending enrollment expired")
+	}
+	if inviteInvalid {
+		s.AddAudit(uid, "enroll_confirm_rejected", "denied", fmt.Sprintf("invite_id=%d revoked or exhausted", invID))
+		return false, errors.New("invite is no longer valid")
+	}
+	if confirmedNow {
+		s.AddAudit(uid, "enroll_confirmed", "ok", fmt.Sprintf("source=%s invite_id=%d", source, invID))
+	}
+	return confirmedNow, nil
+}
+
+const deviceCols = `id, name, device_uid, fqdn, mgmt_ip, router_lan_ip, oui, serial_number, ipsec_psk_enc, cwmp_user, cwmp_pass_enc, ssh_user, ssh_pass_enc, revoke_token_hash, circuit_fails, circuit_open_until, paused, revoked, enroll_state, invite_id, pending_expires_at, created_at, last_inform_at, last_sa_at, last_trigger_at, last_trigger_status, last_trigger_detail`
 
 func scanDevice(row interface{ Scan(dest ...any) error }) (*Device, error) {
 	var d Device
@@ -294,7 +606,8 @@ func scanDevice(row interface{ Scan(dest ...any) error }) (*Device, error) {
 		&d.ID, &d.Name, &d.UID, &d.FQDN, &d.MgmtIP, &d.RouterLanIP,
 		&d.OUI, &d.SerialNumber, &d.IPSecPSK, &d.CWMPUser, &d.CWMPPass,
 		&d.SSHUser, &d.SSHPassEnc, &d.RevokeTokenHash,
-		&d.CircuitFails, &d.CircuitOpenUntil, &paused, &rev, &d.CreatedAt,
+		&d.CircuitFails, &d.CircuitOpenUntil, &paused, &rev,
+		&d.EnrollState, &d.InviteID, &d.PendingExpiresAt, &d.CreatedAt,
 		&d.LastInformAt, &d.LastSAAt, &d.LastTriggerAt, &d.LastTriggerStatus, &d.LastTriggerDetail,
 	)
 	if err != nil {
@@ -302,6 +615,9 @@ func scanDevice(row interface{ Scan(dest ...any) error }) (*Device, error) {
 	}
 	d.Paused = paused != 0
 	d.Revoked = rev != 0
+	if d.EnrollState == "" {
+		d.EnrollState = "confirmed"
+	}
 	return &d, nil
 }
 
@@ -415,7 +731,10 @@ func (s *Store) SetSSHPassword(uid, sshUser string, sshPass []byte) error {
 
 // RevokeAndWipe permanently revokes a device and cryptographically erases its encrypted SSH secret.
 func (s *Store) RevokeAndWipe(uid, reason string) error {
-	res, err := s.db.Exec(`UPDATE devices SET revoked = 1, paused = 0, ssh_pass_enc = '', revoke_token_hash = '' WHERE device_uid = ?`, uid)
+	res, err := s.db.Exec(
+		`UPDATE devices SET revoked = 1, paused = 0, ssh_pass_enc = '', revoke_token_hash = '', pending_expires_at = '', enroll_state = CASE WHEN enroll_state = 'pending' THEN 'cancelled' ELSE enroll_state END WHERE device_uid = ?`,
+		uid,
+	)
 	if err != nil {
 		return err
 	}
@@ -525,6 +844,18 @@ func (s *Store) CreateInvite(label string, maxUses int, ttl time.Duration) (stri
 }
 
 func (s *Store) ListInvites() ([]*Invite, error) {
+	_, _ = s.ExpirePendingDevices()
+	pendingByInv := map[int64]int{}
+	if prows, perr := s.db.Query(`SELECT invite_id, COUNT(*) FROM devices WHERE revoked = 0 AND enroll_state = 'pending' AND invite_id > 0 GROUP BY invite_id`); perr == nil {
+		for prows.Next() {
+			var iid int64
+			var cnt int
+			if prows.Scan(&iid, &cnt) == nil {
+				pendingByInv[iid] = cnt
+			}
+		}
+		prows.Close()
+	}
 	rows, err := s.db.Query(`SELECT id, label, max_uses, used_count, revoked, expires_at, created_at FROM invites ORDER BY id DESC LIMIT 100`)
 	if err != nil {
 		return nil, err
@@ -539,6 +870,7 @@ func (s *Store) ListInvites() ([]*Invite, error) {
 			return nil, err
 		}
 		inv.Revoked = rev != 0
+		inv.PendingCount = pendingByInv[inv.ID]
 		inv.Active = !inv.Revoked && inv.UsedCount < inv.MaxUses && inv.ExpiresAt > nowStr
 		out = append(out, &inv)
 	}
@@ -594,6 +926,7 @@ func (s *Store) PurgeInactiveInvites() (int64, error) {
 // ActiveInviteWindow returns whether nx-edge should keep its invite-gated TLS enroll port open,
 // plus the furthest expiration timestamp across all currently usable invites.
 func (s *Store) ActiveInviteWindow() (active bool, latestExpiry time.Time, count int, err error) {
+	_, _ = s.ExpirePendingDevices()
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	rows, err := s.db.Query(`SELECT expires_at FROM invites WHERE revoked = 0 AND used_count < max_uses AND expires_at > ?`, nowStr)
 	if err != nil {

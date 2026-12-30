@@ -329,3 +329,36 @@ Para administrar dispositivos, pausar/reativar acessos, verificar a cadeia `SHA3
 3. Instale `nx-acs/deploy/nx-admin.service`, libere `7560/tcp` no firewall **exclusivamente para o seu peer WireGuard pessoal** (ex.: `10.14.0.2/32`, bloqueando `10.14.0.10` / `nx-edge`) e acesse `http://10.14.0.1:7560` com o túnel WireGuard ativo.
 4. Ao clicar em **Gerar Convite**, o `nx-admin` abre automaticamente a janela TLS 1.3 no `nx-edge` e exibe o link universal clicável (`https://<usuario>.github.io/nx620v-suite/enroll/#t=nxinv1....` — clicável no WhatsApp/Telegram com o ticket mantido 100% local no fragmento `#t=`), o link direto LAN (`/enroll?t=...`), o link direto do App Android (`nx620v://enroll?t=...`) e o token compacto com pinagem dupla (`cert_sha256` + `mldsa_sha256`). Quando o convidado abre conectado à LAN do NX620v dele, a suíte embarcada cifra a senha Superadmin localmente com HPKE pós-quântico, aplica IPSec/TR-069 e salva o *Kill Switch*. Assim que o convite é usado ou expira, a porta `8443` fecha automaticamente de volta para Black-Hole (0 bytes).
 5. **Auto-reparo de mudança de IP LAN:** se o proprietário alterar o IP LAN do NX620v depois do cadastro, o `nx-router` detecta a mudança em `br0` e sincroniza automaticamente `nx-core`, `nx-edge` e `DEV2_IPSEC_CFG` via `POST /v1/update-lan-ip` pelo próprio túnel IPSec (`:7547`), mantendo a porta `8443` fechada.
+
+---
+
+## 10. Atualização sem Downtime (Rolling Update nas 2 Instâncias)
+
+As migrações SQLite do `nx-core` são estritamente aditivas (`ALTER TABLE ... DEFAULT ...`), permitindo atualizar as réplicas ativo-ativo **uma por vez** sem derrubar o serviço nem perder eventos de boot:
+
+1. **Instância `nx-core` — troca atômica do binário e restart alternado (`nx-core@1` → `nx-core@2`):**
+   ```sh
+   sudo install -m 0755 nx-core-linux-arm64 /usr/local/bin/nx-core.new
+   sudo mv -f /usr/local/bin/nx-core.new /usr/local/bin/nx-core
+
+   # Reinicia réplica 1 enquanto réplica 2 continua atendendo o nx-edge e nx-admin
+   sudo systemctl restart nx-core@1
+   curl -fsS http://127.0.0.1:7558/healthz
+
+   # Somente após réplica 1 saudável, reinicia réplica 2
+   sudo systemctl restart nx-core@2
+   curl -fsS http://127.0.0.1:7559/healthz
+   ```
+2. **Painel `nx-admin` (na mesma instância `nx-core`):**
+   ```sh
+   sudo install -m 0755 nx-admin-linux-arm64 /usr/local/bin/nx-admin.new
+   sudo mv -f /usr/local/bin/nx-admin.new /usr/local/bin/nx-admin
+   sudo systemctl restart nx-admin
+   ```
+3. **Instância `nx-edge` (DMZ):** o `strongSwan` continua ativo com as SAs IPSec intactas durante o restart rápido (< 1 s) do binário `nx-edge`, que reconcilia peers e janela de convite automaticamente ao subir:
+   ```sh
+   sudo install -m 0755 nx-edge-linux-amd64 /usr/local/bin/nx-edge.new
+   sudo mv -f /usr/local/bin/nx-edge.new /usr/local/bin/nx-edge
+   sudo systemctl restart nx-edge
+   curl -fsS http://127.0.0.1:7546/healthz
+   ```

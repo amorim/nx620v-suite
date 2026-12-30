@@ -289,12 +289,63 @@ func verifyProvisionBundleSignature(rawBundle []byte, pk *mldsa.PublicKey) (*acs
 	return &b, nil
 }
 
+func dmResultErr(action string, r M, err error) error {
+	if err != nil {
+		return fmt.Errorf("%s: %w", action, err)
+	}
+	if r == nil {
+		return fmt.Errorf("%s: resposta vazia do roteador", action)
+	}
+	if ec, ok := r["errorcode"]; ok && ec != nil {
+		return fmt.Errorf("%s (errorcode=%v)", action, ec)
+	}
+	if msg := strings.TrimSpace(text(r["error"])); msg != "" {
+		return fmt.Errorf("%s (%s)", action, msg)
+	}
+	return fmt.Errorf("%s (resposta recusada: %s)", action, string(toJSON(r)))
+}
+
+func (s *Server) runEnrollSession(adminPass string, fn func(dm dmFunc)) {
+	if fdm, ok := s.api.(ForceDataModel); ok {
+		fdm.SessionWithOptions(adminPass, true, fn)
+		return
+	}
+	s.api.Session(fn)
+}
+
+// preflightLocalGDPR validates the candidate Superadmin password and confirms read access
+// to DEV2_IPSEC_CFG and DEV2_MANAGEMENT_SERVER BEFORE saving admin_pass or contacting the server.
+// Automatically forces logout of any occupied stock web session and logs out cleanly on exit.
+func (s *Server) preflightLocalGDPR(adminPass string) error {
+	if s.api == nil {
+		return errors.New("API local do roteador indisponível")
+	}
+	var preErr error
+	s.runEnrollSession(adminPass, func(dm dmFunc) {
+		r1, err := dm("DEV2_IPSEC_CFG", "gl", Fields{{"stack", stack0}})
+		if err != nil || !dmOK(r1) {
+			preErr = dmResultErr("falha ao validar acesso IPSec (/superadmin)", r1, err)
+			return
+		}
+		r2, err := dm("DEV2_MANAGEMENT_SERVER", "go", Fields{{"stack", stack0}})
+		if err != nil || !dmOK(r2) {
+			preErr = dmResultErr("falha ao validar acesso TR-069 (/superadmin)", r2, err)
+			return
+		}
+	})
+	return preErr
+}
+
 func (s *Server) applyProvisionBundle(b *acsProvisionBundle) error {
+	return s.applyProvisionBundleWithPass(b, "")
+}
+
+func (s *Server) applyProvisionBundleWithPass(b *acsProvisionBundle, adminPass string) error {
 	if s.api == nil {
 		return errors.New("API local do roteador indisponível")
 	}
 	var applyErr error
-	s.api.Session(func(dm dmFunc) {
+	s.runEnrollSession(adminPass, func(dm dmFunc) {
 		connName := "nxacs_" + b.DeviceUID
 		if len(connName) > 24 {
 			connName = connName[:24]
@@ -324,7 +375,7 @@ func (s *Server) applyProvisionBundle(b *acsProvisionBundle) error {
 		}
 		r1, err := dm("DEV2_IPSEC_CFG", "ao", ipsecFields)
 		if err != nil || !dmOK(r1) {
-			applyErr = fmt.Errorf("falha ao configurar IPSec no roteador: %v", err)
+			applyErr = dmResultErr("falha ao configurar IPSec no roteador", r1, err)
 			return
 		}
 
@@ -337,7 +388,7 @@ func (s *Server) applyProvisionBundle(b *acsProvisionBundle) error {
 		}
 		r2, err := dm("DEV2_MANAGEMENT_SERVER", "so", cwmpFields)
 		if err != nil || !dmOK(r2) {
-			applyErr = fmt.Errorf("falha ao configurar TR-069 no roteador: %v", err)
+			applyErr = dmResultErr("falha ao configurar TR-069 no roteador", r2, err)
 			return
 		}
 
@@ -435,6 +486,66 @@ func (s *Server) acsParseTicket(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) rollbackPendingEnroll(cli *http.Client, enrollURL, uid, revokeToken string) bool {
+	if cli == nil || enrollURL == "" || uid == "" || revokeToken == "" {
+		return false
+	}
+	rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	payload, _ := json.Marshal(M{"device_uid": uid, "revoke_token": revokeToken})
+	req, _ := http.NewRequestWithContext(rctx, http.MethodPost, enrollURL+"/v1/revoke", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := cli.Do(req)
+	if err != nil {
+		log.Printf("acs: rollback da reserva %s falhou: %v", uid, err)
+		return false
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	resp.Body.Close()
+	ok := resp.StatusCode == 200
+	if !ok {
+		log.Printf("acs: rollback da reserva %s retornou HTTP %d", uid, resp.StatusCode)
+	}
+	return ok
+}
+
+func (s *Server) confirmPendingEnroll(ctx context.Context, cli *http.Client, enrollURL, uid, revokeToken string) (int, error) {
+	payload, _ := json.Marshal(M{"device_uid": uid, "revoke_token": revokeToken})
+	var lastErr error
+	var lastCode int
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			time.Sleep(400 * time.Millisecond)
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, enrollURL+"/v1/enroll/confirm", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := cli.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		resp.Body.Close()
+		lastCode = resp.StatusCode
+		if resp.StatusCode == 200 || resp.StatusCode == http.StatusNotFound {
+			return resp.StatusCode, nil
+		}
+		var errObj struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &errObj)
+		msg := strings.TrimSpace(errObj.Error)
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		lastErr = errors.New(msg)
+		if resp.StatusCode < 500 {
+			return resp.StatusCode, lastErr
+		}
+	}
+	return lastCode, lastErr
+}
+
 func (s *Server) acsEnroll(w http.ResponseWriter, r *http.Request) {
 	var q struct {
 		Ticket    string `json:"ticket"`
@@ -475,13 +586,27 @@ func (s *Server) acsEnroll(w http.ResponseWriter, r *http.Request) {
 		name = name[:64]
 	}
 
-	// Persist admin_pass locally so our GDPR session works immediately
+	// Step 0 (Pre-flight local): authenticate on /superadmin (forcing logout of stock web session
+	// if needed) and verify DEV2_IPSEC_CFG + DEV2_MANAGEMENT_SERVER read access BEFORE saving
+	// admin_pass or touching the remote server.
+	if err := s.preflightLocalGDPR(adminPass); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errBadAdminPass) {
+			status = http.StatusUnauthorized
+			fail(w, status, "Senha de administrador (/superadmin) incorreta. Nada foi enviado ao servidor; confira a senha e tente novamente.")
+			return
+		}
+		fail(w, status, "Falha na validação local do roteador (nada foi enviado ao servidor): "+err.Error())
+		return
+	}
+
+	// Persist admin_pass locally only AFTER pre-flight verification passes
 	if q.AdminPass != "" {
 		_ = s.store.Update(func(c *Config) { c.Pass = adminPass })
 	}
 
 	cli := newPinnedEnrollClient(t.CertSHA256)
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 
 	// Step 1: Fetch and verify PQC HPKE public key signed by nx-core ML-DSA-65
@@ -554,7 +679,7 @@ func (s *Server) acsEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Step 3: Submit opaque HPKE envelope to edge -> core
+	// Step 3: Submit opaque HPKE envelope to edge -> core (Phase 1: creates pending reservation)
 	reqBody, _ := json.Marshal(M{"sealed_b64": base64.RawURLEncoding.EncodeToString(sealed)})
 	reqEnr, _ := http.NewRequestWithContext(ctx, http.MethodPost, t.EnrollURL+"/v1/enroll", bytes.NewReader(reqBody))
 	reqEnr.Header.Set("Content-Type", "application/json")
@@ -585,9 +710,26 @@ func (s *Server) acsEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Step 4: Provision IPSec, TR-069, and locked-down SSH/HTTP ACLs on this NX620v
-	if err := s.applyProvisionBundle(bundle); err != nil {
+	if err := s.applyProvisionBundleWithPass(bundle, adminPass); err != nil {
+		log.Printf("acs: applyProvisionBundle falhou para %s: %v — iniciando rollback automático", bundle.DeviceUID, err)
+		s.clearLocalACSConfig()
+		if s.rollbackPendingEnroll(cli, t.EnrollURL, bundle.DeviceUID, bundle.RevokeToken) {
+			fail(w, http.StatusInternalServerError, err.Error()+" (reserva cancelada no servidor; o convite continua válido para nova tentativa)")
+			return
+		}
 		fail(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+
+	// Step 5 (Phase 2): Confirm enrollment so nx-core consumes the invite and closes edge enroll window
+	if code, cerr := s.confirmPendingEnroll(ctx, cli, t.EnrollURL, bundle.DeviceUID, bundle.RevokeToken); cerr != nil {
+		log.Printf("acs: confirmação do enroll %s falhou (HTTP %d): %v — revertendo", bundle.DeviceUID, code, cerr)
+		s.clearLocalACSConfig()
+		s.rollbackPendingEnroll(cli, t.EnrollURL, bundle.DeviceUID, bundle.RevokeToken)
+		fail(w, http.StatusBadGateway, "Configuração aplicada localmente, mas falha ao confirmar no servidor: "+cerr.Error())
+		return
+	} else if code == http.StatusNotFound {
+		log.Printf("acs: servidor sem endpoint /v1/enroll/confirm (HTTP 404); compatibilidade com nx-edge anterior")
 	}
 
 	_ = s.store.Set(map[string]string{
@@ -649,7 +791,7 @@ func (s *Server) updateLocalIPSecLanIP(newLanIP string) error {
 					{"localIPAddress", newLanIP},
 				})
 				if err != nil || !dmOK(r2) {
-					updateErr = fmt.Errorf("falha ao atualizar localIPAddress no IPSec local: %v", err)
+					updateErr = dmResultErr("falha ao atualizar localIPAddress no IPSec local", r2, err)
 					return
 				}
 				updated = true

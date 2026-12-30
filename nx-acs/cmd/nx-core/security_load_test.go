@@ -270,7 +270,43 @@ func TestPQCEnrollmentAndKillSwitch(t *testing.T) {
 		t.Fatalf("expected non-empty revoke token")
 	}
 
-	// 4. Reusing same 1-use invite must be rejected (403)
+	// Phase 1 check: device must be pending, invite used_count still 0, enroll window STILL OPEN!
+	devPending, err := app.store.GetByUID(bundle.DeviceUID)
+	if err != nil || devPending.EnrollState != "pending" || devPending.PendingExpiresAt == "" {
+		t.Fatalf("expected pending device after phase 1, got %+v err=%v", devPending, err)
+	}
+	if active, _, cnt, _ := app.store.ActiveInviteWindow(); !active || cnt != 1 {
+		t.Fatalf("expected invite window to stay open while pending, got active=%v cnt=%d", active, cnt)
+	}
+
+	// Phase 2: confirm enrollment with wrong token must be rejected (403), valid token confirms & closes window!
+	badConfirm, _ := json.Marshal(pqc.ConfirmEnrollReq{DeviceUID: bundle.DeviceUID, RevokeToken: "rvk_wrong"})
+	rBadConf := signedPost(t, srv, edgeSk, "/core/enroll/confirm", badConfirm)
+	rBadConf.Body.Close()
+	if rBadConf.StatusCode != 403 {
+		t.Fatalf("expected 403 on bad confirm token, got %d", rBadConf.StatusCode)
+	}
+	goodConfirm, _ := json.Marshal(pqc.ConfirmEnrollReq{DeviceUID: bundle.DeviceUID, RevokeToken: bundle.RevokeToken})
+	rGoodConf := signedPost(t, srv, edgeSk, "/core/enroll/confirm", goodConfirm)
+	rGoodConf.Body.Close()
+	if rGoodConf.StatusCode != 200 {
+		t.Fatalf("expected 200 on valid confirm, got %d", rGoodConf.StatusCode)
+	}
+	// Repeat confirm must be idempotent (200, no double-consume)
+	rDupConf := signedPost(t, srv, edgeSk, "/core/enroll/confirm", goodConfirm)
+	rDupConf.Body.Close()
+	if rDupConf.StatusCode != 200 {
+		t.Fatalf("expected 200 on idempotent repeat confirm, got %d", rDupConf.StatusCode)
+	}
+	devConfirmed, _ := app.store.GetByUID(bundle.DeviceUID)
+	if devConfirmed.EnrollState != "confirmed" || devConfirmed.PendingExpiresAt != "" {
+		t.Fatalf("expected confirmed device after phase 2, got %+v", devConfirmed)
+	}
+	if active, _, _, _ := app.store.ActiveInviteWindow(); active {
+		t.Fatalf("expected invite window to close after confirming last 1-use invite")
+	}
+
+	// 4. Reusing same 1-use invite after confirmation must be rejected (403)
 	respDup := signedPost(t, srv, edgeSk, "/core/enroll", enrollBody)
 	respDup.Body.Close()
 	if respDup.StatusCode != 403 {
@@ -401,5 +437,136 @@ func TestDeleteAndPurgeInactiveInvites(t *testing.T) {
 	remaining, _ := app.store.ListInvites()
 	if len(remaining) != 1 || remaining[0].ID != inv1.ID {
 		t.Fatalf("expected only active inv1 remaining, got %+v", remaining)
+	}
+}
+
+func TestTwoPhaseEnrollRollbackSupersedeExpiryAndSAUpFallback(t *testing.T) {
+	app, edgeSk, _, cleanup := setupTestCore(t)
+	defer cleanup()
+
+	app.triggers.execOverride = func(ctx context.Context, dev *Device, sshPass []byte) (string, string, error) {
+		return "started", "ok", nil
+	}
+	srv := httptest.NewServer(app.InternalHandler())
+	defer srv.Close()
+
+	hpkePub := app.enrollKey.PublicKey().Bytes()
+	sealEnroll := func(code, name string) []byte {
+		plain, _ := json.Marshal(pqc.EnrollPayloadPlain{
+			InviteCode:  code,
+			Name:        name,
+			RouterLanIP: "192.168.1.1",
+			SSHUser:     "admin",
+			SSHPass:     "RouterSecret!2026",
+		})
+		ct, err := pqc.SealEnrollment(hpkePub, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(pqc.EnrollSealedReq{SealedB64: base64.RawURLEncoding.EncodeToString(ct)})
+		return b
+	}
+
+	// Case 1: Phase 1 -> Rollback via /core/revoke leaves invite reusable (used_count=0)
+	inv1, _, err := app.store.CreateInvite("rollback-test", 1, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1 := signedPost(t, srv, edgeSk, "/core/enroll", sealEnroll(inv1, "Try1"))
+	if r1.StatusCode != 200 {
+		t.Fatalf("phase1 #1 HTTP %d", r1.StatusCode)
+	}
+	var b1 pqc.ProvisionBundle
+	_ = json.NewDecoder(r1.Body).Decode(&b1)
+	r1.Body.Close()
+
+	revBody, _ := json.Marshal(pqc.RevokeReq{DeviceUID: b1.DeviceUID, RevokeToken: b1.RevokeToken})
+	rRev := signedPost(t, srv, edgeSk, "/core/revoke", revBody)
+	rRev.Body.Close()
+	if rRev.StatusCode != 200 {
+		t.Fatalf("rollback revoke HTTP %d", rRev.StatusCode)
+	}
+	d1, _ := app.store.GetByUID(b1.DeviceUID)
+	if !d1.Revoked || d1.EnrollState != "cancelled" {
+		t.Fatalf("expected cancelled pending device, got %+v", d1)
+	}
+	if active, _, _, _ := app.store.ActiveInviteWindow(); !active {
+		t.Fatal("expected invite window to remain active after rollback")
+	}
+
+	// Case 2: Retry with SAME 1-use invite without rollback -> second attempt supersedes first pending!
+	r2 := signedPost(t, srv, edgeSk, "/core/enroll", sealEnroll(inv1, "Try2"))
+	if r2.StatusCode != 200 {
+		t.Fatalf("phase1 #2 HTTP %d", r2.StatusCode)
+	}
+	var b2 pqc.ProvisionBundle
+	_ = json.NewDecoder(r2.Body).Decode(&b2)
+	r2.Body.Close()
+
+	r3 := signedPost(t, srv, edgeSk, "/core/enroll", sealEnroll(inv1, "Try3-Supersede"))
+	if r3.StatusCode != 200 {
+		t.Fatalf("phase1 #3 supersede HTTP %d", r3.StatusCode)
+	}
+	var b3 pqc.ProvisionBundle
+	_ = json.NewDecoder(r3.Body).Decode(&b3)
+	r3.Body.Close()
+
+	d2, _ := app.store.GetByUID(b2.DeviceUID)
+	if !d2.Revoked || d2.EnrollState != "superseded" {
+		t.Fatalf("expected previous pending device superseded, got %+v", d2)
+	}
+	// Confirming Try3 via fallback POST /core/sa-up (e.g. legacy nx-router v2.0.4) must consume invite & close window!
+	d3, _ := app.store.GetByUID(b3.DeviceUID)
+	saPayload, _ := json.Marshal(pqc.SAUpEvent{PeerID: d3.FQDN, RemoteIP: "100.64.0.9"})
+	rSA := signedPost(t, srv, edgeSk, "/core/sa-up", saPayload)
+	rSA.Body.Close()
+	if rSA.StatusCode != 200 {
+		t.Fatalf("sa-up fallback confirm HTTP %d", rSA.StatusCode)
+	}
+	d3After, _ := app.store.GetByUID(b3.DeviceUID)
+	if d3After.EnrollState != "confirmed" {
+		t.Fatalf("expected sa-up to confirm pending device, got %+v", d3After)
+	}
+	if active, _, _, _ := app.store.ActiveInviteWindow(); active {
+		t.Fatal("expected invite window closed after sa-up confirmation")
+	}
+
+	// Case 3: Pending TTL expiration automatically wipes device and frees invite slot
+	inv2, _, err := app.store.CreateInvite("expiry-test", 1, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dExp, _, _, rvkExp, _, err := app.store.ReserveInviteAndCreateDevice(inv2, "Expiring", "192.168.1.1", "admin", []byte("pass"), 50*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Force pending_expires_at into the past deterministically
+	past := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
+	if _, err := app.store.db.Exec(`UPDATE devices SET pending_expires_at = ? WHERE device_uid = ?`, past, dExp.UID); err != nil {
+		t.Fatal(err)
+	}
+	expired, err := app.store.ExpirePendingDevices()
+	if err != nil || len(expired) != 1 || expired[0] != dExp.UID {
+		t.Fatalf("expected 1 expired device %s, got %v err=%v", dExp.UID, expired, err)
+	}
+	dExpAfter, _ := app.store.GetByUID(dExp.UID)
+	if !dExpAfter.Revoked || dExpAfter.EnrollState != "expired" || dExpAfter.SSHPassEnc != "" {
+		t.Fatalf("expected expired device revoked & wiped, got %+v", dExpAfter)
+	}
+	// Late confirm must fail (403)
+	lateConf, _ := json.Marshal(pqc.ConfirmEnrollReq{DeviceUID: dExp.UID, RevokeToken: rvkExp})
+	rLate := signedPost(t, srv, edgeSk, "/core/enroll/confirm", lateConf)
+	rLate.Body.Close()
+	if rLate.StatusCode != 403 {
+		t.Fatalf("expected 403 for late confirm on expired device, got %d", rLate.StatusCode)
+	}
+	// Invite inv2 must STILL be active and usable!
+	rReuse := signedPost(t, srv, edgeSk, "/core/enroll", sealEnroll(inv2, "AfterExpiry"))
+	rReuse.Body.Close()
+	if rReuse.StatusCode != 200 {
+		t.Fatalf("expected inv2 reusable after pending expiry, got HTTP %d", rReuse.StatusCode)
+	}
+	if _, err := app.store.VerifyAuditChain(); err != nil {
+		t.Fatalf("audit chain verification failed: %v", err)
 	}
 }
