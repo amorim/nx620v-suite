@@ -46,15 +46,16 @@ func NewFan(m *Modem, st *Store) *Fan {
 		}
 		return v
 	}
-	f.cfg = fanCfg{or(st.S("fan_mode"), "factory"), int(n("fan_manual_gear")), n("fan_temp_low"), n("fan_temp_mid"), n("fan_temp_turbo"), n("fan_hysteresis"), st.S("fan_boot_reapply") == "1"}
+	f.cfg = fanCfg{or(st.S("fan_mode"), "curve"), int(n("fan_manual_gear")), n("fan_temp_low"), n("fan_temp_mid"), n("fan_temp_turbo"), n("fan_hysteresis"), st.S("fan_boot_reapply") == "1"}
 	return f
 }
 
-// afterReboot volta ao controle do firmware; o usuario confirma a reaplicacao na pagina.
+// afterReboot devolve o modo manual ao firmware ate a confirmacao do usuario;
+// o modo padrao (curve) permanece ativo e e reengajado na primeira leitura.
 func (f *Fan) afterReboot() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.cfg.mode != "factory" {
+	if f.cfg.mode == "manual" {
 		_ = f.st.Set(map[string]string{"boot_fan_mode": f.cfg.mode, "fan_mode": "factory"})
 		f.cfg.mode = "factory"
 	}

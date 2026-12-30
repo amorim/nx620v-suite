@@ -10,6 +10,7 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.nx620v.suite.BuildConfig
 import com.nx620v.suite.core.CertPinMismatchException
 import com.nx620v.suite.core.EnrollDeepLink
 import com.nx620v.suite.core.LocalNetworkPermission
@@ -138,6 +139,9 @@ data class AppUiState(
     val updateStatus: UpdateStatus = UpdateStatus.Idle,
     val routerUpdateStatus: RouterUpdateStatus? = null,
     val routerUpdateBusy: Boolean = false,
+    val compulsoryRouterUpdateActive: Boolean = false,
+    val compulsoryRouterUpdateStage: String = "",
+    val compulsoryRouterUpdateError: String? = null,
     val routerAcsStatus: RouterAcsStatus? = null,
     val routerAcsBusy: Boolean = false,
     val pendingEnrollInvite: ParsedEnrollInvite? = null,
@@ -968,6 +972,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.routerAcsStatus == null) {
             refreshRouterAcsStatus()
         }
+        refreshRouterUpdateStatus()
         refreshSessions()
         pollJob = viewModelScope.launch {
             while (isActive) {
@@ -1332,7 +1337,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         remoteGateway.activateStarlink(earfcn, plmn, apn, ipv4Only, fastPdn, pauseMobiledog, forcePlmn, keepalive)
     }
 
-    fun deactivateStarlink() = runAction("Restore Normal", refreshAfter = true) { remoteGateway.deactivateStarlink() }
+    fun deactivateStarlink() = runAction("Restaurar normal", refreshAfter = true) { remoteGateway.deactivateStarlink() }
 
     fun fastPdnStarlink() = runAction("Fast PDN Dial", refreshAfter = true) {
         remoteGateway.fastPdnStarlink(_state.value.starlink.apn)
@@ -1382,7 +1387,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(
                         busy = false,
                         wifi = it.wifi.copy(base2 = b2),
-                        snackbarMessage = "160 MHz E0/T4 despachado no canal $channel (~65-90s DFS CAC)",
+                        snackbarMessage = "160 MHz E0 despachado no canal $channel (~65-90s DFS CAC)",
                     )
                 }
                 startWifi160AutoPoll()
@@ -2058,12 +2063,157 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissUpdateBanner() {
         val cur = _state.value.updateStatus
-        if (cur is UpdateStatus.Downloading || cur is UpdateStatus.Staging) return
+        if (cur is UpdateStatus.UpdatingRouter || cur is UpdateStatus.Downloading || cur is UpdateStatus.Staging) return
         if (cur is UpdateStatus.ReadyToInstall) {
             val sid = cur.sessionId
             viewModelScope.launch(Dispatchers.IO) { appUpdater.abandonSession(sid) }
         }
         _state.update { it.copy(updateStatus = UpdateStatus.Idle) }
+    }
+
+    /**
+     * Garante que o `nx-router` embarcado no NX620v esteja atualizado para >= [targetVersionCode]
+     * antes de prosseguir com a atualização do aplicativo Android.
+     */
+    private suspend fun ensureRouterUpdatedTo(
+        targetVersionCode: Int,
+        targetVersionName: String,
+        requireConnected: Boolean,
+        onProgress: (String) -> Unit,
+    ): Result<Unit> {
+        if (!hasLocalNetworkAccess()) {
+            return if (requireConnected) {
+                Result.failure(IllegalStateException("Permissão de rede local necessária para atualizar a suíte no NX620v."))
+            } else {
+                Result.success(Unit)
+            }
+        }
+        val wasConnected = _state.value.connected && !_state.value.nxRouterOffline
+        val initialRes = runCatchingNonCancel {
+            withContext(Dispatchers.IO) { remoteGateway.getRouterUpdateStatus() }
+        }
+        val currentStatus = initialRes.getOrElse { err ->
+            return if (requireConnected || wasConnected) {
+                Result.failure(IllegalStateException("Não foi possível consultar a versão da suíte no NX620v: ${err.message}"))
+            } else {
+                // App fora da LAN do NX620v: permitirá atualizar o APK e exigirá sync ao reconectar
+                Result.success(Unit)
+            }
+        }
+        _state.update { it.copy(routerUpdateStatus = currentStatus) }
+        val curCode = AppUpdater.parseVersionCode(currentStatus.currentVersion)
+        if (curCode >= targetVersionCode) {
+            return Result.success(Unit)
+        }
+
+        onProgress("Verificando v$targetVersionName no NX620v (atual: v${currentStatus.currentVersion.ifBlank { "?" }})…")
+        val checked = runCatchingNonCancel {
+            withContext(Dispatchers.IO) { remoteGateway.checkRouterUpdate() }
+        }.getOrElse { err ->
+            return Result.failure(IllegalStateException("Falha ao verificar atualização da suíte no NX620v: ${err.message}"))
+        }
+        _state.update { it.copy(routerUpdateStatus = checked) }
+        if (AppUpdater.parseVersionCode(checked.currentVersion) >= targetVersionCode) {
+            return Result.success(Unit)
+        }
+        val latestCode = AppUpdater.parseVersionCode(checked.latestVersion)
+        if (checked.error.isNotBlank() && !checked.updateAvailable && latestCode < targetVersionCode) {
+            return Result.failure(IllegalStateException("Atualize a suíte no NX620v antes do app: ${checked.error}"))
+        }
+        if (!checked.updateAvailable && latestCode < targetVersionCode) {
+            return Result.failure(
+                IllegalStateException(
+                    "A suíte no NX620v (v${checked.currentVersion}) precisa ser atualizada para v$targetVersionName antes do app, mas a release ainda não apareceu para o roteador.",
+                ),
+            )
+        }
+
+        val dstLabel = checked.latestVersion.ifBlank { targetVersionName }
+        onProgress("Atualizando suíte no NX620v (v${checked.currentVersion} → v$dstLabel)…")
+        val applyRes = runCatchingNonCancel {
+            withContext(Dispatchers.IO) { remoteGateway.applyRouterUpdate() }
+        }
+        applyRes.onSuccess { st -> _state.update { it.copy(routerUpdateStatus = st) } }
+        applyRes.onFailure { err ->
+            // Durante a troca atômica do binário, a conexão HTTP pode cair enquanto o serviço reinicia.
+            val msg = err.message.orEmpty().lowercase(Locale.US)
+            val likelyRestart = msg.contains("eof") || msg.contains("reset") || msg.contains("closed") || msg.contains("broken pipe")
+            if (!likelyRestart) {
+                return Result.failure(IllegalStateException("Erro ao iniciar atualização no NX620v: ${err.message}"))
+            }
+        }
+
+        val deadlineMs = System.currentTimeMillis() + 120_000L
+        var sawRestart = false
+        while (System.currentTimeMillis() < deadlineMs) {
+            delay(2_500L)
+            val pollRes = runCatchingNonCancel {
+                withContext(Dispatchers.IO) { remoteGateway.getRouterUpdateStatus() }
+            }
+            val st = pollRes.getOrNull()
+            if (st == null) {
+                sawRestart = true
+                onProgress("Aguardando NX620v reiniciar na v$dstLabel…")
+                continue
+            }
+            _state.update { it.copy(routerUpdateStatus = st) }
+            val liveCode = AppUpdater.parseVersionCode(st.currentVersion)
+            if (liveCode >= targetVersionCode) {
+                return Result.success(Unit)
+            }
+            if (st.error.isNotBlank() && !st.applying) {
+                return Result.failure(IllegalStateException("Falha na atualização do NX620v: ${st.error}"))
+            }
+            val stageText = when (st.stage.lowercase(Locale.US)) {
+                "downloading" -> "Baixando v$dstLabel no NX620v…"
+                "verifying" -> "Verificando SHA-256 no NX620v…"
+                "installing", "restarting" -> "Aplicando e reiniciando NX620v…"
+                else -> if (sawRestart) "Reconectando ao NX620v…" else "Atualizando suíte no NX620v…"
+            }
+            onProgress(stageText)
+        }
+        return Result.failure(
+            IllegalStateException("Tempo esgotado aguardando o NX620v subir na v$targetVersionName. Verifique a conexão do roteador e tente novamente."),
+        )
+    }
+
+    fun runCompulsoryRouterSync() {
+        if (_state.value.compulsoryRouterUpdateActive) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    compulsoryRouterUpdateActive = true,
+                    compulsoryRouterUpdateError = null,
+                    compulsoryRouterUpdateStage = "Iniciando atualização obrigatória da suíte no NX620v…",
+                )
+            }
+            val res = ensureRouterUpdatedTo(
+                targetVersionCode = BuildConfig.VERSION_CODE,
+                targetVersionName = BuildConfig.VERSION_NAME,
+                requireConnected = true,
+            ) { msg ->
+                _state.update { it.copy(compulsoryRouterUpdateStage = msg) }
+            }
+            res.onSuccess {
+                _state.update {
+                    it.copy(
+                        compulsoryRouterUpdateActive = false,
+                        compulsoryRouterUpdateStage = "",
+                        compulsoryRouterUpdateError = null,
+                        snackbarMessage = "Suíte no NX620v atualizada para v${BuildConfig.VERSION_NAME}!",
+                    )
+                }
+                startPolling()
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        compulsoryRouterUpdateActive = false,
+                        compulsoryRouterUpdateStage = "",
+                        compulsoryRouterUpdateError = err.message ?: "Falha ao atualizar o NX620v",
+                    )
+                }
+            }
+        }
     }
 
     fun checkForAppUpdates(manual: Boolean = true) {
@@ -2096,6 +2246,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadAndStageUpdate(release: UpdateRelease) {
         if (otaDownloadJob?.isActive == true) return
         otaDownloadJob = viewModelScope.launch {
+            val routerSync = ensureRouterUpdatedTo(
+                targetVersionCode = release.versionCode,
+                targetVersionName = release.versionName,
+                requireConnected = false,
+            ) { msg ->
+                _state.update { it.copy(updateStatus = UpdateStatus.UpdatingRouter(release, msg)) }
+            }
+            if (routerSync.isFailure) {
+                val err = routerSync.exceptionOrNull()
+                _state.update {
+                    it.copy(updateStatus = UpdateStatus.Error(err?.message ?: "Atualize a suíte no NX620v antes do app.", release))
+                }
+                return@launch
+            }
             _state.update { it.copy(updateStatus = UpdateStatus.Downloading(release, 0L, release.apkSize)) }
             val res = runCatchingNonCancel {
                 withContext(Dispatchers.IO) {
@@ -2114,6 +2278,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun commitStagedUpdate(release: UpdateRelease, sessionId: Int) {
         viewModelScope.launch {
+            val routerSync = ensureRouterUpdatedTo(
+                targetVersionCode = release.versionCode,
+                targetVersionName = release.versionName,
+                requireConnected = false,
+            ) { msg ->
+                _state.update { it.copy(updateStatus = UpdateStatus.UpdatingRouter(release, msg)) }
+            }
+            if (routerSync.isFailure) {
+                val err = routerSync.exceptionOrNull()
+                _state.update {
+                    it.copy(updateStatus = UpdateStatus.Error(err?.message ?: "Atualize a suíte no NX620v antes de instalar o app.", release))
+                }
+                return@launch
+            }
             val res = runCatchingNonCancel { withContext(Dispatchers.IO) { appUpdater.commitSession(sessionId) } }
             res.onFailure { err ->
                 _state.update {

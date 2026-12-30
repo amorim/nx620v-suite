@@ -138,6 +138,7 @@ import com.nx620v.suite.ui.theme.NX620vTheme
 import com.nx620v.suite.ui.theme.SignalFair
 import com.nx620v.suite.ui.theme.SignalGood
 import com.nx620v.suite.ui.theme.SignalPoor
+import com.nx620v.suite.update.AppUpdater
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -493,9 +494,55 @@ fun NX620vApp(
         )
     }
 
+    val routerVerStatus = state.routerUpdateStatus
+    val routerVerCode = routerVerStatus?.currentVersion?.let { AppUpdater.parseVersionCode(it) } ?: 0
+    val showCompulsoryRouterSync =
+        state.connected &&
+            !state.nxRouterOffline &&
+            routerVerCode in 1 until BuildConfig.VERSION_CODE
+
+    if (showCompulsoryRouterSync) {
+        AlertDialog(
+            onDismissRequest = { /* Atualização obrigatória da suíte embarcada antes de usar o app mais novo */ },
+            title = { Text("Atualização obrigatória do NX620v") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "A suíte embarcada no NX620v está na v${routerVerStatus?.currentVersion.orEmpty()}, enquanto este aplicativo está na v${BuildConfig.VERSION_NAME}. Atualize a suíte no roteador para manter compatibilidade total.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (state.compulsoryRouterUpdateActive) {
+                        Text(
+                            text = state.compulsoryRouterUpdateStage.ifBlank { "Atualizando NX620v…" },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    state.compulsoryRouterUpdateError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !state.compulsoryRouterUpdateActive,
+                    onClick = { vm.runCompulsoryRouterSync() },
+                ) {
+                    Text(if (state.compulsoryRouterUpdateActive) "Atualizando…" else "Atualizar NX620v agora")
+                }
+            },
+        )
+    }
+
     val acsStatus = state.routerAcsStatus
     val showAcsWelcomePrompt =
         state.connected &&
+            !showCompulsoryRouterSync &&
             acsStatus != null &&
             !acsStatus.enrolled &&
             !state.acsPromptDismissedForever &&

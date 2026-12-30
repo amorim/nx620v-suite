@@ -139,30 +139,44 @@ export const StarlinkPage: React.FC = () => {
             <CardHeader
               title={t('starlink.title')}
               action={
-                <Chip
-                  size="small"
-                  label={
-                    sl.satellite_has_ip
-                      ? t('overview.satWithIp')
-                      : sl.satellite_detected
-                        ? t('overview.satellite')
+                <Stack direction="row" spacing={0.75} alignItems="center">
+                  {sl.current_enb_id ? (
+                    <Chip
+                      size="small"
+                      label={`Satélite eNB ${sl.current_enb_id}`}
+                      sx={{
+                        fontFamily: theme.m3.monoFont,
+                        fontWeight: 600,
+                        bgcolor: theme.m3.tertiaryContainer,
+                        color: theme.m3.onTertiaryContainer,
+                      }}
+                    />
+                  ) : null}
+                  <Chip
+                    size="small"
+                    label={
+                      sl.satellite_has_ip
+                        ? t('overview.satWithIp')
+                        : sl.satellite_detected
+                          ? t('overview.satellite')
+                          : sl.active
+                            ? t('overview.hunting')
+                            : t('common.inactive')
+                    }
+                    sx={{
+                      bgcolor: sl.satellite_detected
+                        ? theme.m3.successContainer
                         : sl.active
-                          ? t('overview.hunting')
-                          : t('common.inactive')
-                  }
-                  sx={{
-                    bgcolor: sl.satellite_detected
-                      ? theme.m3.successContainer
-                      : sl.active
-                        ? theme.m3.infoContainer
-                        : theme.m3.surfaceContainerHigh,
-                    color: sl.satellite_detected
-                      ? theme.m3.onSuccessContainer
-                      : sl.active
-                        ? theme.m3.onInfoContainer
-                        : theme.m3.onSurfaceVariant,
-                  }}
-                />
+                          ? theme.m3.infoContainer
+                          : theme.m3.surfaceContainerHigh,
+                      color: sl.satellite_detected
+                        ? theme.m3.onSuccessContainer
+                        : sl.active
+                          ? theme.m3.onInfoContainer
+                          : theme.m3.onSurfaceVariant,
+                    }}
+                  />
+                </Stack>
               }
             />
             <CardContent>
@@ -258,8 +272,8 @@ export const StarlinkPage: React.FC = () => {
                 <Button variant="outlined" onClick={handleTriggerPdn}>
                   {t('starlink.triggerPdn')}
                 </Button>
-                <Button variant="outlined" color="success" onClick={() => restoreNormalQuick('5g')}>
-                  {t('starlink.restore5g')}
+                <Button variant="outlined" color="success" onClick={() => restoreNormalQuick()}>
+                  {t('starlink.restoreNormal')}
                 </Button>
                 <Button variant="outlined" onClick={() => restoreNormalQuick('auto')}>
                   {t('starlink.restoreAuto')}
@@ -299,6 +313,7 @@ export const StarlinkPage: React.FC = () => {
                 <TableCell>{t('starlink.duration')}</TableCell>
                 <TableCell>EARFCN</TableCell>
                 <TableCell>PLMN</TableCell>
+                <TableCell>{t('starlink.satellitesEnb')}</TableCell>
                 <TableCell>{t('starlink.pcis')}</TableCell>
                 <TableCell>{t('starlink.bestRsrp')}</TableCell>
                 <TableCell>{t('starlink.bestSinr')}</TableCell>
@@ -309,7 +324,7 @@ export const StarlinkPage: React.FC = () => {
             <TableBody>
               {!passes.length ? (
                 <TableRow>
-                  <TableCell colSpan={10} align="center" sx={{ py: 2.5, color: 'text.secondary' }}>
+                  <TableCell colSpan={11} align="center" sx={{ py: 2.5, color: 'text.secondary' }}>
                     {t('starlink.noPasses')}
                   </TableCell>
                 </TableRow>
@@ -321,6 +336,9 @@ export const StarlinkPage: React.FC = () => {
                     <TableCell>{p.ended_at ? `${Math.round(p.ended_at - p.started_at)}s` : t('common.active')}</TableCell>
                     <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{p.earfcn}</TableCell>
                     <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{p.plmn || '-'}</TableCell>
+                    <TableCell sx={{ fontFamily: theme.m3.monoFont, fontWeight: 600 }}>
+                      {(p.enb_ids || []).join(', ') || '-'}
+                    </TableCell>
                     <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{(p.pcis || []).join(', ') || '-'}</TableCell>
                     <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{p.best_rsrp ?? '-'}</TableCell>
                     <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{p.best_sinr ?? '-'}</TableCell>

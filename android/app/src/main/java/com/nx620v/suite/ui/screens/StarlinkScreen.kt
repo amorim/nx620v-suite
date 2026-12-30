@@ -170,7 +170,7 @@ fun StarlinkScreen(
                         onClick = { vm.deactivateStarlink() },
                         enabled = !state.busy && sl.active,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) { Text("Restaurar 5G/4G") }
+                    ) { Text("Restaurar anterior") }
                     FilledTonalButton(
                         onClick = { vm.fastPdnStarlink() },
                         enabled = !state.busy,
@@ -183,7 +183,12 @@ fun StarlinkScreen(
         }
 
         item {
-            SectionCard(title = "Sinal Ao Vivo", icon = Icons.Filled.CellTower) {
+            val liveEnb = sl.currentEnbId ?: t.starlinkEnbId ?: serving?.enbId?.toInt()
+            SectionCard(
+                title = "Sinal Ao Vivo",
+                icon = Icons.Filled.CellTower,
+                trailing = liveEnb?.let { enb -> { StatusPill("Satélite eNB $enb", SignalGood) } },
+            ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetricTile(
                         label = "RSRP",
@@ -199,7 +204,11 @@ fun StarlinkScreen(
                         accent = sinrColor(serving?.sinr),
                         modifier = Modifier.weight(1f),
                     )
-                    MetricTile("Banda", serving?.band ?: "-", modifier = Modifier.weight(1f))
+                    MetricTile(
+                        label = "Satélite eNB",
+                        value = liveEnb?.toString() ?: "-",
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 Text(
                     text = "PLMN: ${serving?.plmn?.ifBlank { "-" } ?: "-"} · PCI: ${serving?.pci ?: "-"} · EARFCN: ${serving?.arfcn ?: "-"} · IPv4: ${t.ipv4.ifBlank { "-" }}",
@@ -236,8 +245,9 @@ fun StarlinkScreen(
                         if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                         val dur = p.endedAtMs?.let { "${((it - p.startedAtMs) / 1000L).coerceAtLeast(1L)}s" } ?: "Ativa"
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val enbSummary = p.enbIds.ifEmpty { listOf("-") }.joinToString(",")
                             Text(
-                                text = "#${p.id} · ${timeFmt.format(Date(p.startedAtMs))} ($dur) · PCIs: ${p.pcis.ifEmpty { listOf("-") }.joinToString(",")}",
+                                text = "#${p.id} · ${timeFmt.format(Date(p.startedAtMs))} ($dur) · Sat eNB: $enbSummary · PCIs: ${p.pcis.ifEmpty { listOf("-") }.joinToString(",")}",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
                             )

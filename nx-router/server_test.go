@@ -42,7 +42,9 @@ var simAnswers = map[string]string{
 func (s *simRouter) Run(script string, _ time.Duration) (string, error) {
 	n := s.runs.Add(1)
 	if !strings.Contains(script, "__B_UP__") {
-		s.at.Add(1)
+		if strings.Contains(script, "send_at_cmd") {
+			s.at.Add(1)
+		}
 		return "AT response:\r\n+CSQ: 20,99\r\n\r\nOK\r\n", nil
 	}
 	var o strings.Builder
@@ -230,6 +232,10 @@ func sendText(c net.Conn, s string) {
 
 func TestTelemetriaAoVivo(t *testing.T) {
 	s, sim, h := newTest(t)
+	if _, err := s.fan.setMode(fanReq{Mode: "factory"}); err != nil {
+		t.Fatal(err)
+	}
+	sim.runs.Store(0)
 	stop := make(chan struct{})
 	defer close(stop)
 	go s.Loop(stop)

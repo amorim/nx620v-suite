@@ -1079,12 +1079,12 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return s.sl.Activate(q)
 	})
-	act("POST /api/starlink/restore", func(r *http.Request) (any, error) { return s.sl.Restore(query(r, "target_rat", "5g")) })
+	act("POST /api/starlink/restore", func(r *http.Request) (any, error) { return s.sl.Restore(query(r, "target_rat", "")) })
 	at("GET /api/starlink/status", func(r *http.Request) (any, error) {
 		return M{"status": s.sl.Status(), "passes": s.sl.Passes()}, nil
 	})
 	at("POST /api/starlink/trigger-pdn", func(r *http.Request) (any, error) {
-		o, err := m.triggerPDN(query(r, "apn", "zap.vivo.com.br"), 1)
+		o, err := s.sl.TriggerPDN(query(r, "apn", ""))
 		return M{"output": o}, err
 	})
 

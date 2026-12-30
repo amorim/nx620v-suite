@@ -391,8 +391,9 @@ class NxRouterRemoteGateway(
     }
 
     fun deactivateStarlink(): String {
-        client.postJson("/api/starlink/restore?target_rat=5g", timeoutSec = 45L)
-        return "Modo normal 5G restaurado"
+        val r = client.postJson("/api/starlink/restore", timeoutSec = 45L)
+        val rat = r.str("restored_rat")
+        return if (rat.isNotBlank()) "Configuração anterior restaurada ($rat)" else "Configuração anterior restaurada"
     }
 
     fun fastPdnStarlink(apn: String): String {

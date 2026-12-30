@@ -837,10 +837,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [bootstrap?.starlink?.config, notify, refreshNow, telemetry?.starlink?.config]);
 
   const restoreNormalQuick = useCallback(
-    async (rat = '5g') => {
+    async (rat = '') => {
       try {
-        await apiFetch(`/api/starlink/restore?target_rat=${encodeURIComponent(rat)}`, { method: 'POST' });
-        notify(`Restored (${rat})`, 'success');
+        const qs = rat ? `?target_rat=${encodeURIComponent(rat)}` : '';
+        const r = await apiFetch<{ restored_rat?: string; restored_exact?: boolean }>(`/api/starlink/restore${qs}`, {
+          method: 'POST',
+        });
+        const label = r?.restored_rat || rat || 'anterior';
+        notify(
+          r?.restored_exact ? `Configuração anterior restaurada (${label})` : `Rede normal restaurada (${label})`,
+          'success'
+        );
         await refreshNow();
       } catch (e) {
         notify((e as Error).message, 'error');

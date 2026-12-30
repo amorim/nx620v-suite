@@ -58,6 +58,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToLong
 
 /**
@@ -410,6 +413,8 @@ object NxRouterJsonMapper {
             starlinkHasIp = slObj.boolNull("satellite_has_ip") ?: false,
             starlinkEarfcn = slCfg.intNull("earfcn") ?: 3425,
             starlinkPlmn = slCfg.strOr("plmn", "72435"),
+            starlinkEnbId = slObj.intNull("current_enb_id"),
+            starlinkEnbIds = slObj.intList("current_enb_ids"),
             starlinkPcis = slObj.intList("current_pcis"),
             starlinkBestRsrp = slObj.dblNull("best_rsrp"),
             starlinkBestSinr = slObj.dblNull("best_sinr"),
@@ -569,8 +574,7 @@ object NxRouterJsonMapper {
                 e0FallbackReason = b2.strOr("e0_fallback_reason"),
                 tmpfsMounted = b2.boolNull("tmpfs_mounted") ?: false,
                 e0Primed = b2.boolNull("e0_primed") ?: false,
-                t4Primed = b2.boolNull("t4_primed") ?: false,
-                primedBlocks = (b2.intList("e0_primed_blocks") + b2.intList("t4_primed_blocks") + b2.intList("primed_blocks")).distinct(),
+                primedBlocks = (b2.intList("e0_primed_blocks") + b2.intList("primed_blocks")).distinct(),
                 e2p52 = b2.strOr("e2p_52").ifBlank { b2.strOr("e2p52") },
                 e2p190 = b2.strOr("e2p_190").ifBlank { b2.strOr("e2p190") },
                 e2p197 = b2.strOr("e2p_197").ifBlank { b2.strOr("e2p197") },
@@ -601,21 +605,38 @@ object NxRouterJsonMapper {
 
     fun parseStarlink(o: JsonObject): StarlinkStatus {
         val st = o.obj("status") ?: o
+        val cfg = st.obj("config") ?: st
         val passesArr = o.arr("passes").ifEmpty { st.arr("passes") }
+        val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+        val actionsList = (st["actions_log"] as? JsonArray)?.mapNotNull { el ->
+            when (el) {
+                is JsonPrimitive -> el.contentOrNull
+                is JsonObject -> {
+                    val msg = el.strOr("msg")
+                    val ts = el.dblNull("ts")
+                    if (msg.isBlank()) null
+                    else if (ts != null) "[${fmt.format(Date((ts * 1000.0).roundToLong()))}] $msg"
+                    else msg
+                }
+                else -> null
+            }
+        }.orEmpty()
         return StarlinkStatus(
             active = st.boolNull("active") ?: false,
             satelliteDetected = st.boolNull("satellite_detected") ?: false,
             satelliteHasIp = st.boolNull("satellite_has_ip") ?: false,
-            earfcn = st.intNull("earfcn") ?: 3425,
-            plmn = st.strOr("plmn", "72435"),
-            apn = st.strOr("apn", "zap.vivo.com.br"),
-            ipv4Only = st.boolNull("ipv4_only") ?: true,
-            fastPdn = st.boolNull("fast_pdn") ?: true,
-            pauseMobiledog = st.boolNull("pause_mobiledog") ?: true,
-            forcePlmn = st.boolNull("force_plmn") ?: false,
-            keepalive = st.boolNull("keepalive") ?: true,
+            earfcn = cfg.intNull("earfcn") ?: st.intNull("earfcn") ?: 3425,
+            plmn = cfg.strOr("plmn", st.strOr("plmn", "72435")),
+            apn = cfg.strOr("apn", st.strOr("apn", "zap.vivo.com.br")),
+            ipv4Only = cfg.boolNull("ipv4_only") ?: st.boolNull("ipv4_only") ?: true,
+            fastPdn = cfg.boolNull("fast_pdn") ?: st.boolNull("fast_pdn") ?: true,
+            pauseMobiledog = cfg.boolNull("pause_mobiledog") ?: st.boolNull("pause_mobiledog") ?: true,
+            forcePlmn = cfg.boolNull("force_plmn") ?: st.boolNull("force_plmn") ?: false,
+            keepalive = cfg.boolNull("keepalive") ?: st.boolNull("keepalive") ?: true,
+            currentEnbId = st.intNull("current_enb_id"),
+            currentEnbIds = st.intList("current_enb_ids"),
             detail = st.strOr("detail"),
-            actionsLog = st.strList("actions_log"),
+            actionsLog = actionsList,
             passes = passesArr.map { p ->
                 StarlinkPassRecord(
                     id = p.intNull("id") ?: 0,
@@ -623,6 +644,7 @@ object NxRouterJsonMapper {
                     endedAtMs = p.dblNull("ended_at")?.let { (it * 1000.0).roundToLong() },
                     earfcn = p.intNull("earfcn") ?: 3425,
                     plmn = p.strOr("plmn"),
+                    enbIds = p.intList("enb_ids"),
                     pcis = p.intList("pcis"),
                     bestRsrp = p.dblNull("best_rsrp"),
                     bestSinr = p.dblNull("best_sinr"),

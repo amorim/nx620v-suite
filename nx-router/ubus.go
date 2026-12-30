@@ -21,7 +21,7 @@ type Ubus struct {
 	events  []M
 }
 
-var ubusTopics = strings.Fields("ril.unsol.nw.signal ril.unsol.nw.ltethroughput ril.unsol.nw.nrthroughput ril.unsol.nw.data ril.unsol.nw.voice ril.unsol.nw.nitz ril.unsol.sms.pdu ril.unsol.sms.ussd")
+var ubusTopics = strings.Fields("ril.unsol.nw.signal ril.unsol.nw.ltethroughput ril.unsol.nw.nrthroughput ril.unsol.nw.data ril.unsol.nw.voice ril.unsol.nw.nitz ril.unsol.sms.pdu ril.unsol.sms.ussd ql-netd.unsol ql-netagent.unsol")
 
 const ubusBin = "/bin/ubus"
 

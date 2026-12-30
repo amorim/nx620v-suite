@@ -1368,7 +1368,7 @@ func speeddStartCmd(binPath string, port int, bindIP string) string {
 		bindIP = "0.0.0.0"
 	}
 	// nx_speedd takes positional arguments: <port> <bind_ip> <idle_timeout_s>
-	return fmt.Sprintf(`killall nx_speedd 2>/dev/null || true; (%s %d %s 180 </dev/null >/var/tmp/nx_speedd.log 2>&1 &); sleep 0.3`, binPath, port, bindIP)
+	return fmt.Sprintf(`killall nx_speedd 2>/dev/null || true; (%s %d %s 180 </dev/null >/var/tmp/nx_speedd.log 2>&1 &); sleep 1`, binPath, port, bindIP)
 }
 
 func (sp *Speedtest) EnsureSpeeddDaemon(port int) (M, error) {

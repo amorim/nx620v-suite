@@ -357,13 +357,17 @@ fun AppInfoScreen(
                 is UpdateStatus.Checking -> "VERIFICANDO" to MaterialTheme.colorScheme.primary
                 is UpdateStatus.UpToDate -> "ATUALIZADO" to SignalGood
                 is UpdateStatus.Available -> "v${status.release.versionName}" to SignalFair
+                is UpdateStatus.UpdatingRouter -> "ROTEADOR" to MaterialTheme.colorScheme.primary
                 is UpdateStatus.Downloading -> "BAIXANDO" to MaterialTheme.colorScheme.primary
                 is UpdateStatus.Staging -> "PREPARANDO" to MaterialTheme.colorScheme.primary
                 is UpdateStatus.ReadyToInstall -> "PRONTO" to SignalGood
                 is UpdateStatus.Error -> "ERRO" to SignalPoor
                 is UpdateStatus.Idle -> "v${BuildConfig.VERSION_NAME}" to MaterialTheme.colorScheme.outline
             }
-            val busyUpdate = status is UpdateStatus.Checking || status is UpdateStatus.Downloading || status is UpdateStatus.Staging
+            val busyUpdate = status is UpdateStatus.Checking ||
+                status is UpdateStatus.UpdatingRouter ||
+                status is UpdateStatus.Downloading ||
+                status is UpdateStatus.Staging
 
             SectionCard(
                 title = "Atualizações do Aplicativo",
@@ -452,6 +456,19 @@ fun AppInfoScreen(
                                         Text("Novidades")
                                     }
                                 }
+                            }
+                            is UpdateStatus.UpdatingRouter -> {
+                                Text(
+                                    text = status.detail,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "A suíte embarcada no NX620v é atualizada primeiro antes de instalar a nova versão do aplicativo.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
                             is UpdateStatus.Downloading -> {
                                 if (status.totalBytes > 0L) {

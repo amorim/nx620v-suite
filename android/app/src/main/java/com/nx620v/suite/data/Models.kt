@@ -304,6 +304,8 @@ data class TelemetrySnapshot(
     val starlinkHasIp: Boolean = false,
     val starlinkEarfcn: Int = 3425,
     val starlinkPlmn: String = "72435",
+    val starlinkEnbId: Int? = null,
+    val starlinkEnbIds: List<Int> = emptyList(),
     val starlinkPcis: List<Int> = emptyList(),
     val starlinkBestRsrp: Double? = null,
     val starlinkBestSinr: Double? = null,
@@ -352,6 +354,7 @@ data class StarlinkPassRecord(
     val endedAtMs: Long? = null,
     val earfcn: Int,
     val plmn: String = "",
+    val enbIds: List<Int> = emptyList(),
     val pcis: List<Int> = emptyList(),
     val bestRsrp: Double? = null,
     val bestSinr: Double? = null,
@@ -371,6 +374,8 @@ data class StarlinkStatus(
     val pauseMobiledog: Boolean = true,
     val forcePlmn: Boolean = false,
     val keepalive: Boolean = true,
+    val currentEnbId: Int? = null,
+    val currentEnbIds: List<Int> = emptyList(),
     val detail: String = "",
     val actionsLog: List<String> = emptyList(),
     val passes: List<StarlinkPassRecord> = emptyList(),
@@ -484,11 +489,10 @@ data class WifiBase2Status(
     val applying: Boolean = false,
     val state: String = "",
     val detail: String = "",
-    val calibrationMode: String = "NONE", // E0, T4, NONE
+    val calibrationMode: String = "NONE", // E0, NONE
     val e0FallbackReason: String = "",
     val tmpfsMounted: Boolean = false,
     val e0Primed: Boolean = false,
-    val t4Primed: Boolean = false,
     val primedBlocks: List<Int> = emptyList(),
     val e2p52: String = "",
     val e2p190: String = "",
@@ -771,6 +775,7 @@ sealed class UpdateStatus {
     data object Checking : UpdateStatus()
     data class UpToDate(val checkedAtMs: Long) : UpdateStatus()
     data class Available(val release: UpdateRelease) : UpdateStatus()
+    data class UpdatingRouter(val release: UpdateRelease, val detail: String) : UpdateStatus()
     data class Downloading(val release: UpdateRelease, val downloadedBytes: Long, val totalBytes: Long) : UpdateStatus()
     data class Staging(val release: UpdateRelease, val detail: String) : UpdateStatus()
     data class ReadyToInstall(val release: UpdateRelease, val sessionId: Int) : UpdateStatus()

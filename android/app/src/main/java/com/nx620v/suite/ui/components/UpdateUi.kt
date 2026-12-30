@@ -94,6 +94,27 @@ fun UpdateBanner(
             }
         }
 
+        is UpdateStatus.UpdatingRouter -> {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = status.detail,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+
         is UpdateStatus.Downloading -> {
             val frac = if (status.totalBytes > 0L) (status.downloadedBytes.toFloat() / status.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
             val pct = (frac * 100).toInt()
@@ -292,6 +313,10 @@ fun UpdateSettingsSection(
             is UpdateStatus.UpToDate -> {
                 Text("Você já está na versão mais recente.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
+            is UpdateStatus.UpdatingRouter -> {
+                Text(updateStatus.detail, style = MaterialTheme.typography.labelSmall)
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
             is UpdateStatus.Available -> {
                 Button(onClick = { onDownload(updateStatus.release) }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.Download, contentDescription = null)
@@ -308,7 +333,10 @@ fun UpdateSettingsSection(
         }
         OutlinedButton(
             onClick = onCheckUpdates,
-            enabled = updateStatus !is UpdateStatus.Checking && updateStatus !is UpdateStatus.Downloading && updateStatus !is UpdateStatus.Staging,
+            enabled = updateStatus !is UpdateStatus.Checking &&
+                updateStatus !is UpdateStatus.UpdatingRouter &&
+                updateStatus !is UpdateStatus.Downloading &&
+                updateStatus !is UpdateStatus.Staging,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Verificar atualizações")

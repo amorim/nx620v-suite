@@ -51,7 +51,7 @@ func TestRenderWifiDebugMarkdownAndRoute(t *testing.T) {
 		"IRQ":     "IRQ10_AFF=f QDISC=qdisc fq_codel",
 		"NETSTAT": "tx_bytes=999999\ntx_dropped=12\ntx_errors=0\nrx_dropped=0",
 		"MNT":     "tmpfs on /var/run/misc/misc_ro type tmpfs (rw)",
-		"FLAGS":   "T4_PRIMED=1\nT4_50=1\nE0_50=0\nE0_114=0",
+		"FLAGS":   "E0_50=0\nE0_114=0",
 		"DLM": "rai0 mac:[0x00245698]:00000302\nrai0 mac:[0x0024569c]:00000004\n" +
 			"rai0 mac:[0x002456a0]:00000008\nrai0 mac:[0x002456a4]:00000504\n" +
 			"rai0 mac:[0x002456a8]:00000010\nrai0 mac:[0x002456ac]:00000020\n",
@@ -78,7 +78,7 @@ func TestRenderWifiDebugMarkdownAndRoute(t *testing.T) {
 	md := renderWifiDebugMarkdown(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC), sec, guard)
 	for _, want := range []string{
 		"# NX620v Suite — Relatório Técnico Wi-Fi 5 GHz / 160 MHz & ABI E0",
-		"fallback para T4 — motivo: Driver mt_wifi.ko: hash divergente",
+		"E0 indisponível neste firmware — motivo: Driver mt_wifi.ko: hash divergente",
 		"negociou apenas `80M`",
 		"está em `1S`",
 		"desequilíbrio de antenas (`Δ=14 dB`",

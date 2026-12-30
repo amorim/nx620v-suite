@@ -911,10 +911,10 @@ export const WifiPage: React.FC = () => {
                     const tooltip = [
                       is160
                         ? ((base2.active || wifi160Guard?.base2?.active)
-                            ? `160 MHz calibrado em RAM (${calMode || '--'} · e2p 0x197=${e2p197})`
+                            ? `160 MHz calibrado em RAM (${calMode || 'E0'} · e2p 0x197=${e2p197})`
                             : '160 MHz ativo no driver')
                         : '5 GHz em 80 MHz',
-                      fallbackReason ? `Fallback T4: ${fallbackReason}` : '',
+                      fallbackReason ? `E0 indisponível: ${fallbackReason}` : '',
                       'Clique para baixar o relatório técnico completo (.md)',
                     ].filter(Boolean).join(' — ');
                     return (
@@ -1433,9 +1433,9 @@ export const WifiPage: React.FC = () => {
                     disabled={downloadingDebugMd}
                     onClick={() => void downloadWifiDebugMd()}
                     icon={<FileDownloadRoundedIcon sx={{ fontSize: 15 }} />}
-                    color={diagResult.system_and_eeprom?.t4_primed ? 'success' : 'warning'}
+                    color={diagResult.system_and_eeprom?.e0_primed ? 'success' : 'warning'}
                     title="Baixar relatório técnico completo (.md)"
-                    label={`${diagResult.system_and_eeprom?.calibration_mode || (diagResult.system_and_eeprom?.t4_primed ? 'T4' : 'OFF')}: ${diagResult.system_and_eeprom?.t4_primed ? 'OK' : 'OFF'}`}
+                    label={`${diagResult.system_and_eeprom?.calibration_mode || (diagResult.system_and_eeprom?.e0_primed ? 'E0' : 'OFF')}: ${diagResult.system_and_eeprom?.e0_primed ? 'OK' : 'OFF'}`}
                   />
                   {diagResult.clients_and_load?.load_window?.mcs_samples_count > 0 && (
                     <Chip size="small" label={`MCS ×${diagResult.clients_and_load.load_window.mcs_samples_count}`} />

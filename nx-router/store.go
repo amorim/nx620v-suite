@@ -37,7 +37,7 @@ func (c Config) HasPIN() bool {
 var defaults = map[string]string{
 	"starlink_earfcn": "3425", "starlink_plmn": "72435", "starlink_apn": "zap.vivo.com.br", "starlink_ipv4_only": "1",
 	"starlink_force_plmn": "0", "starlink_fast_pdn": "1", "starlink_pause_mobiledog": "1", "starlink_keepalive": "1", "starlink_active": "0",
-	"fan_mode": "factory", "fan_manual_gear": "3", "fan_temp_low": "55", "fan_temp_mid": "65", "fan_temp_turbo": "72", "fan_hysteresis": "3",
+	"fan_mode": "curve", "fan_manual_gear": "3", "fan_temp_low": "55", "fan_temp_mid": "65", "fan_temp_turbo": "72", "fan_hysteresis": "3",
 	"fan_boot_reapply": "0", "wifi_160_enforce": "0", "wifi_160_channel": "36", "privacy_locked": "0", "boot_reapply_enabled": "0",
 	"status_led_phone": "1", "tls_force_https": "0", "auto_update": "0", "update_repo": defaultUpdateRepo,
 }

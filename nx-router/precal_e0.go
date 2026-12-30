@@ -214,13 +214,12 @@ func findLocalMtWifiKO() string {
 // prepareE0Artifacts runs the strict composite fail-safe guard (kernel release, mt_wifi.ko digest,
 // N9 build date, 6-word N9 DLM signature, and /proc/kallsyms resolution) and writes
 // /tmp/nx_precal_bridge.ko + /tmp/nx_dpd_identity.bin strictly in RAM.
-// Returns "" on any mismatch/unavailability so apply160 safely falls back to T4,
-// recording the exact reason in w.e0FallbackReason for UI & debug visibility.
+// Returns "" on any mismatch/unavailability, recording the exact reason in w.e0FallbackReason.
 func (w *Wifi) prepareE0Artifacts() string {
 	setReason := func(r string) string {
 		w.e0FallbackReason = r
 		if r != "" {
-			log.Printf("E0 guard: %s (fallback T4)", r)
+			log.Printf("E0 guard: %s", r)
 		}
 		return ""
 	}

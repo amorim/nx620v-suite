@@ -178,12 +178,12 @@ fun WifiScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 5 GHz 160 MHz E0/T4 Autonomous RAM Patch
+        // 5 GHz 160 MHz E0 Autonomous RAM Patch
         item {
             val ctx = LocalContext.current
             val badgeText = when {
                 b2.applying -> b2.state.ifBlank { "APLICANDO..." }
-                b2.active && drv5.is160Mhz -> "160 MHz ${b2.calibrationMode}"
+                b2.active && drv5.is160Mhz -> "160 MHz E0"
                 drv5.is160Mhz -> "160 MHz"
                 else -> drv5.bwRaw.ifBlank { "80 MHz STOCK" }
             }
@@ -194,7 +194,7 @@ fun WifiScreen(
                 else -> MaterialTheme.colorScheme.outline
             }
             SectionCard(
-                title = "5 GHz 160 MHz (E0/T4 RAM)",
+                title = "5 GHz 160 MHz (E0 RAM)",
                 icon = Icons.Filled.Speed,
                 trailing = {
                     Surface(
@@ -240,7 +240,7 @@ fun WifiScreen(
                             if (b2.e2p197.isNotBlank()) append("e2p 0x197=${b2.e2p197} · 0x190=${b2.e2p190} ")
                             if (b2.primedBlocks.isNotEmpty()) append("· primed=${b2.primedBlocks.joinToString(",") { "cen$it" }} ")
                             if (b2.detail.isNotBlank()) append("\n${b2.detail}")
-                            if (b2.e0FallbackReason.isNotBlank()) append("\nFallback T4: ${b2.e0FallbackReason}")
+                            if (b2.e0FallbackReason.isNotBlank()) append("\nE0 indisponível: ${b2.e0FallbackReason}")
                         }.trim(),
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,

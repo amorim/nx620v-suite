@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -201,8 +202,10 @@ func (m *Modem) atBatch(cmds []string, sleeps map[int]float64, timeout time.Dura
 			return nil, err
 		}
 		p = append(p, fmt.Sprintf(`echo "__ATB_%d__"; /usr/sbin/mobile_cli send_at_cmd %s; echo "__ATE_%d__"`, i, shQuote(c), i))
-		if s, ok := sleeps[i]; ok {
-			p = append(p, "sleep "+strconv.FormatFloat(s, 'f', 2, 64))
+		if s, ok := sleeps[i]; ok && s > 0 {
+			// O BusyBox do NX620v nao aceita segundos fracionarios em sleep (ex.: "sleep 1.5" falha e dorme 0 ms).
+			secs := max(1, int(math.Ceil(s)))
+			p = append(p, "sleep "+strconv.Itoa(secs))
 		}
 	}
 	raw, err := m.sh.Run(strings.Join(append(p, mpClntCleanup), "\n"), timeout)

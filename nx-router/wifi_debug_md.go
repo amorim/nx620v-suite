@@ -654,12 +654,9 @@ func renderWifiDebugMarkdown(ts time.Time, sec map[string]string, guard *e0Guard
 	flags := sec["FLAGS"]
 	hasFlag := func(k string) bool { return strings.Contains(flags, k+"=1") }
 	e0Active := hasFlag("E0_50") || hasFlag("E0_114")
-	t4Active := hasFlag("T4_PRIMED") || hasFlag("T4_50") || hasFlag("T4_114")
 	calMode := "NONE"
 	if e0Active {
 		calMode = "E0"
-	} else if t4Active {
-		calMode = "T4"
 	}
 
 	e2p := map[string]string{}
@@ -695,7 +692,7 @@ func renderWifiDebugMarkdown(ts time.Time, sec map[string]string, guard *e0Guard
 	fmt.Fprintf(&b, "- **Privacidade:** MACs, SSIDs, senhas/PSKs e IPs públicos foram redigidos automaticamente. Seguro para compartilhar no GitHub ou Telegram.\n\n")
 
 	// Section 1: Automatic >1 Gbps Bottleneck Triage
-	fmt.Fprintf(&b, "## 1. Triagem Automática de Gargalos (> 1 Gbps & E0/T4)\n\n")
+	fmt.Fprintf(&b, "## 1. Triagem Automática de Gargalos (> 1 Gbps & E0)\n\n")
 	fmt.Fprintf(&b, "| Verificação | Status | Evidência / Diagnóstico |\n")
 	fmt.Fprintf(&b, "| :--- | :---: | :--- |\n")
 
@@ -711,21 +708,19 @@ func renderWifiDebugMarkdown(ts time.Time, sec map[string]string, guard *e0Guard
 
 	switch calMode {
 	case "E0":
-		row("Calibração SRAM N9 (E0/T4)", "OK", fmt.Sprintf("`E0` ativo (`E0_50=%v`, `E0_114=%v`, `0x002456ac=%s`).", hasFlag("E0_50"), hasFlag("E0_114"), or(hwRegs["0x002456ac"], "--")))
-	case "T4":
-		reason := "usando fallback legal T4 (2× CAC)"
-		if guard != nil && guard.FallbackReason != "" {
-			reason = "fallback para T4 — motivo: " + guard.FallbackReason
-		}
-		row("Calibração SRAM N9 (E0/T4)", "AVISO", reason)
+		row("Calibração SRAM N9 (E0)", "OK", fmt.Sprintf("`E0` ativo (`E0_50=%v`, `E0_114=%v`, `0x002456ac=%s`).", hasFlag("E0_50"), hasFlag("E0_114"), or(hwRegs["0x002456ac"], "--")))
 	default:
-		row("Calibração SRAM N9 (E0/T4)", "FALHA", "Nem E0 nem T4 aplicados neste boot — em boot frio 160 MHz sem calibração, o TX PER explode.")
+		reason := "Calibração E0 não aplicada neste boot — em boot frio 160 MHz sem E0, o TX PER explode."
+		if guard != nil && !guard.Ready && guard.FallbackReason != "" {
+			reason = "E0 indisponível neste firmware — motivo: " + guard.FallbackReason
+		}
+		row("Calibração SRAM N9 (E0)", "FALHA", reason)
 	}
 
 	if strings.EqualFold(hwRegs["0x002456ac"], "0x00000000") {
 		row("Máscara DPD 5G ePA (`0x002456ac`)", "OK", "`0x00000000` (destravada em RAM pelo E0).")
 	} else if hwRegs["0x002456ac"] != "" {
-		row("Máscara DPD 5G ePA (`0x002456ac`)", "AVISO", fmt.Sprintf("`%s` (valor de fábrica `0x00000020` — esperado em T4 ou 80 MHz).", hwRegs["0x002456ac"]))
+		row("Máscara DPD 5G ePA (`0x002456ac`)", "AVISO", fmt.Sprintf("`%s` (valor de fábrica `0x00000020` — esperado em 80 MHz).", hwRegs["0x002456ac"]))
 	}
 
 	if strings.HasSuffix(e2p["0x0197"], "00") && tmpfsOn {
@@ -829,7 +824,7 @@ func renderWifiDebugMarkdown(ts time.Time, sec map[string]string, guard *e0Guard
 	// Section 2: E0 Guard & Firmware / Kernel ABI Fingerprint
 	fmt.Fprintf(&b, "## 2. Guarda E0 & Fingerprint de Firmware / Kernel (Suporte Multi-Firmware)\n\n")
 	if guard != nil {
-		fmt.Fprintf(&b, "- **Veredito da Guarda E0:** `%s`\n", map[bool]string{true: "APROVADO (pronto para E0)", false: "FALLBACK PARA T4 — " + guard.FallbackReason}[guard.Ready])
+		fmt.Fprintf(&b, "- **Veredito da Guarda E0:** `%s`\n", map[bool]string{true: "APROVADO (pronto para E0)", false: "BLOQUEADO — " + guard.FallbackReason}[guard.Ready])
 		vendOneLine := strings.Join(strings.Fields(strings.ReplaceAll(sec["VEND"], "\n", " · ")), " ")
 		fmt.Fprintf(&b, "- **Plataforma / Vendor:** `%s` · `%s`\n", strings.TrimSpace(sec["PLAT"]), vendOneLine)
 		fmt.Fprintf(&b, "- **Kernel (`uname -a`):** `%s`\n", strings.TrimSpace(sec["UNAME"]))
@@ -868,7 +863,7 @@ func renderWifiDebugMarkdown(ts time.Time, sec map[string]string, guard *e0Guard
 	if strings.EqualFold(maskGot, "0x00000000") {
 		maskSt = "UNLOCKED (E0)"
 	} else if strings.EqualFold(maskGot, "0x00000020") {
-		maskSt = "FACTORY (T4/80M)"
+		maskSt = "FACTORY (80M)"
 	}
 	fmt.Fprintf(&b, "| `0x%s` | `0x00000000` (E0) / `0x00000020` (fábrica) | `%s` | **%s** |\n\n", e05GEPAMaskAddr, maskGot, maskSt)
 

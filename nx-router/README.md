@@ -12,7 +12,7 @@ A página é a mesma do projeto (`web/static`), embutida no programa.
 
 | Módulos no binário embarcado (`nx-router`) |
 |---|
-| Visão geral, console AT, eSIM (ler, ativar, renomear, apagar, avisos, baixar perfil), rádio, predefinições, SIM, SMS, Wi-Fi e 160 MHz (com calibração E0 + fallback T4), ventoinha, hardware, privacidade (ciente de CWMP/`nx-acs`), logs, terminal, Starlink, gravação, aviso após reiniciar, Speedtest WAN (Ookla CLI) + LAN (HTTP navegador e `nx_speedd`), NetLoad em RAM e Mapa Anatel (streaming XZ + SQLite sob demanda) |
+| Visão geral, console AT, eSIM (ler, ativar, renomear, apagar, avisos, baixar perfil), rádio, predefinições, SIM, SMS, Wi-Fi e 160 MHz (calibração E0), ventoinha, hardware, privacidade (ciente de CWMP/`nx-acs`), logs, terminal, Starlink, gravação, aviso após reiniciar, Speedtest WAN (Ookla CLI) + LAN (HTTP navegador e `nx_speedd`), NetLoad em RAM e Mapa Anatel (streaming XZ + SQLite sob demanda) |
 
 ## Instalar ou atualizar (zero Python)
 

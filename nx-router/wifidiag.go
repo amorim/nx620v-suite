@@ -431,12 +431,10 @@ func (w *Wifi) Diagnostic(q diagReq) (M, error) {
 		}
 		return b
 	}
-	e0, t4 := blocks("E0"), strings.Contains(md5, "T4_PRIMED=1")
+	e0 := blocks("E0")
 	cal := "NONE"
 	if len(e0) > 0 {
 		cal = "E0"
-	} else if t4 {
-		cal = "T4"
 	}
 	var up any
 	if f := strings.Fields(sec("UP")); len(f) > 0 && reUp.MatchString(f[0]) {
@@ -475,7 +473,7 @@ func (w *Wifi) Diagnostic(q diagReq) (M, error) {
 		"system_and_eeprom": M{
 			"platform_ver": sec("VER"), "vendor_info": sec("VEND"), "uptime_sec": up, "cpu_mhz": mhz(find(reCurF, sec("CPU"))), "cpu_governor": gov,
 			"hwnat_raw": sec("HNAT"), "misc_ro_mount": sec("MNT"), "eeprom_md5": md5, "calibration_mode": cal, "e0_primed": len(e0) > 0,
-			"e0_primed_blocks": e0, "t4_primed": t4 || len(e0) > 0, "t4_primed_blocks": blocks("T4"), "script_status_160": sec("STAT160"),
+			"e0_primed_blocks": e0, "script_status_160": sec("STAT160"),
 			"script_log_160_tail": splitLines(sec("LOG160")), "e2p_key_regs": parseE2P(sec("E2P_KEY")), "hw_regs": hw,
 			"e2p_rf_tables": parseE2P(sec("E2P_DELTA")), "dat_5g_sanitized": sanitizeDat(sec("DAT"), q.HideSSID),
 		},
@@ -502,12 +500,12 @@ func diagHints(b M) []string {
 	txPer, _ := toFloat(lw["delta_tx_per_pct"])
 	if !on {
 		add("Rádio 5 GHz NÃO está em 160 MHz (BW atual: %s).", or(str(d["bw"]), "desconhecido"))
-	} else if !boolean(se["t4_primed"]) {
-		add("Destravamento E0/T4 não consta como executado neste boot — SRAM N9 pode estar descalibrada.")
+	} else if !boolean(se["e0_primed"]) {
+		add("Destravamento E0 não consta como executado neste boot — SRAM N9 pode estar descalibrada.")
 	} else if in(cen, 50, 114) {
-		done := append(append([]int{}, se["t4_primed_blocks"].([]int)...), se["e0_primed_blocks"].([]int)...)
+		done := se["e0_primed_blocks"].([]int)
 		if len(done) > 0 && !in(cen, done...) {
-			add("Bloco 160 MHz atual (cen=%d) ainda não foi calibrado via E0/T4 — reaplicar 160 MHz neste bloco estabiliza o enlace.", cen)
+			add("Bloco 160 MHz atual (cen=%d) ainda não foi calibrado via E0 — reaplicar 160 MHz neste bloco estabiliza o enlace.", cen)
 		}
 	}
 	if on && integer(d["channel"]) >= 100 && txPer > 5 {

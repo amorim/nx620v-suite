@@ -376,20 +376,20 @@ export const OverviewPage: React.FC = () => {
               <Box>
                 <Typography variant="subtitle1" fontWeight={600}>
                   {sl.satellite_has_ip
-                    ? `Starlink Connected (${telemetry?.ipv4})`
+                    ? `Starlink Conectado${sl.current_enb_id ? ` · Satélite eNB ${sl.current_enb_id}` : ''} (${telemetry?.ipv4})`
                     : sl.satellite_detected
-                      ? `Starlink Signal · EARFCN ${sl.config?.earfcn ?? 3425}`
-                      : `Hunting Starlink · EARFCN ${sl.config?.earfcn ?? 3425}`}
+                      ? `Satélite Starlink${sl.current_enb_id ? ` eNB ${sl.current_enb_id}` : ''} · EARFCN ${sl.config?.earfcn ?? 3425}`
+                      : `Caçando Starlink · EARFCN ${sl.config?.earfcn ?? 3425}`}
                 </Typography>
                 <Typography variant="caption" sx={{ opacity: 0.88, fontFamily: theme.m3.monoFont }}>
                   {sl.satellite_detected
-                    ? `Pass #${sl.current_pass_id ?? '-'} · PCIs: ${(sl.current_pcis || []).join(', ') || '-'} · RSRP ${sl.best_rsrp ?? '--'} · SINR ${sl.best_sinr ?? '--'}`
+                    ? `Pass #${sl.current_pass_id ?? '-'} · eNB: ${(sl.current_enb_ids || []).join(', ') || sl.current_enb_id || '-'} · PCIs: ${(sl.current_pcis || []).join(', ') || '-'} · RSRP ${sl.best_rsrp ?? '--'} · SINR ${sl.best_sinr ?? '--'}`
                     : `mobiledog ${mdogLabel} · ${(telemetry?.cereg_raw || '').split('\n')[0]}`}
                 </Typography>
               </Box>
               <Stack direction="row" spacing={1}>
-                <Button size="small" variant="contained" onClick={() => restoreNormalQuick('5g')}>
-                  {t('overview.restore5g')}
+                <Button size="small" variant="contained" onClick={() => restoreNormalQuick()}>
+                  {t('overview.restoreNormal')}
                 </Button>
                 <Button size="small" variant="outlined" color="inherit" onClick={() => setActiveTab('starlink')}>
                   {t('common.details')}
@@ -558,15 +558,19 @@ export const OverviewPage: React.FC = () => {
                 />
               </Stack>
               <Typography variant="h6" sx={{ fontFamily: theme.m3.monoFont, fontWeight: 600 }}>
-                EARFCN {sl.config?.earfcn ?? 3425}
+                {sl.current_enb_id ? `eNB ${sl.current_enb_id}` : `EARFCN ${sl.config?.earfcn ?? 3425}`}
               </Typography>
               <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
                 {sl.satellite_detected
-                  ? `RSRP ${sl.best_rsrp ?? '--'} · SINR ${sl.best_sinr ?? '--'}`
+                  ? `EARFCN ${sl.config?.earfcn ?? 3425} · RSRP ${sl.best_rsrp ?? '--'} · SINR ${sl.best_sinr ?? '--'}`
                   : `PLMN ${sl.config?.plmn || '72435'}`}
               </Typography>
               <Stack direction="row" justifyContent="space-between" sx={{ mt: 1, fontFamily: theme.m3.monoFont, fontSize: '0.75rem' }}>
-                <span>PCIs: {(sl.current_pcis || []).join(',') || '--'}</span>
+                <span>
+                  {sl.current_enb_ids?.length
+                    ? `Sat: ${sl.current_enb_ids.join(',')}`
+                    : `PCIs: ${(sl.current_pcis || []).join(',') || '--'}`}
+                </span>
                 <span>IP: {sl.satellite_has_ip ? telemetry?.ipv4 : '--'}</span>
               </Stack>
               <Box sx={{ flexGrow: 1 }} />
@@ -574,8 +578,8 @@ export const OverviewPage: React.FC = () => {
                 <Button size="small" variant="contained" onClick={activateStarlinkQuick} sx={{ flex: 1 }}>
                   {`Lock ${sl.config?.earfcn ?? 3425}`}
                 </Button>
-                <Button size="small" variant="outlined" onClick={() => restoreNormalQuick('5g')}>
-                  5G
+                <Button size="small" variant="outlined" onClick={() => restoreNormalQuick()}>
+                  {t('overview.restoreNormal')}
                 </Button>
                 <Tooltip title={t('overview.audioAlert')}>
                   <IconButton size="small" onClick={() => setSatAudio(!satAudio)}>

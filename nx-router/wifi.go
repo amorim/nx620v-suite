@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-// Wifi cobre os radios ra0 (2.4 GHz) e rai0 (5 GHz), inclusive 160 MHz so em RAM (primer T4, com DFS).
+// Wifi cobre os radios ra0 (2.4 GHz) e rai0 (5 GHz), inclusive 160 MHz so em RAM (modulo E0, com DFS).
 type Wifi struct {
 	m       *Modem
 	api     DataModel
@@ -111,18 +111,19 @@ func parseBase2(raw string) M {
 		}
 	}
 	mounted, primed, blk, e0 := has("TMPFS=1"), has("PRIMED=1"), blocks("PRIMED"), blocks("E0")
-	applying, t4 := has("LOCKED=1"), primed || len(blk) > 0
+	applying := has("LOCKED=1")
+	detail := strings.TrimSpace(find(reDetail, raw))
+	hasLegacyT4Flags := primed || len(blk) > 0
+	legacyT4 := (hasLegacyT4Flags || strings.Contains(detail, "mode=T4")) && len(e0) == 0
 	mode := "NONE"
 	if len(e0) > 0 {
 		mode = "E0"
-	} else if t4 {
-		mode = "T4"
 	}
 	return M{
-		"active":   mounted && (t4 || len(e0) > 0) && strings.HasSuffix(reg["0x0197"], "00") && !applying,
-		"applying": applying, "state": strings.TrimSpace(find(reState, raw)), "detail": strings.TrimSpace(find(reDetail, raw)),
+		"active":   mounted && len(e0) > 0 && strings.HasSuffix(reg["0x0197"], "00") && !applying,
+		"applying": applying, "state": strings.TrimSpace(find(reState, raw)), "detail": detail,
 		"calibration_mode": mode, "tmpfs_mounted": mounted, "e0_primed": len(e0) > 0, "e0_primed_blocks": e0,
-		"t4_primed": t4 || len(e0) > 0, "t4_primed_blocks": blk,
+		"legacy_t4": legacyT4, "legacy_t4_flags": hasLegacyT4Flags,
 		"e2p_52": reg["0x0052"], "e2p_190": reg["0x0190"], "e2p_197": reg["0x0197"], "disable_calfree": find(reDCF, raw) == "1",
 	}
 }
@@ -404,9 +405,8 @@ func (w *Wifi) apply160(ch int, guard bool, reason string, calibrate, force, wai
 		if cur, err = w.readBase2(); err != nil {
 			return nil, err
 		}
-		t4Blk, _ := cur["t4_primed_blocks"].([]int)
 		e0Blk, _ := cur["e0_primed_blocks"].([]int)
-		done := slices.Contains(t4Blk, cen) || slices.Contains(e0Blk, cen)
+		done := slices.Contains(e0Blk, cen)
 		if force || wait || !boolean(cur["active"]) || !done {
 			primed = force || !done
 			md5 := ""
@@ -416,33 +416,25 @@ func (w *Wifi) apply160(ch int, guard bool, reason string, calibrate, force, wai
 				}
 			}
 			e0Params := w.prepareE0Artifacts()
-			s := fill("apply160", "CH", ch, "CEN80", cen80, "CEN", cen, "EXT", ext, "FORCE", bit(force), "WAIT", bit(wait), "MD5", md5)
-			if e0Params != "" {
-				s = strings.Replace(s, "E0_READY=0\nE0_PARAMS=\"\"", "E0_READY=1\nE0_PARAMS=\""+e0Params+"\"", 1)
+			if e0Params == "" {
+				return nil, bad("Calibração 160 MHz E0 indisponível neste firmware: %s", or(w.e0FallbackReason, "guarda E0 não aprovada"))
 			}
+			s := fill("apply160", "CH", ch, "CEN80", cen80, "CEN", cen, "EXT", ext, "FORCE", bit(force), "WAIT", bit(wait), "MD5", md5)
+			s = strings.Replace(s, "E0_READY=0\nE0_PARAMS=\"\"", "E0_READY=1\nE0_PARAMS=\""+e0Params+"\"", 1)
 			if out, err = w.launch(s, "/tmp/nx620v_apply_160.sh", "/tmp/nx620v_160.log", "NX160_EOF", "DISPATCH_160_OK"); err != nil {
 				return nil, err
 			}
 			if !strings.Contains(out, "DISPATCH_160_OK") {
-				return nil, fmt.Errorf("Falha ao disparar script de calibração 160 MHz no roteador: %s", out)
+				return nil, fmt.Errorf("Falha ao disparar script de calibração 160 MHz E0 no roteador: %s", out)
 			}
-			calMode := "T4"
-			out = "DISPATCHED_T4"
-			if e0Params != "" {
-				calMode = "E0"
-				out = "DISPATCHED_E0"
-			}
+			out = "DISPATCHED_E0"
 			sent = true
-			state := "APPLYING_160"
+			state := "APPLYING_E0"
 			if wait {
 				state = "WAITING_TR181"
-			} else if calMode == "E0" {
-				state = "APPLYING_E0"
-			} else if primed {
-				state = "PRIMING_T4"
 			}
 			w.base2 = clone(cur)
-			w.base2["applying"], w.base2["calibration_mode"], w.base2["state"] = true, calMode, state
+			w.base2["applying"], w.base2["calibration_mode"], w.base2["state"] = true, "E0", state
 		}
 	}
 	if !sent {
@@ -469,7 +461,7 @@ func (w *Wifi) apply160(ch int, guard bool, reason string, calibrate, force, wai
 	}
 	return M{
 		"ok": true, "dispatched": sent, "channel": ch, "cen_ch": cen, "driver_5g": clone(w.driver), "base2": clone(w.base2),
-		"ran_t4_primer": primed, "guard": w.guard(), "output": or(out, "OK"),
+		"ran_e0_unlock": primed, "guard": w.guard(), "output": or(out, "OK"),
 	}, nil
 }
 
@@ -505,7 +497,7 @@ func (w *Wifi) restore(reload, wait bool) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	w.base2 = M{"active": false, "applying": false, "state": "REVERTING", "detail": "", "tmpfs_mounted": false, "t4_primed": false,
+	w.base2 = M{"active": false, "applying": false, "state": "REVERTING", "detail": "", "calibration_mode": "NONE", "tmpfs_mounted": false, "e0_primed": false,
 		"e2p_52": "", "e2p_190": "", "e2p_197": "", "disable_calfree": false}
 	return M{"ok": strings.Contains(out, "DISPATCH_REVERT_OK"), "was_mounted": mounted, "reloaded": true, "dispatched": true,
 		"base2": clone(w.base2), "output": out}, nil
@@ -515,6 +507,38 @@ func (w *Wifi) Restore() (M, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.restore(true, false)
+}
+
+// MigrateFromT4 detecta qualquer estado legado T4 ao iniciar o servico:
+// remove flags T4 obsoletas e migra para E0 (se 160 MHz estiver ativo e E0 aprovado)
+// ou reverte integralmente para 80 MHz de fabrica.
+func (w *Wifi) MigrateFromT4() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	cur, err := w.readBase2()
+	if err != nil || boolean(cur["applying"]) {
+		return
+	}
+	// Remove flags T4 antigas mesmo quando E0 ja esta ativo (residuo de versoes <= 2.0.8)
+	if boolean(cur["legacy_t4_flags"]) {
+		_, _ = w.m.run("rm -f /tmp/nx620v_160_t4_primed /tmp/nx620v_160_t4_primed_cen50 /tmp/nx620v_160_t4_primed_cen114", 6)
+	}
+	if !boolean(cur["legacy_t4"]) {
+		return
+	}
+	log.Print("wifi: patch T4 legado detectado — alinhando unidade para E0 / 80 MHz limpo")
+	if w.guardOn() && !w.pending() {
+		if _, err := w.apply160(w.guardChannel(), true, "migrate_t4_to_e0", true, true, false); err == nil {
+			log.Printf("wifi: unidade migrada de T4 para E0 no canal %d", w.guardChannel())
+			return
+		} else {
+			log.Printf("wifi: E0 indisponivel na migracao T4 (%v) — revertendo para 80 MHz de fabrica", err)
+			_ = w.setGuard(false, nil)
+		}
+	}
+	if _, err := w.restore(true, false); err != nil {
+		log.Printf("wifi: falha ao reverter T4 legado: %v", err)
+	}
 }
 
 // Check religa os 160 MHz se o radio cair para 80 MHz dentro do mesmo boot.
@@ -539,11 +563,11 @@ func (w *Wifi) enforce(ch int) error {
 	if boolean(w.base2["active"]) && boolean(w.driver["is_160mhz"]) && w.driver["channel"] == ch {
 		cen, _, _ := center(ch) // ja confirmado: checagem passiva, sem iwpriv
 		raw, err := w.m.run(fmt.Sprintf(`mount | grep -q "tmpfs on %s" && echo "T=1" || echo "T=0"; `+
-			`[ -f /tmp/nx620v_160_e0_primed_cen%d -o -f /tmp/nx620v_160_t4_primed_cen%d -o -f /tmp/nx620v_160_t4_primed ] && echo "P=1" || echo "P=0"; `+
+			`[ -f /tmp/nx620v_160_e0_primed_cen%d ] && echo "P=1" || echo "P=0"; `+
 			`grep -q "^HT_MpduDensity=0" %s 2>/dev/null && echo "M=1" || echo "M=0"; `+
 			`grep -q "^VHT_BW=2" %s 2>/dev/null && echo "B=1" || echo "B=0"; `+
 			`if [ -d %s ] && kill -0 "$(cat %s/pid 2>/dev/null)" 2>/dev/null; then echo "L=1"; else echo "L=0"; fi`,
-			miscRO, cen, cen, dat5G, dat5G, lock160, lock160), 8)
+			miscRO, cen, dat5G, dat5G, lock160, lock160), 8)
 		if err != nil {
 			return err
 		}
@@ -555,6 +579,15 @@ func (w *Wifi) enforce(ch int) error {
 	b, err := w.readBase2()
 	if err != nil || boolean(b["applying"]) {
 		return err
+	}
+	if boolean(b["legacy_t4"]) {
+		_, _ = w.m.run("rm -f /tmp/nx620v_160_t4_primed /tmp/nx620v_160_t4_primed_cen50 /tmp/nx620v_160_t4_primed_cen114", 6)
+		if _, err := w.apply160(ch, true, "migrate_t4_to_e0", true, true, false); err != nil {
+			_ = w.setGuard(false, nil)
+			_, _ = w.restore(true, false)
+			return err
+		}
+		return nil
 	}
 	d, err := w.readDriver()
 	if err != nil {
@@ -897,7 +930,7 @@ func (w *Wifi) radio160(stack string, f *Fields) (M, error) {
 		r["dfs_warning"] = err.Error()
 	}
 	r["bypass_160mhz"], r["dispatched"], r["channel_160"], r["cen_ch_160"] = true, true, ch, cen
-	r["base2"], r["ran_t4_primer"], r["guard_160"] = b["base2"], b["ran_t4_primer"], w.guard()
+	r["base2"], r["ran_e0_unlock"], r["guard_160"] = b["base2"], b["ran_e0_unlock"], w.guard()
 	return r, nil
 }
 

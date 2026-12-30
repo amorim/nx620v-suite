@@ -66,7 +66,10 @@ func (s *Server) savedItems() []M {
 	case "manual":
 		add("fan", "Cooler / Ventoinha", "Manual ("+gearNames[max(0, min(3, atoi(g("fan_manual_gear"))))]+")")
 	case "curve":
-		add("fan", "Cooler / Ventoinha", "Curva ("+g("fan_temp_low")+"/"+g("fan_temp_mid")+"/"+g("fan_temp_turbo")+" °C)")
+		// Curva ja e o padrao: so lista no prompt de reinicio se houve pausa explicita (boot_fan_mode).
+		if g("boot_fan_mode") != "" {
+			add("fan", "Cooler / Ventoinha", "Curva ("+g("fan_temp_low")+"/"+g("fan_temp_mid")+"/"+g("fan_temp_turbo")+" °C)")
+		}
 	}
 	if v := g("boot_cpu_governor"); v != "" && v != "schedutil" {
 		add("cpu_governor", "CPU Governor", v)
@@ -329,7 +332,7 @@ func (s *Server) revertAll() M {
 		if _, err = s.modem.atBatch([]string{
 			"AT+EGCELLLOCK=0", "AT+E5GOPT=7", `AT+EGMC=1,"rx_mimo_set",1,1,1,1,1,1`, `AT+ESBP=6,"SBP_NR_SA_RX_DOWNGRADE",0`,
 			"AT+CEMODE=2", "AT+EFD=2,1", "AT+CFUN=4", "AT+CFUN=1",
-		}, map[int]float64{6: 1.5}, batchTime); err != nil {
+		}, map[int]float64{6: 2}, batchTime); err != nil {
 			return
 		}
 		s.modem.sleep(1500 * time.Millisecond)

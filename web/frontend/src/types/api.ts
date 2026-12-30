@@ -187,7 +187,6 @@ export interface Wifi160Base2Status {
   e0_fallback_reason?: string;
   tmpfs_mounted?: boolean;
   e0_primed?: boolean;
-  t4_primed?: boolean;
   e2p_52?: string;
   e2p_190?: string;
   e2p_197?: string;
@@ -251,9 +250,12 @@ export interface StarlinkStatus {
     keepalive: boolean;
   };
   current_pass_id?: number | null;
+  current_enb_id?: number | null;
+  current_enb_ids?: number[];
   current_pcis?: number[];
   best_rsrp?: number | null;
   best_sinr?: number | null;
+  has_saved_state?: boolean;
   actions_log?: { ts: number; msg: string }[];
 }
 
@@ -524,6 +526,7 @@ export interface StarlinkPass {
   ended_at?: number | null;
   earfcn: number;
   plmn?: string;
+  enb_ids?: number[];
   pcis?: number[];
   best_rsrp?: number | null;
   best_sinr?: number | null;

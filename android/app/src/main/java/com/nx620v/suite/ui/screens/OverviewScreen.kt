@@ -202,8 +202,8 @@ fun OverviewScreen(
                     ) {
                         Text(
                             text = when {
-                                t.starlinkHasIp -> "Starlink Conectado (${t.ipv4})"
-                                t.starlinkDetected -> "Sinal Starlink · EARFCN ${t.starlinkEarfcn}"
+                                t.starlinkHasIp -> "Starlink Conectado${t.starlinkEnbId?.let { " · eNB $it" }.orEmpty()} (${t.ipv4})"
+                                t.starlinkDetected -> "Satélite Starlink${t.starlinkEnbId?.let { " eNB $it" }.orEmpty()} · EARFCN ${t.starlinkEarfcn}"
                                 else -> "Caçando Starlink · EARFCN ${t.starlinkEarfcn}"
                             },
                             style = MaterialTheme.typography.titleSmall,
@@ -212,7 +212,8 @@ fun OverviewScreen(
                         )
                         Text(
                             text = if (t.starlinkDetected) {
-                                "PCIs: ${t.starlinkPcis.joinToString(", ").ifBlank { "-" }} · RSRP ${t.starlinkBestRsrp?.let { "%.0f".format(Locale.US, it) } ?: "--"} · SINR ${t.starlinkBestSinr?.let { "%.1f".format(Locale.US, it) } ?: "--"}"
+                                val enbTxt = t.starlinkEnbIds.joinToString(", ").ifBlank { t.starlinkEnbId?.toString() ?: "-" }
+                                "eNB: $enbTxt · PCIs: ${t.starlinkPcis.joinToString(", ").ifBlank { "-" }} · RSRP ${t.starlinkBestRsrp?.let { "%.0f".format(Locale.US, it) } ?: "--"} · SINR ${t.starlinkBestSinr?.let { "%.1f".format(Locale.US, it) } ?: "--"}"
                             } else {
                                 "PLMN ${t.starlinkPlmn} · mobiledog ${t.mobiledogState}"
                             },
@@ -224,7 +225,7 @@ fun OverviewScreen(
                             Button(
                                 onClick = { vm.deactivateStarlink() },
                                 enabled = !state.busy,
-                            ) { Text("Restaurar 5G") }
+                            ) { Text("Restaurar") }
                             OutlinedButton(onClick = { onNavigate(Destination.STARLINK) }) {
                                 Text("Detalhes")
                             }
@@ -866,13 +867,13 @@ fun OverviewScreen(
                 ) {
                     Column {
                         Text(
-                            text = "EARFCN ${t.starlinkEarfcn}",
+                            text = t.starlinkEnbId?.let { "Satélite eNB $it" } ?: "EARFCN ${t.starlinkEarfcn}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                         )
                         Text(
-                            text = "PLMN ${t.starlinkPlmn} · PCIs: ${t.starlinkPcis.joinToString(",").ifBlank { "--" }}",
+                            text = "PLMN ${t.starlinkPlmn} · eNB: ${t.starlinkEnbIds.joinToString(",").ifBlank { "--" }} · PCIs: ${t.starlinkPcis.joinToString(",").ifBlank { "--" }}",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -885,11 +886,11 @@ fun OverviewScreen(
                                     earfcn = t.starlinkEarfcn,
                                     plmn = t.starlinkPlmn,
                                     apn = state.starlink.apn,
-                                    ipv4Only = true,
-                                    fastPdn = true,
-                                    pauseMobiledog = true,
-                                    forcePlmn = true,
-                                    keepalive = true,
+                                    ipv4Only = state.starlink.ipv4Only,
+                                    fastPdn = state.starlink.fastPdn,
+                                    pauseMobiledog = state.starlink.pauseMobiledog,
+                                    forcePlmn = state.starlink.forcePlmn,
+                                    keepalive = state.starlink.keepalive,
                                 )
                             },
                             enabled = state.connected && !state.busy,
@@ -897,7 +898,7 @@ fun OverviewScreen(
                         OutlinedButton(
                             onClick = { vm.deactivateStarlink() },
                             enabled = state.connected && !state.busy,
-                        ) { Text("5G") }
+                        ) { Text("Restaurar") }
                     }
                 }
             }

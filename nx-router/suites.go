@@ -798,7 +798,7 @@ func (s *Suites) power(action string) (M, error) {
 		}
 		return M{"ok": true, "output": "Escuta de eventos do painel reiniciada com segurança."}, nil
 	case "router_reboot":
-		o, err := s.m.run("(sleep 0.5; reboot) >/dev/null 2>&1 & echo REBOOT_SCHEDULED", 6)
+		o, err := s.m.run("(sleep 1; reboot) >/dev/null 2>&1 & echo REBOOT_SCHEDULED", 6)
 		return M{"ok": true, "dispatched": true, "output": or(strings.TrimSpace(o), "Reboot agendado!")}, err
 	}
 	return nil, bad("Ação de energia inválida: %s", action)
@@ -883,7 +883,7 @@ func (s *Suites) setDiag(on bool, port int) (M, error) {
 	if !strings.HasSuffix(cfg, "\n") {
 		cfg += "\n"
 	}
-	if _, err := s.m.run("cat <<'__DIAG_CFG__' > /tmp/config_uci/system\n"+cfg+"__DIAG_CFG__\n/usr/bin/emdlogger1 >/dev/null 2>&1 &\nsleep 1.5\n/usr/bin/log_controld >/dev/null 2>&1 &", 12); err != nil {
+	if _, err := s.m.run("cat <<'__DIAG_CFG__' > /tmp/config_uci/system\n"+cfg+"__DIAG_CFG__\n/usr/bin/emdlogger1 >/dev/null 2>&1 &\nsleep 2\n/usr/bin/log_controld >/dev/null 2>&1 &", 12); err != nil {
 		return nil, err
 	}
 	st, err := s.diagStatus()
@@ -907,6 +907,6 @@ func pcapScript(iface string, secs int, bpf, file string) (string, error) {
 	if bpf != "" {
 		bpf = " " + shArg(bpf)
 	}
-	return fmt.Sprintf("/usr/sbin/tcpdump -i %s -c 5000 -s 0 -w %s%s >/dev/null 2>&1 &\nTPID=$!\nsleep %d\nkill -INT $TPID 2>/dev/null; sleep 0.4; kill -9 $TPID 2>/dev/null\n",
+	return fmt.Sprintf("/usr/sbin/tcpdump -i %s -c 5000 -s 0 -w %s%s >/dev/null 2>&1 &\nTPID=$!\nsleep %d\nkill -INT $TPID 2>/dev/null; sleep 1; kill -9 $TPID 2>/dev/null\n",
 		shArg(iface), file, bpf, max(1, min(60, secs))), nil
 }

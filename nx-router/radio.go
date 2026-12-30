@@ -673,8 +673,8 @@ func (m *Modem) mobiledog(action string) (M, error) {
 	sc, ok := map[string]string{
 		"pause":  "killall -STOP mobiledog 2>&1 || true; pidof mobiledog || true",
 		"resume": "killall -CONT mobiledog 2>&1 || true; pidof mobiledog || true",
-		"stop":   "killall -CONT mobiledog 2>/dev/null || true; killall mobiledog 2>&1 || true; sleep 0.2; pidof mobiledog || true",
-		"start":  "if pidof mobiledog >/dev/null; then killall -CONT mobiledog 2>/dev/null || true; else /usr/sbin/mobiledog >/dev/null 2>&1 & fi; sleep 0.3; pidof mobiledog || true",
+		"stop":   "killall -CONT mobiledog 2>/dev/null || true; killall mobiledog 2>&1 || true; sleep 1; pidof mobiledog || true",
+		"start":  "if pidof mobiledog >/dev/null; then killall -CONT mobiledog 2>/dev/null || true; else /usr/sbin/mobiledog </dev/null >/dev/null 2>&1 & fi; sleep 1; pidof mobiledog || true",
 		"status": "pidof mobiledog || true",
 	}[act]
 	if !ok {
@@ -778,7 +778,7 @@ func (m *Modem) voice(action, param string) (string, error) {
 		if !reDTMF.MatchString(d) {
 			return "", bad("Tom DTMF inválido (use 0-9, A-D, * ou #).")
 		}
-		return m.run("/usr/sbin/mobile_cli start_dtmf "+shArg(d)+" 2>&1; sleep 0.2; /usr/sbin/mobile_cli stop_dtmf 2>&1", 20)
+		return m.run("/usr/sbin/mobile_cli start_dtmf "+shArg(d)+" 2>&1; sleep 1; /usr/sbin/mobile_cli stop_dtmf 2>&1", 20)
 	}
 	return "", bad("Ação de voz desconhecida: %s", action)
 }
@@ -809,8 +809,8 @@ func (m *Modem) setApnIA(apn string, pdp, roam int) (string, error) {
 	if !inRange(pdp, 1, 3) || !inRange(roam, 1, 3) {
 		return "", bad("pdp_type e roaming_type devem ser 1 (IPv4), 2 (IPv6) ou 3 (IPv4v6).")
 	}
-	fb := fmt.Sprintf(`AT+CGDCONT=1,"%s","%s"`, []string{"IP", "IPV6", "IPV4V6"}[pdp-1], a)
-	return m.run(fmt.Sprintf("mipc_wan_cli --apn_ia_set %s %d %d 2>&1 || /usr/sbin/mobile_cli send_at_cmd %s 2>&1", shArg(a), pdp, roam, shArg(fb)), 20)
+	fb := fmt.Sprintf(`AT+CGDCONT=0,"%s","%s"`, []string{"IP", "IPV6", "IPV4V6"}[pdp-1], a)
+	return m.run(fmt.Sprintf("mipc_wan_cli --apn_ia_set %s %d %d 2>&1; /usr/sbin/mobile_cli send_at_cmd %s 2>&1", shArg(a), pdp, roam, shArg(fb)), 20)
 }
 
 func pdnStart(apn string, ipType int) (string, error) {
@@ -824,12 +824,48 @@ func pdnStart(apn string, ipType int) (string, error) {
 	return "/bin/ubus call modem_pdn start " + shArg(fmt.Sprintf(`{"apn":"%s","pincode":"","user":"","password":"","auth_type":0,"ip_type":%d}`, a, ipType)) + " 2>&1", nil
 }
 
+// triggerPDN ativa o contexto PDN diretamente via MIPC (mtk_act_data_call), sem passar por
+// ubus modem_pdn start (que conflita com o daemon mobile/ql_netd no T750).
+// Quando ipType=1 (IPv4) falha sem endereco, tenta automaticamente IPv4v6 (3).
 func (m *Modem) triggerPDN(apn string, ipType int) (string, error) {
-	c, err := pdnStart(apn, ipType)
+	a, err := cleanAPN(apn)
 	if err != nil {
 		return "", err
 	}
-	return m.run(c, 20)
+	if !inRange(ipType, 1, 3) {
+		return "", bad("ip_type deve ser 1 (IPv4), 2 (IPv6) ou 3 (IPv4v6).")
+	}
+	fallbackPdp := ""
+	if ipType == 1 {
+		fallbackPdp = fmt.Sprintf(`if [ -z "$IFID" ] || [ -z "$V4" ]; then
+  ACT=$(/usr/bin/mtk_act_data_call %s 1 3 3 2>&1)
+  IFID=$(echo "$ACT" | sed -n 's/.*interface_id: *\([0-9]*\).*/\1/p' | head -n 1)
+  V4=$(echo "$ACT" | sed -n 's/.*v4 addr:\([0-9.]*\).*/\1/p' | head -n 1)
+  DNS=$(echo "$ACT" | sed -n 's/.*dns v4 addr:\([0-9.]*\).*/\1/p' | head -n 1)
+  PDP_USED=3
+fi
+`, shArg(a))
+	}
+	script := fmt.Sprintf(`export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+PDP_USED=%d
+ACT=$(/usr/bin/mtk_act_data_call %s 1 %d %d 2>&1)
+IFID=$(echo "$ACT" | sed -n 's/.*interface_id: *\([0-9]*\).*/\1/p' | head -n 1)
+V4=$(echo "$ACT" | sed -n 's/.*v4 addr:\([0-9.]*\).*/\1/p' | head -n 1)
+DNS=$(echo "$ACT" | sed -n 's/.*dns v4 addr:\([0-9.]*\).*/\1/p' | head -n 1)
+%sif [ -n "$IFID" ] && [ -n "$V4" ]; then
+  DEV="ccmni$IFID"
+  ip link set "$DEV" up 2>/dev/null || true
+  ip -4 addr show dev "$DEV" 2>/dev/null | grep -q "$V4" || ip addr replace "$V4/32" dev "$DEV" 2>/dev/null || true
+  ip route replace default dev "$DEV" 2>/dev/null || true
+  iptables -t nat -C POSTROUTING -o "$DEV" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -o "$DEV" -j MASQUERADE 2>/dev/null || true
+  if [ -n "$DNS" ]; then
+    echo "nameserver $DNS" > /var/tmp/resolv.conf
+  fi
+  echo "FASTPATH_IF=$DEV V4=$V4 DNS=$DNS PDP=$PDP_USED"
+else
+  echo "FASTPATH_FAIL OUT=$(echo "$ACT" | tr '\n' ' ')"
+fi`, ipType, shArg(a), ipType, ipType, fallbackPdp)
+	return m.run(script, 15)
 }
 
 // --- Predefinicoes ---
