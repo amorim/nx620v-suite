@@ -398,6 +398,7 @@ func run(st *Store, sh Runner) error {
 	}
 	go srv.wifi.MigrateFromT4()
 	go srv.runAutoReapplyOnBoot(ctx)
+	srv.tg.Start(ctx)
 	go srv.updater.StartLoop(ctx)
 	go srv.watchACSLanIP(ctx)
 	go srv.Loop(ctx.Done())

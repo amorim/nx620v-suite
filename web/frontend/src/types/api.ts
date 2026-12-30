@@ -8,6 +8,7 @@ export type NavTab =
   | 'mimo'
   | 'hardware'
   | 'wireguard'
+  | 'telegram'
   | 'comms'
   | 'esim'
   | 'eng';

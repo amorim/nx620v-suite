@@ -38,6 +38,7 @@ import CellTowerRoundedIcon from '@mui/icons-material/CellTowerRounded';
 import SettingsInputAntennaRoundedIcon from '@mui/icons-material/SettingsInputAntennaRounded';
 import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
 import VpnKeyRoundedIcon from '@mui/icons-material/VpnKeyRounded';
+import TelegramIcon from '@mui/icons-material/Telegram';
 import SmsRoundedIcon from '@mui/icons-material/SmsRounded';
 import SimCardRoundedIcon from '@mui/icons-material/SimCardRounded';
 import TerminalRoundedIcon from '@mui/icons-material/TerminalRounded';
@@ -75,6 +76,7 @@ const NAV_ITEMS: NavDef[] = [
   { id: 'mimo', labelKey: 'nav.mimo', icon: <SettingsInputAntennaRoundedIcon /> },
   { id: 'hardware', labelKey: 'nav.hardware', icon: <MemoryRoundedIcon /> },
   { id: 'wireguard', labelKey: 'nav.wireguard', icon: <VpnKeyRoundedIcon /> },
+  { id: 'telegram', labelKey: 'nav.telegram', icon: <TelegramIcon /> },
   { id: 'comms', labelKey: 'nav.comms', icon: <SmsRoundedIcon /> },
   { id: 'esim', labelKey: 'nav.esim', icon: <SimCardRoundedIcon /> },
   { id: 'eng', labelKey: 'nav.eng', icon: <TerminalRoundedIcon />, requiresEng: true },
@@ -145,6 +147,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       { label: t('nav.mimo'), category: 'Tab', run: () => setActiveTab('mimo') },
       { label: t('nav.hardware'), category: 'Tab', run: () => setActiveTab('hardware') },
       { label: t('nav.wireguard'), category: 'Tab', run: () => setActiveTab('wireguard') },
+      { label: t('nav.telegram'), category: 'Tab', run: () => setActiveTab('telegram') },
       { label: t('nav.comms'), category: 'Tab', run: () => setActiveTab('comms') },
       { label: t('nav.esim'), category: 'Tab', run: () => setActiveTab('esim') },
       {

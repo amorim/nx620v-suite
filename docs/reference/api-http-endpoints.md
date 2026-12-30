@@ -97,6 +97,20 @@ O servidor embarcado em Go (`nx-router`) roda diretamente no NX620v e escuta em 
 | `POST /api/eng/at` / `POST /api/eng/esbp` / `POST /api/eng/tr181` / `GET /api/eng/ubus` | Console AT livre (`mobile_cli send_at_cmd`), `AT+ESBP`, explorador TR-181 e buffer `ubus`. |
 | `GET/POST/DELETE /api/presets/*` / `GET/POST/DELETE /api/sessions/*` / `/api/anatel/*` | Presets salvos, gravação/exclusão/exportação CSV/JSONL (incl. `dl_kbps`/`ul_kbps`) e mapa Anatel SQLite sob demanda. |
 
+## Bot do Telegram
+
+Todas exigem o PIN, se houver um. O parâmetro `?lang=pt|en` escolhe o idioma das mensagens de erro. O token nunca é devolvido.
+
+| Método e Rota | Descrição |
+|---|---|
+| `GET /api/telegram/status` | Vínculo, conexão, idioma, avisos, erro atual e, durante o vínculo, o link e o código (`pairing`). |
+| `POST /api/telegram/setup` | Confere o `token` no Telegram e abre o vínculo por 10 minutos. Com `token` vazio, usa o já salvo para trocar de dono. Recusa se o painel não tiver PIN. |
+| `POST /api/telegram/cancel` | Desiste do vínculo e religa o bot anterior, se houver. |
+| `POST /api/telegram/config` | Muda só os campos enviados: `enabled`, `lang`, `alerts`, `temp_max` (60 a 110), `sms_alert`, `sms_text`. |
+| `POST /api/telegram/test` | Envia uma mensagem de teste ao dono. |
+| `POST /api/telegram/import` | Traz o vínculo do `nx-bot` separado (`/data/nx-bot`) e o desliga. |
+| `DELETE /api/telegram` | Apaga o token e o vínculo. |
+
 ## TLS, Auto-Atualizador e Boot Automático (`nx-acs`)
 
 | Método e Rota | Descrição |

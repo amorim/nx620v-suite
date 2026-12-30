@@ -4,6 +4,18 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## Não lançado — Bot do Telegram (pt/en)
+
+### Painel (`nx-router/`, `web/`)
+- **Bot do Telegram dentro do `nx-router`**, em português e inglês, com aba própria: token do `@BotFather`, vínculo por QR Code, idioma, avisos, teste e desvínculo.
+- **Consultas:** resumo, sinal, temperaturas, consumo, IPs atuais, perfis de eSIM, bandas e SMS (este, só se permitido).
+- **Avisos:** queda de internet, reinício, temperatura alta e chegada de SMS. Se atrasarem, dizem a hora do fato.
+- **Ajustes:** eSIM, modo, 5G SA/NSA, bandas, ventoinha, LED e reinício. As trocas de rede pedem confirmação e voltam sozinhas se a internet não retornar em 4 minutos. Quando dá certo, a mensagem traz os IPs novos.
+- **Segurança:** só conexões de saída, um único dono vinculado por código de uso único, PIN obrigatório para vincular e token que nunca sai pela API.
+- **Auto-atualizador:** espera terminar uma troca de rede feita pelo bot.
+
+---
+
 ## v2.0.4 (2026-12-29) — Reaplicação Automática Pós-Boot no Boot Automático & Aviso de Rede LAN no Portal de Convite
 
 ### Automação no Boot (`nx-router/`, `web/`, `android/`)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"nx-router/telegram"
 )
 
 type handler func(r *http.Request) (any, error)
@@ -1151,6 +1154,41 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return s.wg.SetBootReapply(*q.On)
 	})
+
+	// Telegram
+	tgErr := func(v any, err error) (any, error) {
+		var u telegram.UserError
+		if errors.As(err, &u) {
+			return nil, badRequest(u)
+		}
+		return v, err
+	}
+	tgLang := func(r *http.Request) telegram.Lang { return telegram.ParseLang(query(r, "lang", "pt")) }
+	at("GET /api/telegram/status", func(r *http.Request) (any, error) { return s.tg.Status(tgLang(r)), nil })
+	at("POST /api/telegram/setup", func(r *http.Request) (any, error) {
+		var q struct{ Token string }
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		l := tgLang(r)
+		if !s.store.Get().HasPIN() { // sem PIN, qualquer aparelho da rede vincularia o proprio Telegram
+			return nil, badRequest(l.T("Defina um PIN em Config. antes de vincular o Telegram.", "Set a PIN in Settings before linking Telegram."))
+		}
+		return tgErr(s.tg.Setup(l, q.Token))
+	})
+	at("POST /api/telegram/cancel", func(r *http.Request) (any, error) { return s.tg.Cancel(tgLang(r)), nil })
+	at("POST /api/telegram/config", func(r *http.Request) (any, error) {
+		var q telegram.Options
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return tgErr(s.tg.Configure(tgLang(r), q))
+	})
+	at("POST /api/telegram/test", func(r *http.Request) (any, error) {
+		return tgErr(M{"ok": true}, s.tg.Test(r.Context(), tgLang(r)))
+	})
+	at("POST /api/telegram/import", func(r *http.Request) (any, error) { return tgErr(s.tg.Import(tgLang(r))) })
+	at("DELETE /api/telegram", func(r *http.Request) (any, error) { return tgErr(s.tg.Unlink(tgLang(r))) })
 
 	// Gravacoes
 	recs := func(extra M) M {
