@@ -2,6 +2,7 @@ package main
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/json"
@@ -23,6 +24,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"nx-router/telegram"
 )
 
 //go:embed all:web
@@ -57,6 +60,7 @@ type Server struct {
 	updater *Updater
 	wg      *WireGuard
 	ddns    *DDNS
+	tg      *telegram.Service
 	rec     *Sessions
 	ubus    *Ubus
 
@@ -100,6 +104,7 @@ func NewServer(st *Store, m *Modem, api DataModel) (*Server, error) {
 	s.ddns.onChange = func() { s.broadcastState("/api/ddns") }
 	s.sp = NewSpeedtest(s.data, st, m, s.fan, s.lastTelemetryMap)
 	s.sp.wg = s.wg
+	s.tg = telegram.New(baseDir, s.internal(), func() { s.broadcastState("telegram") })
 	s.updater = NewUpdater(st, baseDir, m.sh, s.updateBusyReason, s.broadcastState)
 	s.ubus = &Ubus{on: s.onUbus}
 	s.sys.restartUbus = s.ubus.Restart
@@ -183,9 +188,19 @@ const (
 	blockTime = time.Minute
 )
 
+type internalKey struct{}
+
+// internal atende o proprio painel (o bot do Telegram) sem PIN. A marca vive no contexto, que nenhum pedido da rede alcanca.
+func (s *Server) internal() http.Handler {
+	h := sync.OnceValue(s.mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h().ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), internalKey{}, true)))
+	})
+}
+
 func (s *Server) checkPin(r *http.Request) pinResult {
 	c := s.store.Get()
-	if !c.HasPIN() {
+	if !c.HasPIN() || r.Context().Value(internalKey{}) != nil {
 		return pinOK
 	}
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -494,6 +509,9 @@ func (s *Server) settingsSnapshot() M {
 func (s *Server) updateBusyReason() string {
 	if s.esim != nil && s.esim.Busy() {
 		return "operação de eSIM em andamento"
+	}
+	if s.tg != nil && s.tg.Busy() {
+		return "mudança de rede pelo Telegram em andamento"
 	}
 	if s.sp != nil && s.sp.IsRunning() {
 		return "Speedtest em andamento"

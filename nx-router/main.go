@@ -401,6 +401,7 @@ func run(st *Store, sh Runner) error {
 	go srv.runAutoReapplyOnBoot(ctx)
 	go srv.ddns.Start(ctx)
 	go srv.wg.StartDNSWatchdog(ctx)
+	srv.tg.Start(ctx)
 	go srv.updater.StartLoop(ctx)
 	go srv.watchACSLanIP(ctx)
 	go srv.Loop(ctx.Done())

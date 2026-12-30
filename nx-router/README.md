@@ -76,9 +76,17 @@ O PIN dá acesso ao console AT e ao shell root no roteador. Nunca exponha a port
 - Se a resposta final se perder, nada é reenviado: a lista de perfis do chip decide o resultado.
 - Não pare o painel nem desligue o roteador durante a instalação.
 
+## Bot do Telegram
+
+- O código fica em `telegram/`. `Service` liga, configura e vincula; `Bot` atende; `guard.go` cuida das trocas de rede com retorno.
+- Todo texto passa por `Lang.T(pt, en)`. Um comando novo entra em `commands`, com o nome e a descrição nos dois idiomas.
+- O token fica em `telegram.json`, com permissão `0600`, e nunca sai pela API nem pelo registro.
+- Os testes simulam o Telegram, o modem e a queda da internet: `go test ./telegram`.
+- Uso: [docs/how-to/bot-telegram.md](../docs/how-to/bot-telegram.md).
+
 ## Regressão e testes
 
-O pacote traz a suíte de regressão autônoma em Go (`testdata/golden.json.gz` com 600 respostas de telemetria, `testdata/parity.json.gz` com 379 sequências de comandos, além dos testes de TLS/PIN/WS, E0/NetLoad, Speedtest/Anatel e contrato de rotas em `TestTodasAsRotas`). Rode `go run ./tools/pack && go vet . && go test -count=1 .` antes de publicar.
+O pacote traz a suíte de regressão autônoma em Go (`testdata/golden.json.gz` com 600 respostas de telemetria, `testdata/parity.json.gz` com 379 sequências de comandos, além dos testes de TLS/PIN/WS, E0/NetLoad, Speedtest/Anatel e contrato de rotas em `TestTodasAsRotas`). Rode `go run ./tools/pack && go vet ./... && go test -count=1 ./...` antes de publicar.
 
 ## Ver a página sem roteador
 

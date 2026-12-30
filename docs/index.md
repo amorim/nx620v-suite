@@ -14,6 +14,7 @@ A documentação deste repositório segue a divisão **Diátaxis**: cada seção
 - [Controlar a ventoinha (marchas manuais e curva térmica)](how-to/controle-ventoinha.md)
 - [Desativar telemetria externa e atualizações automáticas](how-to/desativar-telemetria-e-updates.md)
 - [Usar acesso root via SSH e terminal PTY no navegador](how-to/acesso-root-ssh-terminal.md)
+- [Controlar o roteador pelo Telegram / Telegram bot](how-to/bot-telegram.md)
 - [Implantar o servidor `nx-acs` self-hosted (2 instâncias · PQC Zero-Trust)](how-to/servidor-nx-acs-self-hosted.md)
 
 ## Referência (consulta direta)

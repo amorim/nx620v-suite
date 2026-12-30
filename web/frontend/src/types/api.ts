@@ -9,6 +9,7 @@ export type NavTab =
   | 'hardware'
   | 'wireguard'
   | 'ddns'
+  | 'telegram'
   | 'comms'
   | 'esim'
   | 'eng';
