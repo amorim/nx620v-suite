@@ -47,6 +47,7 @@ import QRCode from 'qrcode';
 import { useTranslation } from 'react-i18next';
 import { apiFetch } from '../api/client';
 import { useApp } from '../context/AppContext';
+import { HelpBadge, HelpLabel, HelpTip } from '../components/HelpTip';
 
 interface WgWanInfo {
   type: 'public_ipv4' | 'cgnat' | 'offline';
@@ -639,7 +640,7 @@ export const WireguardPage: React.FC = () => {
                     disabled={busy}
                   />
                 }
-                label={<Typography variant="caption">{t('wg.bootReapply')}</Typography>}
+                label={<HelpLabel label={t('wg.bootReapply')} tip={t('tips.wgBoot')} variant="caption" />}
               />
               <Button
                 size="small"
@@ -789,12 +790,11 @@ export const WireguardPage: React.FC = () => {
                             />
                           }
                           label={
-                            <Stack>
-                              <Typography variant="body2">{t('wg.allowPanel')}</Typography>
-                              <Typography variant="caption" color="text.secondary">
-                                {t('wg.allowPanelHint')}
-                              </Typography>
-                            </Stack>
+                            <HelpLabel
+                              label={t('wg.allowPanel')}
+                              subtitle={t('wg.allowPanelHint')}
+                              tip={t('tips.wgAllowPanel')}
+                            />
                           }
                         />
                         {status?.server.public_key && (
@@ -1149,28 +1149,31 @@ export const WireguardPage: React.FC = () => {
             <FormControlLabel
               control={<Switch checked={cliBlockV6} onChange={(e) => setCliBlockV6(e.target.checked)} />}
               label={
-                <Stack>
-                  <Typography variant="body2">{t('wg.blockIpv6LeakLabel')}</Typography>
-                  <Typography variant="caption" color="text.secondary">{t('wg.blockIpv6LeakHint')}</Typography>
-                </Stack>
+                <HelpLabel
+                  label={t('wg.blockIpv6LeakLabel')}
+                  subtitle={t('wg.blockIpv6LeakHint')}
+                  tip={t('tips.wgBlockIpv6Leak')}
+                />
               }
             />
             <FormControlLabel
               control={<Switch checked={cliForceDns} onChange={(e) => setCliForceDns(e.target.checked)} />}
               label={
-                <Stack>
-                  <Typography variant="body2">{t('wg.forceTunnelDnsLabel')}</Typography>
-                  <Typography variant="caption" color="text.secondary">{t('wg.forceTunnelDnsHint')}</Typography>
-                </Stack>
+                <HelpLabel
+                  label={t('wg.forceTunnelDnsLabel')}
+                  subtitle={t('wg.forceTunnelDnsHint')}
+                  tip={t('tips.wgForceTunnelDns')}
+                />
               }
             />
             <FormControlLabel
               control={<Switch checked={cliKillSwitch} onChange={(e) => setCliKillSwitch(e.target.checked)} />}
               label={
-                <Stack>
-                  <Typography variant="body2">{t('wg.killSwitchLabel')}</Typography>
-                  <Typography variant="caption" color="text.secondary">{t('wg.killSwitchHint')}</Typography>
-                </Stack>
+                <HelpLabel
+                  label={t('wg.killSwitchLabel')}
+                  subtitle={t('wg.killSwitchHint')}
+                  tip={t('tips.wgKillSwitch')}
+                />
               }
             />
           </Stack>
@@ -1220,7 +1223,7 @@ export const WireguardPage: React.FC = () => {
             </FormControl>
             <FormControlLabel
               control={<Switch checked={peerPsk} onChange={(e) => setPeerPsk(e.target.checked)} />}
-              label={t('wg.usePsk')}
+              label={<HelpLabel label={t('wg.usePsk')} tip={t('tips.wgPeerPsk')} />}
             />
             <FormControlLabel
               control={
@@ -1230,7 +1233,7 @@ export const WireguardPage: React.FC = () => {
                   onChange={(e) => setPeerAllowPanel(e.target.checked)}
                 />
               }
-              label={t('wg.peerPanelLabel')}
+              label={<HelpLabel label={t('wg.peerPanelLabel')} tip={t('tips.wgPeerPanel')} />}
             />
           </Stack>
         </DialogContent>

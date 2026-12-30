@@ -27,6 +27,7 @@ import QRCode from 'qrcode';
 import { useTranslation } from 'react-i18next';
 import { apiFetch } from '../api/client';
 import { useApp } from '../context/AppContext';
+import { HelpLabel } from '../components/HelpTip';
 
 interface TgStatus {
   configured: boolean;
@@ -196,7 +197,7 @@ export const TelegramPage: React.FC = () => {
                     control={
                       <Switch checked={status.enabled} disabled={busy} onChange={(e) => void config({ enabled: e.target.checked })} />
                     }
-                    label={t('tg.enabled')}
+                    label={<HelpLabel label={t('tg.enabled')} tip={t('tips.tgEnabled')} />}
                   />
                   <FormControl size="small" sx={{ minWidth: 160 }}>
                     <InputLabel id="tg-lang">{t('tg.botLanguage')}</InputLabel>
@@ -303,7 +304,7 @@ export const TelegramPage: React.FC = () => {
             <Stack spacing={1.5} alignItems="flex-start">
               <FormControlLabel
                 control={<Switch checked={status.alerts} disabled={busy} onChange={(e) => void config({ alerts: e.target.checked })} />}
-                label={t('tg.alerts')}
+                label={<HelpLabel label={t('tg.alerts')} tip={t('tips.tgAlerts')} />}
               />
               <TextField
                 size="small"
@@ -318,12 +319,12 @@ export const TelegramPage: React.FC = () => {
               />
               <FormControlLabel
                 control={<Switch checked={status.sms_alert} disabled={busy} onChange={(e) => void config({ sms_alert: e.target.checked })} />}
-                label={t('tg.smsAlert')}
+                label={<HelpLabel label={t('tg.smsAlert')} tip={t('tips.tgSmsAlert')} />}
               />
               <Box>
                 <FormControlLabel
                   control={<Switch checked={status.sms_text} disabled={busy} onChange={(e) => void config({ sms_text: e.target.checked })} />}
-                  label={t('tg.smsText')}
+                  label={<HelpLabel label={t('tg.smsText')} tip={t('tips.tgSmsText')} />}
                 />
                 <FormHelperText>{t('tg.smsTextHint')}</FormHelperText>
               </Box>

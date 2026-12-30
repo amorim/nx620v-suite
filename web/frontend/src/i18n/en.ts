@@ -983,6 +983,67 @@ const en = {
     saved: 'Saved.',
     safetyNote: 'Changes to eSIM, mode and bands ask for confirmation and undo themselves if the internet is not back in 4 minutes.',
   },
+  tips: {
+    // Overview & Topbar
+    lockStatus: 'Shows whether the modem is locked to a specific cell/PCI or free to switch towers automatically.',
+    throttleStatus: 'Monitors SoC/PA thermal throttling and CPU frequency capping.',
+    bootStatus: 'Controls whether saved RAM tweaks (fan, Wi-Fi 160 MHz, RF, WireGuard) re-apply after a reboot.',
+    revertMods: 'Restores factory router defaults (keeps Wi-Fi SSID, password, and TxPower).',
+    recordRf: 'Records live RF and thermal telemetry to a session file for CSV/JSONL export.',
+    engMode: 'Unlocks raw AT commands, TR-181 inspector, and interactive router shell.',
+    // WireGuard
+    wgBoot: 'Automatically brings wg0 back up after the router reboots.',
+    wgAllowPanel: 'Allows authorized VPN peers to reach this web panel (:8620) through wg0.',
+    wgPeerPsk: 'Adds a 256-bit pre-shared key on top of X25519 for post-quantum defense in depth.',
+    wgPeerPanel: 'Authorizes only this peer IP in the kernel firewall to access port 8620.',
+    wgBlockIpv6Leak: 'Rejects LAN IPv6 forwarding via ip6tables while an IPv4-only VPN is active so devices stay inside the tunnel.',
+    wgForceTunnelDns: 'Redirects LAN DNS queries (:53) to the IPv4 DNS from the .conf inside wg0 to prevent ISP DNS leaks.',
+    wgKillSwitch: 'Blocks all LAN IPv4 traffic outside wg0 while active; local access to the router panel remains open.',
+    // DDNS
+    ddnsIpMode: 'Auto publishes A+AAAA on public IPv4 and clears A (AAAA-only) behind CGNAT.',
+    ddnsUseForWg: 'Uses this domain automatically as the Endpoint when creating or exporting WireGuard peers.',
+    // Wi-Fi
+    wifi160: 'Activates 160 MHz channel width on 5 GHz via the E0 pre-calibration bridge (experimental; requires DFS CAC on some channels).',
+    wifi160Guard: 'Re-applies 160 MHz automatically after router reboots or driver resets.',
+    wifiTxpLive: 'Adjusts live radio transmit power percentage without restarting Wi-Fi.',
+    wifiRadioEnable: 'Enables or disables this Wi-Fi radio interface directly in the router.',
+    wifiHideSsid: 'Stops broadcasting the network name (SSID) in beacon frames.',
+    wifiDebugMd: 'Exports a sanitized Markdown diagnostic report with 5 GHz EEPROM, channel, and PER counters.',
+    // Radio & ESBP
+    radioMode: 'Selects preferred cellular technology (5G Preferred, 5G Only, 4G Only, etc.).',
+    radioCellLock: 'Locks the modem to a specific PCI and EARFCN/NR-ARFCN until unlocked or rebooted.',
+    radioBands: 'Restricts the modem to only the checked LTE and 5G NR bands.',
+    radioRfPerf: 'Modifies MediaTek AT+ESBP modem flags (CA, MIMO, VoNR/SA tuning) and cycles CFUN 4→1.',
+    radioFastDormancy: 'Controls modem RRC idle release timing (AT+EFD).',
+    // Hardware
+    hwFanMode: 'Thermal curve adjusts speed automatically by temperature; Manual fixes a gear; Factory returns control to thermal_engine.',
+    hwCpuGov: 'Sets Linux CPU frequency governor (schedutil balances performance and heat; performance locks 2.0 GHz).',
+    hwHwnat: 'MediaTek hardware NAT offload for LAN-to-WAN routing; keep ON for maximum throughput.',
+    hwEthLed: 'Turns the rear Ethernet port activity LEDs on or off.',
+    hwMasterLed: 'Turns the front status LED strip on or off.',
+    hwPrivacy: 'Pauses external TP-Link cloud/telemetry daemons without affecting local routing.',
+    // Starlink
+    slToggle: 'Applies LTE Band 28 / PLMN / APN profile tuned for Starlink Direct-to-Cell (D2D) acquisition.',
+    slIpv4Only: 'Forces IPv4-only PDP context on the Starlink APN for faster attach.',
+    slForcePlmn: 'Explicitly selects the configured PLMN instead of automatic network search.',
+    slFastPdn: 'Triggers immediate PDN activation right after network attach.',
+    slPauseMobiledog: 'Pauses the firmware watchdog so it does not reset the modem during satellite pass acquisition.',
+    slKeepalive: 'Sends lightweight periodic probes to keep the satellite data session alive.',
+    // Telegram
+    tgEnabled: 'Starts or pauses the embedded Telegram bot inside nx-router (outbound polling only).',
+    tgAlerts: 'Sends automatic Telegram alerts on WAN drops, reboots, and high temperature.',
+    tgSmsAlert: 'Notifies on Telegram when a new SMS arrives without exposing the message body.',
+    tgSmsText: 'Allows reading full SMS contents from Telegram (passes through Telegram servers).',
+    // Antenna & MIMO
+    antSource: 'Switches between internal chassis antennas and rear external SMA connectors.',
+    antMimo: 'Configures 4x4 vs 2x2 MIMO receive chains for 4G LTE and 5G NR.',
+    // Anatel
+    anatelSync: 'Downloads and indexes the official Anatel cell-tower database locally on the router.',
+    anatelMassiveMimo: 'Filters the map to show only stations registered with 5G Massive MIMO antennas.',
+    // Speedtest & NetLoad
+    stMode: 'Ookla uses the official CLI binary on the router; HTTP runs a lightweight multi-stream transfer test.',
+    nlRam: 'Generates sustained HTTP traffic discarded directly in RAM (zero flash wear) for thermal/RF stress testing.',
+  },
 };
 
 export default en;

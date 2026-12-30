@@ -54,6 +54,7 @@ import com.nx620v.suite.data.DdnsProfile
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.Destination
 import com.nx620v.suite.ui.MainViewModel
+import com.nx620v.suite.ui.components.NxHelpLabel
 import com.nx620v.suite.ui.components.SectionCard
 import com.nx620v.suite.ui.components.StatusPill
 import com.nx620v.suite.ui.theme.SignalFair
@@ -277,7 +278,12 @@ fun DdnsScreen(
                         )
                     }
 
-                    Text("Política de IPv4 / IPv6", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    NxHelpLabel(
+                        text = "Política de IPv4 / IPv6",
+                        tip = "No modo Auto publica A+AAAA em IPv4 público e limpa A (só AAAA) quando detecta CGNAT.",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -302,7 +308,10 @@ fun DdnsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Padrão do WireGuard", style = MaterialTheme.typography.bodyMedium)
+                            NxHelpLabel(
+                                text = "Padrão do WireGuard",
+                                tip = "Preenche este domínio automaticamente como Endpoint ao criar ou exportar peers WireGuard.",
+                            )
                             Text(
                                 "Usa este domínio como Endpoint ao exportar peers.",
                                 style = MaterialTheme.typography.labelSmall,
@@ -383,6 +392,7 @@ fun DdnsScreen(
             SectionCard(
                 title = "DNS Dinâmico (DDNS)",
                 icon = Icons.Filled.Public,
+                helpTip = "Mantém um domínio apontando para o IPv4/IPv6 atual da WAN, inclusive em trocas de chip ou IP.",
                 trailing = {
                     Row {
                         IconButton(onClick = { vm.refreshDdns() }, enabled = !state.busy) {

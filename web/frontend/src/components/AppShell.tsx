@@ -58,6 +58,7 @@ import { useTranslation } from 'react-i18next';
 import { setAppLanguage } from '../i18n';
 import { apiFetch } from '../api/client';
 import { useApp } from '../context/AppContext';
+import { HelpLabel, HelpTip } from './HelpTip';
 import type { NavTab } from '../types/api';
 
 interface NavDef {
@@ -448,51 +449,57 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </Box>
 
         <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ px: 1.5, pb: 1.25 }}>
-          <Chip
-            size="small"
-            label={lockText}
-            variant={lock?.enabled ? 'filled' : 'outlined'}
-            sx={lock?.enabled ? { bgcolor: theme.m3.tertiaryContainer, color: theme.m3.onTertiaryContainer } : undefined}
-            onClick={() => {
-              setActiveTab('radio');
-              setDrawerOpen(false);
-            }}
-          />
-          <Chip
-            size="small"
-            label={throtLabel}
-            onClick={() => {
-              setActiveTab('hardware');
-              setDrawerOpen(false);
-            }}
-            sx={{
-              bgcolor:
-                throtState === 'throttling'
-                  ? theme.m3.errorContainer
-                  : throtState === 'warning'
-                    ? theme.m3.warningContainer
-                    : theme.m3.surfaceContainerHigh,
-              color:
-                throtState === 'throttling'
-                  ? theme.m3.onErrorContainer
-                  : throtState === 'warning'
-                    ? theme.m3.onWarningContainer
-                    : theme.m3.onSurfaceVariant,
-            }}
-          />
-          <Chip
-            size="small"
-            clickable
-            onClick={() => {
-              setDrawerOpen(false);
-              setBootProfileOpen(true);
-            }}
-            label={bootChipLabel}
-            sx={{
-              bgcolor: bootChipBg,
-              color: bootChipFg,
-            }}
-          />
+          <HelpTip tip={t('tips.lockStatus')}>
+            <Chip
+              size="small"
+              label={lockText}
+              variant={lock?.enabled ? 'filled' : 'outlined'}
+              sx={lock?.enabled ? { bgcolor: theme.m3.tertiaryContainer, color: theme.m3.onTertiaryContainer } : undefined}
+              onClick={() => {
+                setActiveTab('radio');
+                setDrawerOpen(false);
+              }}
+            />
+          </HelpTip>
+          <HelpTip tip={t('tips.throttleStatus')}>
+            <Chip
+              size="small"
+              label={throtLabel}
+              onClick={() => {
+                setActiveTab('hardware');
+                setDrawerOpen(false);
+              }}
+              sx={{
+                bgcolor:
+                  throtState === 'throttling'
+                    ? theme.m3.errorContainer
+                    : throtState === 'warning'
+                      ? theme.m3.warningContainer
+                      : theme.m3.surfaceContainerHigh,
+                color:
+                  throtState === 'throttling'
+                    ? theme.m3.onErrorContainer
+                    : throtState === 'warning'
+                      ? theme.m3.onWarningContainer
+                      : theme.m3.onSurfaceVariant,
+              }}
+            />
+          </HelpTip>
+          <HelpTip tip={t('tips.bootStatus')}>
+            <Chip
+              size="small"
+              clickable
+              onClick={() => {
+                setDrawerOpen(false);
+                setBootProfileOpen(true);
+              }}
+              label={bootChipLabel}
+              sx={{
+                bgcolor: bootChipBg,
+                color: bootChipFg,
+              }}
+            />
+          </HelpTip>
         </Stack>
 
         <Divider sx={{ mb: 0.75 }} />
@@ -531,7 +538,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <FormControlLabel
               sx={{ m: 0 }}
               control={<Switch size="small" checked={engMode} onChange={(e) => setEngMode(e.target.checked)} />}
-              label={<Typography variant="body2">{t('topbar.engMode')}</Typography>}
+              label={<HelpLabel label={t('topbar.engMode')} tip={t('tips.engMode')} />}
             />
             <Stack direction="row" spacing={0.5} alignItems="center">
               <Button
@@ -550,32 +557,36 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </Stack>
 
           <Stack direction="row" spacing={1}>
-            <Button
-              size="small"
-              fullWidth
-              variant={recordingId ? 'contained' : 'outlined'}
-              color={recordingId ? 'error' : 'inherit'}
-              startIcon={recordingId ? <StopRoundedIcon /> : <FiberManualRecordRoundedIcon />}
-              onClick={() => {
-                setDrawerOpen(false);
-                void handleToggleRecord();
-              }}
-            >
-              {recordingId ? `${t('topbar.stopRec')} #${recordingId}` : t('topbar.record')}
-            </Button>
-            <Button
-              size="small"
-              variant="outlined"
-              color="error"
-              onClick={() => {
-                setDrawerOpen(false);
-                confirmRevertAllMods();
-              }}
-              sx={{ minWidth: 40, px: 1 }}
-              aria-label={t('topbar.revertMods')}
-            >
-              <RestartAltRoundedIcon fontSize="small" />
-            </Button>
+            <HelpTip tip={t('tips.recordRf')}>
+              <Button
+                size="small"
+                fullWidth
+                variant={recordingId ? 'contained' : 'outlined'}
+                color={recordingId ? 'error' : 'inherit'}
+                startIcon={recordingId ? <StopRoundedIcon /> : <FiberManualRecordRoundedIcon />}
+                onClick={() => {
+                  setDrawerOpen(false);
+                  void handleToggleRecord();
+                }}
+              >
+                {recordingId ? `${t('topbar.stopRec')} #${recordingId}` : t('topbar.record')}
+              </Button>
+            </HelpTip>
+            <HelpTip tip={t('tips.revertMods')}>
+              <Button
+                size="small"
+                variant="outlined"
+                color="error"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  confirmRevertAllMods();
+                }}
+                sx={{ minWidth: 40, px: 1 }}
+                aria-label={t('topbar.revertMods')}
+              >
+                <RestartAltRoundedIcon fontSize="small" />
+              </Button>
+            </HelpTip>
           </Stack>
         </Stack>
       </Drawer>
@@ -689,37 +700,41 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
               {!isMobile && (
                 <>
-                  <Chip
-                    size="small"
-                    label={lockText}
-                    variant={lock?.enabled ? 'filled' : 'outlined'}
-                    sx={
-                      lock?.enabled
-                        ? { bgcolor: theme.m3.tertiaryContainer, color: theme.m3.onTertiaryContainer }
-                        : undefined
-                    }
-                    onClick={() => setActiveTab('radio')}
-                  />
+                  <HelpTip tip={t('tips.lockStatus')}>
+                    <Chip
+                      size="small"
+                      label={lockText}
+                      variant={lock?.enabled ? 'filled' : 'outlined'}
+                      sx={
+                        lock?.enabled
+                          ? { bgcolor: theme.m3.tertiaryContainer, color: theme.m3.onTertiaryContainer }
+                          : undefined
+                      }
+                      onClick={() => setActiveTab('radio')}
+                    />
+                  </HelpTip>
 
-                  <Chip
-                    size="small"
-                    label={throtLabel}
-                    onClick={() => setActiveTab('hardware')}
-                    sx={{
-                      bgcolor:
-                        throtState === 'throttling'
-                          ? theme.m3.errorContainer
-                          : throtState === 'warning'
-                            ? theme.m3.warningContainer
-                            : theme.m3.surfaceContainerHigh,
-                      color:
-                        throtState === 'throttling'
-                          ? theme.m3.onErrorContainer
-                          : throtState === 'warning'
-                            ? theme.m3.onWarningContainer
-                            : theme.m3.onSurfaceVariant,
-                    }}
-                  />
+                  <HelpTip tip={t('tips.throttleStatus')}>
+                    <Chip
+                      size="small"
+                      label={throtLabel}
+                      onClick={() => setActiveTab('hardware')}
+                      sx={{
+                        bgcolor:
+                          throtState === 'throttling'
+                            ? theme.m3.errorContainer
+                            : throtState === 'warning'
+                              ? theme.m3.warningContainer
+                              : theme.m3.surfaceContainerHigh,
+                        color:
+                          throtState === 'throttling'
+                            ? theme.m3.onErrorContainer
+                            : throtState === 'warning'
+                              ? theme.m3.onWarningContainer
+                              : theme.m3.onSurfaceVariant,
+                      }}
+                    />
+                  </HelpTip>
                 </>
               )}
 
@@ -765,7 +780,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
               {!isMobile && (
                 <>
-                  <Tooltip title={t('topbar.bootTooltip')}>
+                  <HelpTip tip={t('tips.bootStatus')}>
                     <Chip
                       size="small"
                       clickable
@@ -776,28 +791,30 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                         color: bootChipFg,
                       }}
                     />
-                  </Tooltip>
+                  </HelpTip>
 
-                  <Button
-                    size="small"
-                    variant={recordingId ? 'contained' : 'outlined'}
-                    color={recordingId ? 'error' : 'inherit'}
-                    startIcon={recordingId ? <StopRoundedIcon /> : <FiberManualRecordRoundedIcon />}
-                    onClick={handleToggleRecord}
-                  >
-                    {recordingId ? `${t('topbar.stopRec')} #${recordingId}` : t('topbar.record')}
-                  </Button>
+                  <HelpTip tip={t('tips.recordRf')}>
+                    <Button
+                      size="small"
+                      variant={recordingId ? 'contained' : 'outlined'}
+                      color={recordingId ? 'error' : 'inherit'}
+                      startIcon={recordingId ? <StopRoundedIcon /> : <FiberManualRecordRoundedIcon />}
+                      onClick={handleToggleRecord}
+                    >
+                      {recordingId ? `${t('topbar.stopRec')} #${recordingId}` : t('topbar.record')}
+                    </Button>
+                  </HelpTip>
 
-                  <Tooltip title={t('topbar.revertMods')}>
+                  <HelpTip tip={t('tips.revertMods')}>
                     <IconButton size="small" color="error" onClick={confirmRevertAllMods}>
                       <RestartAltRoundedIcon fontSize="small" />
                     </IconButton>
-                  </Tooltip>
+                  </HelpTip>
 
                   <FormControlLabel
                     sx={{ m: 0, ml: 0.5 }}
                     control={<Switch size="small" checked={engMode} onChange={(e) => setEngMode(e.target.checked)} />}
-                    label={<Typography variant="caption">{t('topbar.engMode')}</Typography>}
+                    label={<HelpLabel variant="caption" label={t('topbar.engMode')} tip={t('tips.engMode')} />}
                   />
 
                   <Tooltip title={`${t('topbar.language')}: ${nextLang.toUpperCase()}`}>

@@ -51,6 +51,7 @@ import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.DangerConfirmDialog
 import com.nx620v.suite.ui.components.MetricTile
+import com.nx620v.suite.ui.components.NxHelpLabel
 import com.nx620v.suite.ui.components.SectionCard
 import com.nx620v.suite.ui.components.StatusPill
 import com.nx620v.suite.ui.theme.SignalFair
@@ -177,6 +178,7 @@ fun HardwareScreen(
             SectionCard(
                 title = "Controle da Ventoinha (Cooler)",
                 icon = Icons.Filled.Air,
+                helpTip = "Curva ajusta a rotação pela temperatura; Manual fixa a marcha; Fábrica devolve ao thermal_engine.",
                 trailing = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (fan.failsafeActive) StatusPill("92°C FAILSAFE", SignalPoor)
@@ -261,6 +263,7 @@ fun HardwareScreen(
             SectionCard(
                 title = "Sensores Térmicos",
                 icon = Icons.Filled.DeviceThermostat,
+                helpTip = "Monitora limitação térmica do SoC/PA e redução automática de clock da CPU.",
                 trailing = {
                     IconButton(onClick = { vm.refreshHardware() }, enabled = !state.busy) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh hardware")
@@ -304,6 +307,7 @@ fun HardwareScreen(
             SectionCard(
                 title = "CPU, HWNAT & Switch",
                 icon = Icons.Filled.Memory,
+                helpTip = "Define o governador de frequência da CPU (schedutil equilibra consumo/calor; performance fixa em 2,0 GHz).",
                 trailing = {
                     hw.cpuFreq.curMhz?.let { StatusPill("$it MHz", MaterialTheme.colorScheme.primary) }
                 },
@@ -325,7 +329,11 @@ fun HardwareScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Hardware NAT (HWNAT)", style = MaterialTheme.typography.bodyMedium)
+                    NxHelpLabel(
+                        text = "Hardware NAT (HWNAT)",
+                        tip = "Aceleração NAT por hardware MediaTek; mantenha ligado para máxima velocidade LAN↔WAN.",
+                        modifier = Modifier.weight(1f),
+                    )
                     Switch(
                         checked = hw.hwnatEnabled == true,
                         onCheckedChange = { vm.setHwnat(it) },
@@ -337,7 +345,11 @@ fun HardwareScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("RTL8367S Ethernet LEDs", style = MaterialTheme.typography.bodyMedium)
+                    NxHelpLabel(
+                        text = "RTL8367S Ethernet LEDs",
+                        tip = "Liga ou desliga os LEDs de atividade das portas Ethernet traseiras.",
+                        modifier = Modifier.weight(1f),
+                    )
                     Switch(
                         checked = hw.switchHwLed == 1,
                         onCheckedChange = { vm.setSwitchOption(hwLed = it) },
@@ -373,7 +385,11 @@ fun HardwareScreen(
         // LEDs
         if (hw.leds.isNotEmpty()) {
             item {
-                SectionCard(title = "LEDs do Roteador", icon = Icons.Filled.Lightbulb) {
+                SectionCard(
+                    title = "LEDs do Roteador",
+                    icon = Icons.Filled.Lightbulb,
+                    helpTip = "Liga ou desliga o LED frontal principal e os indicadores físicos do roteador.",
+                ) {
                     hw.leds.forEach { led ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -401,7 +417,11 @@ fun HardwareScreen(
 
         // Privacy / Telemetry Kill-Switch
         item {
-            SectionCard(title = "Telemetria & Privacidade", icon = Icons.Filled.Security) {
+            SectionCard(
+                title = "Telemetria & Privacidade",
+                icon = Icons.Filled.Security,
+                helpTip = "Pausa os daemons externos de nuvem/telemetria da TP-Link sem afetar o roteamento local.",
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { vm.setTelemetryPrivacy(true) },

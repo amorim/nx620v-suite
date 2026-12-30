@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next';
 import { apiFetch, isApiSuccess, isModemError } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { ConsoleBox } from '../components/ConsoleBox';
+import { HelpBadge } from '../components/HelpTip';
 import { useApp } from '../context/AppContext';
 import { AC_APN, AC_PLMN } from '../data/catalogs';
 
@@ -257,7 +258,14 @@ export const AntennaMimoPage: React.FC = () => {
         {/* MIMO, PLMN & IA APN */}
         <Grid size={{ xs: 12, lg: 7 }}>
           <Card sx={{ height: '100%' }}>
-            <CardHeader title={t('mimo.mimoTitle')} />
+            <CardHeader
+              title={
+                <Stack direction="row" alignItems="center" spacing={0.5}>
+                  <span>{t('mimo.mimoTitle')}</span>
+                  <HelpBadge tip={t('tips.antMimo')} />
+                </Stack>
+              }
+            />
             <CardContent>
               <Stack spacing={1.5}>
                 <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
@@ -291,9 +299,12 @@ export const AntennaMimoPage: React.FC = () => {
                 </Stack>
 
                 <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
-                  <Typography variant="body2" fontWeight={500} sx={{ minWidth: 110 }}>
-                    {t('mimo.fastDormancy')}
-                  </Typography>
+                  <Stack direction="row" alignItems="center" spacing={0.25} sx={{ minWidth: 110 }}>
+                    <Typography variant="body2" fontWeight={500}>
+                      {t('mimo.fastDormancy')}
+                    </Typography>
+                    <HelpBadge tip={t('tips.radioFastDormancy')} />
+                  </Stack>
                   <TextField size="small" value={fdParam} onChange={(e) => setFdParam(e.target.value)} sx={{ width: 90 }} />
                   <Button size="small" variant="outlined" onClick={applyFd}>
                     {t('common.apply')}
@@ -381,9 +392,12 @@ export const AntennaMimoPage: React.FC = () => {
             <CardContent>
               <Stack spacing={1.5}>
                 <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
-                  <Typography variant="body2" fontWeight={500}>
-                    {t('mimo.antSwitch')}
-                  </Typography>
+                  <Stack direction="row" alignItems="center" spacing={0.25}>
+                    <Typography variant="body2" fontWeight={500}>
+                      {t('mimo.antSwitch')}
+                    </Typography>
+                    <HelpBadge tip={t('tips.antSource')} />
+                  </Stack>
                   <ToggleButtonGroup
                     size="small"
                     exclusive

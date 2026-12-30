@@ -197,6 +197,7 @@ fun SpeedtestScreen(
                     SectionCard(
                         title = "NetLoad em RAM (NX620v)",
                         icon = Icons.Filled.Downloading,
+                        helpTip = "Gera tráfego HTTP contínuo descartado em RAM (zero desgaste da flash) para estresse térmico/RF.",
                         trailing = { StatusPill(text = statusText, color = statusColor) },
                     ) {
                         FlowRow(
@@ -638,6 +639,7 @@ fun SpeedtestScreen(
                     SectionCard(
                         title = "Router Ookla WAN CLI",
                         icon = Icons.Filled.Public,
+                        helpTip = "Ookla usa o binário oficial no roteador; na aba LAN mede o enlace local Wi-Fi/cabo.",
                         trailing = {
                             StatusPill(
                                 text = if (ookla.installed) "INSTALLED" else "NOT INSTALLED",

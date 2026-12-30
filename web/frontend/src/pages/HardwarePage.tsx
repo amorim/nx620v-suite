@@ -32,6 +32,7 @@ import { useTranslation } from 'react-i18next';
 import { apiFetch, getUiPin, isApiSuccess } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { ConsoleBox } from '../components/ConsoleBox';
+import { HelpBadge } from '../components/HelpTip';
 import { useApp } from '../context/AppContext';
 import { AC_DIAG_TARGETS, AC_PCAP_BPF, AC_PCAP_IFACE } from '../data/catalogs';
 
@@ -414,7 +415,12 @@ export const HardwarePage: React.FC = () => {
       {/* Fan / Cooler */}
       <Card>
         <CardHeader
-          title={t('hardware.coolerTitle')}
+          title={
+            <Stack direction="row" alignItems="center" spacing={0.5}>
+              <span>{t('hardware.coolerTitle')}</span>
+              <HelpBadge tip={t('tips.hwFanMode')} />
+            </Stack>
+          }
           subheader={
             fan
               ? `${(fan.mode || '--').toUpperCase()} · ${fan.gear_name} (${fan.pct}%) · Peak ${fan.peak_temp ?? '--'} °C (${fan.peak_sensor || '-'})`
@@ -474,7 +480,12 @@ export const HardwarePage: React.FC = () => {
       {/* Privacy & Auto-Updates */}
       <Card>
         <CardHeader
-          title={t('hardware.privacyTitle')}
+          title={
+            <Stack direction="row" alignItems="center" spacing={0.5}>
+              <span>{t('hardware.privacyTitle')}</span>
+              <HelpBadge tip={t('tips.hwPrivacy')} />
+            </Stack>
+          }
           action={
             <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
               {privacy && (
@@ -538,7 +549,12 @@ export const HardwarePage: React.FC = () => {
       {/* Thermal Throttling & Sensors */}
       <Card>
         <CardHeader
-          title={t('hardware.throttlingTitle')}
+          title={
+            <Stack direction="row" alignItems="center" spacing={0.5}>
+              <span>{t('hardware.throttlingTitle')}</span>
+              <HelpBadge tip={t('tips.throttleStatus')} />
+            </Stack>
+          }
           subheader={
             throt
               ? (() => {
@@ -663,12 +679,15 @@ export const HardwarePage: React.FC = () => {
             <CardContent>
               <Stack spacing={1.5}>
                 <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                  <Typography variant="body2" fontWeight={500}>
-                    {t('hardware.cpuFreq')}:{' '}
-                    <Box component="span" sx={{ fontFamily: theme.m3.monoFont, color: 'success.main' }}>
-                      {cpu.cur_mhz ?? '--'} MHz ({cpu.governor || '--'})
-                    </Box>
-                  </Typography>
+                  <Stack direction="row" alignItems="center" spacing={0.25}>
+                    <Typography variant="body2" fontWeight={500}>
+                      {t('hardware.cpuFreq')}:{' '}
+                      <Box component="span" sx={{ fontFamily: theme.m3.monoFont, color: 'success.main' }}>
+                        {cpu.cur_mhz ?? '--'} MHz ({cpu.governor || '--'})
+                      </Box>
+                    </Typography>
+                    <HelpBadge tip={t('tips.hwCpuGov')} />
+                  </Stack>
                   <Box sx={{ overflowX: 'auto', maxWidth: '100%' }}>
                     <ToggleButtonGroup
                       size="small"
@@ -689,6 +708,7 @@ export const HardwarePage: React.FC = () => {
                     <Typography variant="caption" fontWeight={600}>
                       {t('hardware.hwnatOffload')}: {overview?.hwnat?.enabled === true ? 'ON' : overview?.hwnat?.enabled === false ? 'OFF' : '--'}
                     </Typography>
+                    <HelpBadge tip={t('tips.hwHwnat')} />
                     <Button size="small" variant="outlined" color="success" onClick={() => setHwnat(true)}>
                       ON
                     </Button>
@@ -701,6 +721,7 @@ export const HardwarePage: React.FC = () => {
                     <Typography variant="caption" fontWeight={600}>
                       {t('hardware.ethLeds')}:
                     </Typography>
+                    <HelpBadge tip={t('tips.hwEthLed')} />
                     <Button size="small" variant="outlined" onClick={() => setSwitchOpt({ hw_led: 1 })}>
                       ON
                     </Button>
@@ -841,7 +862,12 @@ export const HardwarePage: React.FC = () => {
         <Grid size={{ xs: 12, lg: 6 }}>
           <Card sx={{ height: '100%' }}>
             <CardHeader
-              title={t('hardware.ledsTitle')}
+              title={
+                <Stack direction="row" alignItems="center" spacing={0.5}>
+                  <span>{t('hardware.ledsTitle')}</span>
+                  <HelpBadge tip={t('tips.hwMasterLed')} />
+                </Stack>
+              }
               action={
                 <Button size="small" onClick={loadLeds}>
                   {t('common.read')}

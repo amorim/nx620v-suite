@@ -32,6 +32,7 @@ import { Line } from 'react-chartjs-2';
 import { useTranslation } from 'react-i18next';
 import { apiFetch } from '../api/client';
 import { useApp } from '../context/AppContext';
+import { HelpBadge, HelpTip } from './HelpTip';
 import type { NetloadRegionGroup, NetloadState } from '../types/api';
 
 const THREAD_PRESETS = [1, 2, 4, 8, 16, 32];
@@ -385,16 +386,23 @@ export const NetloadCard: React.FC<{ wanIface?: string }> = ({ wanIface }) => {
     <Card variant="outlined">
       <CardHeader
         avatar={<DownloadingRoundedIcon color="primary" />}
-        title={t('netload.title')}
+        title={
+          <Stack direction="row" alignItems="center" spacing={0.5}>
+            <span>{t('netload.title')}</span>
+            <HelpBadge tip={t('tips.nlRam')} />
+          </Stack>
+        }
         subheader={t('netload.subtitle')}
         action={
           <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
-            <Chip
-              size="small"
-              icon={<MemoryRoundedIcon />}
-              variant="outlined"
-              label={t('netload.ramBadge')}
-            />
+            <HelpTip tip={t('tips.nlRam')}>
+              <Chip
+                size="small"
+                icon={<MemoryRoundedIcon />}
+                variant="outlined"
+                label={t('netload.ramBadge')}
+              />
+            </HelpTip>
             {nlState?.pid ? (
               <Chip
                 size="small"

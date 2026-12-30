@@ -25,6 +25,7 @@ import { apiFetch, isModemError } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { ConsoleBox } from '../components/ConsoleBox';
 import { useApp } from '../context/AppContext';
+import { HelpLabel, HelpTip } from '../components/HelpTip';
 import { AC_APN, AC_PLMN } from '../data/catalogs';
 import type { StarlinkPass } from '../types/api';
 
@@ -212,51 +213,24 @@ export const StarlinkPage: React.FC = () => {
               <Stack spacing={0.5} mb={2}>
                 <FormControlLabel
                   control={<Switch size="small" checked={ipv4Only} onChange={(e) => setIpv4Only(e.target.checked)} />}
-                  label={
-                    <span>
-                      <Typography variant="body2" component="span" fontWeight={500}>
-                        {t('starlink.ipv4Only')}
-                      </Typography>
-                      <Typography variant="caption" color="text.secondary" sx={{ ml: 1 }}>
-                        {t('starlink.ipv4OnlyHint')}
-                      </Typography>
-                    </span>
-                  }
+                  label={<HelpLabel label={t('starlink.ipv4Only')} subtitle={t('starlink.ipv4OnlyHint')} tip={t('tips.slIpv4Only')} />}
                 />
                 <FormControlLabel
                   control={<Switch size="small" checked={fastPdn} onChange={(e) => setFastPdn(e.target.checked)} />}
-                  label={
-                    <span>
-                      <Typography variant="body2" component="span" fontWeight={500}>
-                        {t('starlink.fastPdn')}
-                      </Typography>
-                      <Typography variant="caption" color="text.secondary" sx={{ ml: 1 }}>
-                        {t('starlink.fastPdnHint')}
-                      </Typography>
-                    </span>
-                  }
+                  label={<HelpLabel label={t('starlink.fastPdn')} subtitle={t('starlink.fastPdnHint')} tip={t('tips.slFastPdn')} />}
                 />
                 <FormControlLabel
                   control={<Switch size="small" checked={pauseMdog} onChange={(e) => setPauseMdog(e.target.checked)} />}
-                  label={
-                    <span>
-                      <Typography variant="body2" component="span" fontWeight={500}>
-                        {t('starlink.pauseMdog')}
-                      </Typography>
-                      <Typography variant="caption" color="text.secondary" sx={{ ml: 1 }}>
-                        {t('starlink.pauseMdogHint')}
-                      </Typography>
-                    </span>
-                  }
+                  label={<HelpLabel label={t('starlink.pauseMdog')} subtitle={t('starlink.pauseMdogHint')} tip={t('tips.slPauseMobiledog')} />}
                 />
                 <Stack direction="row" spacing={2} flexWrap="wrap">
                   <FormControlLabel
                     control={<Switch size="small" checked={forcePlmn} onChange={(e) => setForcePlmn(e.target.checked)} />}
-                    label={<Typography variant="body2">{t('starlink.forcePlmn')}</Typography>}
+                    label={<HelpLabel label={t('starlink.forcePlmn')} tip={t('tips.slForcePlmn')} />}
                   />
                   <FormControlLabel
                     control={<Switch size="small" checked={keepalive} onChange={(e) => setKeepalive(e.target.checked)} />}
-                    label={<Typography variant="body2">{t('starlink.keepalive')}</Typography>}
+                    label={<HelpLabel label={t('starlink.keepalive')} tip={t('tips.slKeepalive')} />}
                   />
                   <FormControlLabel
                     control={<Switch size="small" checked={satAudio} onChange={(e) => setSatAudio(e.target.checked)} />}
@@ -266,9 +240,11 @@ export const StarlinkPage: React.FC = () => {
               </Stack>
 
               <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                <Button variant="contained" onClick={handleActivate} disabled={busy}>
-                  {t('starlink.activate')}
-                </Button>
+                <HelpTip tip={t('tips.slToggle')}>
+                  <Button variant="contained" onClick={handleActivate} disabled={busy}>
+                    {t('starlink.activate')}
+                  </Button>
+                </HelpTip>
                 <Button variant="outlined" onClick={handleTriggerPdn}>
                   {t('starlink.triggerPdn')}
                 </Button>

@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import com.nx620v.suite.data.AnatelSite
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
+import com.nx620v.suite.ui.components.NxHelpLabel
 import com.nx620v.suite.ui.components.SectionCard
 import com.nx620v.suite.ui.components.StatusPill
 import com.nx620v.suite.ui.theme.LocalNxSemanticColors
@@ -131,6 +132,7 @@ fun AnatelScreen(
                 title = "Base Anatel (ERBs no Roteador)",
                 subtitle = "${st.totalSites} estações · ${st.ufs.size} UF(s) carregadas",
                 icon = Icons.Filled.Sync,
+                helpTip = "Baixa e indexa a base oficial de ERBs da Anatel localmente no roteador.",
                 trailing = {
                     StatusPill(
                         text = if (st.sync.running) "${st.sync.progress}%" else if (st.totalSites > 0) "PRONTA" else "VAZIA",
@@ -296,7 +298,11 @@ fun AnatelScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Switch(checked = fltMassive, onCheckedChange = { fltMassive = it })
-                        Text("Apenas Massive MIMO", style = MaterialTheme.typography.bodySmall)
+                        NxHelpLabel(
+                            text = "Apenas Massive MIMO",
+                            tip = "Filtra o mapa para mostrar somente estações cadastradas com antenas 5G Massive MIMO.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                     Button(
                         onClick = {

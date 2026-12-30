@@ -60,6 +60,8 @@ import com.nx620v.suite.data.UiCatalogs
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.MetricTile
+import com.nx620v.suite.ui.components.NxHelpLabel
+import com.nx620v.suite.ui.components.NxTooltip
 import com.nx620v.suite.ui.components.SectionCard
 import com.nx620v.suite.ui.components.StatusPill
 import com.nx620v.suite.ui.theme.SignalFair
@@ -173,7 +175,11 @@ fun WifiScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("SSID Oculto")
+                        NxHelpLabel(
+                            text = "SSID Oculto",
+                            tip = "Oculta o nome da rede (SSID) na lista pública de redes Wi-Fi.",
+                            modifier = Modifier.weight(1f),
+                        )
                         Switch(checked = hidden, onCheckedChange = { hidden = it })
                     }
                 }
@@ -229,35 +235,40 @@ fun WifiScreen(
             SectionCard(
                 title = "5 GHz 160 MHz (E0 RAM)",
                 icon = Icons.Filled.Speed,
+                helpTip = "Ativa largura de 160 MHz no 5 GHz via módulo E0 (experimental; alguns canais exigem espera DFS CAC).",
                 trailing = {
-                    Surface(
-                        color = badgeColor.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(enabled = !state.busy && !b2.applying) {
-                                vm.exportWifiDebugMarkdown(ctx)
-                            },
+                    NxTooltip(
+                        tip = "Exporta um relatório Markdown sanitizado com EEPROM 5 GHz, canal e contadores de PER.",
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        Surface(
+                            color = badgeColor.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(enabled = !state.busy && !b2.applying) {
+                                    vm.exportWifiDebugMarkdown(ctx)
+                                },
                         ) {
-                            if (!b2.applying) {
-                                Icon(
-                                    imageVector = Icons.Filled.Download,
-                                    contentDescription = "Baixar relatório técnico Wi-Fi (.md)",
-                                    tint = badgeColor,
-                                    modifier = Modifier.size(14.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                if (!b2.applying) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Download,
+                                        contentDescription = "Baixar relatório técnico Wi-Fi (.md)",
+                                        tint = badgeColor,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = badgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeColor,
                                 )
-                                Spacer(Modifier.width(4.dp))
                             }
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = badgeColor,
-                            )
                         }
                     }
                 },
@@ -311,6 +322,7 @@ fun WifiScreen(
             SectionCard(
                 title = "Rádios & SSIDs",
                 icon = Icons.Filled.Wifi,
+                helpTip = "Liga ou desliga fisicamente cada interface de rádio Wi-Fi no roteador.",
                 trailing = {
                     IconButton(onClick = { vm.refreshWifi() }, enabled = !state.busy) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Atualizar Wi-Fi")
@@ -359,7 +371,11 @@ fun WifiScreen(
         item {
             val radio5On = wifi.radios.firstOrNull { it.iface == "rai0" }?.enabled ?: true
             val radio2On = wifi.radios.firstOrNull { it.iface == "ra0" }?.enabled ?: true
-            SectionCard(title = "TxP Live (Instantâneo · PowerDropCtrl)", icon = Icons.Filled.Bolt) {
+            SectionCard(
+                title = "TxP Live (Instantâneo · PowerDropCtrl)",
+                icon = Icons.Filled.Bolt,
+                helpTip = "Ajusta a potência de transmissão do rádio em tempo real sem derrubar o Wi-Fi.",
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

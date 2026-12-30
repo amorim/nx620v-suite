@@ -34,6 +34,7 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import { useTranslation } from 'react-i18next';
 import { apiFetch, isApiSuccess, isModemError } from '../api/client';
 import { ConsoleBox } from '../components/ConsoleBox';
+import { HelpBadge, HelpTip } from '../components/HelpTip';
 import { useApp } from '../context/AppContext';
 import type { RfPerfProfile } from '../types/api';
 
@@ -527,7 +528,14 @@ export const RadioPage: React.FC = () => {
         {/* 4G / 3G Channel Lock */}
         <Grid size={{ xs: 12, lg: 6 }}>
           <Card sx={{ height: '100%' }}>
-            <CardHeader title={t('radio.earfcnLock')} />
+            <CardHeader
+              title={
+                <Stack direction="row" alignItems="center" spacing={0.5}>
+                  <span>{t('radio.earfcnLock')}</span>
+                  <HelpBadge tip={t('tips.radioCellLock')} />
+                </Stack>
+              }
+            />
             <CardContent>
               <Grid container spacing={1.5} mb={1}>
                 <Grid size={{ xs: 6, sm: 4 }}>
@@ -609,7 +617,14 @@ export const RadioPage: React.FC = () => {
         {/* 5G SA Lock & RAT */}
         <Grid size={{ xs: 12, lg: 6 }}>
           <Card sx={{ height: '100%' }}>
-            <CardHeader title={t('radio.nrLock')} />
+            <CardHeader
+              title={
+                <Stack direction="row" alignItems="center" spacing={0.5}>
+                  <span>{t('radio.nrLock')}</span>
+                  <HelpBadge tip={t('tips.radioCellLock')} />
+                </Stack>
+              }
+            />
             <CardContent>
               <Grid container spacing={1.5} alignItems="center" mb={1.5}>
                 <Grid size={{ xs: 6, sm: 3 }}>
@@ -649,9 +664,12 @@ export const RadioPage: React.FC = () => {
 
               <Stack spacing={1}>
                 <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                  <Typography variant="body2" fontWeight={600}>
-                    {t('radio.ratMode')}
-                  </Typography>
+                  <Stack direction="row" alignItems="center" spacing={0.25}>
+                    <Typography variant="body2" fontWeight={600}>
+                      {t('radio.ratMode')}
+                    </Typography>
+                    <HelpBadge tip={t('tips.radioMode')} />
+                  </Stack>
                   <Chip
                     size="small"
                     label={selectedRatMode ? selectedRatMode.label : 'Selecione ao menos 1'}
@@ -727,11 +745,13 @@ export const RadioPage: React.FC = () => {
                     {t('radio.toggle5gSaHint')}
                   </Typography>
                 </Box>
-                <Switch
-                  checked={saEnabled}
-                  disabled={saToggleBusy}
-                  onChange={(e) => toggle5gSa(e.target.checked)}
-                />
+                <HelpTip tip={t('radio.toggle5gSaHint')}>
+                  <Switch
+                    checked={saEnabled}
+                    disabled={saToggleBusy}
+                    onChange={(e) => toggle5gSa(e.target.checked)}
+                  />
+                </HelpTip>
               </Stack>
             </CardContent>
           </Card>
@@ -744,6 +764,7 @@ export const RadioPage: React.FC = () => {
           title={
             <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
               <span>{t('radio.rfPerfTitle')}</span>
+              <HelpBadge tip={t('tips.radioRfPerf')} />
               {rfPerf && (
                 <Chip
                   size="small"
@@ -890,7 +911,12 @@ export const RadioPage: React.FC = () => {
       {/* Band Lock */}
       <Card>
         <CardHeader
-          title={t('radio.bandLock')}
+          title={
+            <Stack direction="row" alignItems="center" spacing={0.5}>
+              <span>{t('radio.bandLock')}</span>
+              <HelpBadge tip={t('tips.radioBands')} />
+            </Stack>
+          }
           action={
             <Stack direction="row" spacing={1}>
               <Button

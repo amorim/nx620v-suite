@@ -26,6 +26,7 @@ import L from 'leaflet';
 import { useTranslation } from 'react-i18next';
 import { apiFetch } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
+import { HelpLabel, HelpTip } from '../components/HelpTip';
 import { useApp } from '../context/AppContext';
 import { AC_BANDS_FLT } from '../data/catalogs';
 import { escHtml } from '../utils/format';
@@ -369,9 +370,13 @@ export const AnatelPage: React.FC = () => {
                 ))}
               </Select>
             </FormControl>
-            <Button variant="contained" startIcon={<SyncRoundedIcon />} onClick={handleSync} disabled={syncState.running}>
-              {t('anatel.sync')}
-            </Button>
+            <HelpTip tip={t('tips.anatelSync')}>
+              <span>
+                <Button variant="contained" startIcon={<SyncRoundedIcon />} onClick={handleSync} disabled={syncState.running}>
+                  {t('anatel.sync')}
+                </Button>
+              </span>
+            </HelpTip>
             {syncState.phase && (
               <Box sx={{ flex: 1, minWidth: 160 }}>
                 <Typography variant="caption" color="text.secondary">
@@ -437,7 +442,7 @@ export const AnatelPage: React.FC = () => {
                 <FormControlLabel
                   sx={{ m: 0 }}
                   control={<Switch size="small" checked={fltMassive} onChange={(e) => setFltMassive(e.target.checked)} />}
-                  label={<Typography variant="caption">{t('anatel.massiveMimo')}</Typography>}
+                  label={<HelpLabel variant="caption" label={t('anatel.massiveMimo')} tip={t('tips.anatelMassiveMimo')} />}
                 />
                 <Button size="small" variant="contained" startIcon={<FilterListRoundedIcon />} onClick={() => loadMapSites()}>
                   {t('anatel.filter')}

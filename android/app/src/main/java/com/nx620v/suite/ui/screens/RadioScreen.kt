@@ -50,6 +50,7 @@ import com.nx620v.suite.data.UiCatalogs
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.DangerConfirmDialog
+import com.nx620v.suite.ui.components.NxHelpLabel
 import com.nx620v.suite.ui.components.SectionCard
 import com.nx620v.suite.ui.components.StatusPill
 import com.nx620v.suite.ui.theme.SignalFair
@@ -130,6 +131,7 @@ fun RadioScreen(
             SectionCard(
                 title = "Tecnologias (RAT) & 5G",
                 icon = Icons.Filled.NetworkCell,
+                helpTip = "Define a tecnologia celular preferencial (5G Preferencial, Somente 5G, Somente 4G, etc.).",
                 trailing = { StatusPill(t.ratPrefName, MaterialTheme.colorScheme.primary) },
             ) {
                 FlowRow(
@@ -170,7 +172,11 @@ fun RadioScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("5G SA (Standalone)", style = MaterialTheme.typography.titleSmall)
+                        NxHelpLabel(
+                            text = "5G SA (Standalone)",
+                            tip = "Ativa ou desativa 5G Standalone (SA); desativado opera em 5G NSA ancorado no 4G.",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
                         Text(
                             text = when {
                                 !saKnown -> "Lendo estado 5G do modem..."
@@ -215,6 +221,7 @@ fun RadioScreen(
             SectionCard(
                 title = "Capacidades Avançadas 5G/4G",
                 icon = Icons.Filled.Bolt,
+                helpTip = "Ajusta flags avançadas AT+ESBP do modem MediaTek (CA, MIMO, SA) e cicla CFUN 4→1.",
                 trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         StatusPill(stateLabel, stateColor)
@@ -316,6 +323,7 @@ fun RadioScreen(
             SectionCard(
                 title = "Trava de Bandas LTE & NR",
                 icon = Icons.Filled.Tune,
+                helpTip = "Restringe o modem a operar apenas nas bandas LTE e 5G NR marcadas.",
                 trailing = {
                     Text(
                         "${selectedLte.size} LTE / ${selectedNr.size} NR",
@@ -368,7 +376,11 @@ fun RadioScreen(
 
         // 4G Cell / EARFCN Lock
         item {
-            SectionCard(title = "4G Cell / EARFCN Lock", icon = Icons.Filled.Lock) {
+            SectionCard(
+                title = "4G Cell / EARFCN Lock",
+                icon = Icons.Filled.Lock,
+                helpTip = "Trava o modem em um PCI e EARFCN específicos até destravar ou reiniciar.",
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = earfcnText,
@@ -411,7 +423,11 @@ fun RadioScreen(
 
         // 5G NR Cell Lock
         item {
-            SectionCard(title = "5G NR Cell Lock", icon = Icons.Filled.CellTower) {
+            SectionCard(
+                title = "5G NR Cell Lock",
+                icon = Icons.Filled.CellTower,
+                helpTip = "Trava o modem em um PCI e NR-ARFCN específicos até destravar ou reiniciar.",
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = nrarfcnText,

@@ -81,6 +81,8 @@ import com.nx620v.suite.data.WgClientProfile
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.Destination
 import com.nx620v.suite.ui.MainViewModel
+import com.nx620v.suite.ui.components.NxHelpLabel
+import com.nx620v.suite.ui.components.NxTooltip
 import com.nx620v.suite.ui.components.SectionCard
 import com.nx620v.suite.ui.components.StatusPill
 import com.nx620v.suite.ui.theme.SignalFair
@@ -265,7 +267,10 @@ fun WireguardScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Bloquear IPv6 Leak", style = MaterialTheme.typography.bodyMedium)
+                            NxHelpLabel(
+                                text = "Bloquear IPv6 Leak",
+                                tip = "Rejeita IPv6 da LAN via ip6tables enquanto uma VPN só IPv4 estiver ativa, impedindo vazamento pela operadora.",
+                            )
                             Text(
                                 "Rejeita IPv6 da LAN para WAN em VPNs só IPv4.",
                                 style = MaterialTheme.typography.labelSmall,
@@ -280,7 +285,10 @@ fun WireguardScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Forçar DNS do túnel", style = MaterialTheme.typography.bodyMedium)
+                            NxHelpLabel(
+                                text = "Forçar DNS do túnel",
+                                tip = "Redireciona consultas DNS (:53) da LAN para o DNS IPv4 do .conf por dentro de wg0, evitando vazamento de DNS.",
+                            )
                             Text(
                                 "Redireciona porta 53 da LAN para o DNS do .conf.",
                                 style = MaterialTheme.typography.labelSmall,
@@ -295,7 +303,10 @@ fun WireguardScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Kill-Switch IPv4", style = MaterialTheme.typography.bodyMedium)
+                            NxHelpLabel(
+                                text = "Kill-Switch IPv4",
+                                tip = "Bloqueia todo tráfego IPv4 da LAN fora de wg0 enquanto ativa; o acesso local ao painel continua livre.",
+                            )
                             Text(
                                 "Bloqueia tráfego IPv4 da LAN fora de wg0.",
                                 style = MaterialTheme.typography.labelSmall,
@@ -400,7 +411,11 @@ fun WireguardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Usar PresharedKey (PSK)", style = MaterialTheme.typography.bodyMedium)
+                        NxHelpLabel(
+                            text = "Usar PresharedKey (PSK)",
+                            tip = "Adiciona uma chave pré-compartilhada de 256 bits sobre o X25519 como camada extra pós-quântica.",
+                            modifier = Modifier.weight(1f),
+                        )
                         Switch(checked = newPeerPsk, onCheckedChange = { newPeerPsk = it })
                     }
                     Row(
@@ -408,7 +423,11 @@ fun WireguardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Permitir acesso ao painel (:8620)", style = MaterialTheme.typography.bodyMedium)
+                        NxHelpLabel(
+                            text = "Permitir acesso ao painel (:8620)",
+                            tip = "Libera apenas o IP deste peer no firewall do kernel para acessar a porta 8620.",
+                            modifier = Modifier.weight(1f),
+                        )
                         Switch(
                             checked = newPeerAllowPanel,
                             enabled = srv.allowPanelAccess,
@@ -586,8 +605,11 @@ fun WireguardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Subir no boot", style = MaterialTheme.typography.bodyMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            NxHelpLabel(
+                                text = "Subir no boot",
+                                tip = "Sobe a interface wg0 automaticamente toda vez que o roteador reiniciar.",
+                            )
                             Switch(
                                 checked = wg.bootReapply,
                                 onCheckedChange = { vm.setWireguardBootReapply(it) },
@@ -763,7 +785,10 @@ fun WireguardScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Permitir acesso ao painel (:8620) via VPN", style = MaterialTheme.typography.bodyMedium)
+                                NxHelpLabel(
+                                    text = "Permitir acesso ao painel (:8620) via VPN",
+                                    tip = "Autoriza peers permitidos da VPN a abrir este painel (:8620) por dentro do túnel wg0.",
+                                )
                                 Text(
                                     "Autoriza wg0 no firewall LAN somente enquanto ativo.",
                                     style = MaterialTheme.typography.labelSmall,
@@ -834,21 +859,25 @@ fun WireguardScreen(
                                             if (p.privKeyWiped) StatusPill("Chave apagada", SignalFair)
                                             if (p.endpointOutdated) StatusPill("Re-exportar", SignalFair)
                                         }
-                                        FilterChip(
-                                            selected = srv.allowPanelAccess && p.allowPanelAccess,
-                                            enabled = !state.busy && srv.allowPanelAccess,
-                                            onClick = {
-                                                vm.toggleWireguardPeerPanelAccess(p.id, p.name, !p.allowPanelAccess)
-                                            },
-                                            label = {
-                                                Text(
-                                                    if (srv.allowPanelAccess && p.allowPanelAccess) "Painel :8620 liberado"
-                                                    else if (srv.allowPanelAccess) "Sem acesso ao painel"
-                                                    else "Painel VPN desativado",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                )
-                                            },
-                                        )
+                                        NxTooltip(
+                                            tip = "Libera apenas o IP deste peer no firewall do kernel para acessar a porta 8620.",
+                                        ) {
+                                            FilterChip(
+                                                selected = srv.allowPanelAccess && p.allowPanelAccess,
+                                                enabled = !state.busy && srv.allowPanelAccess,
+                                                onClick = {
+                                                    vm.toggleWireguardPeerPanelAccess(p.id, p.name, !p.allowPanelAccess)
+                                                },
+                                                label = {
+                                                    Text(
+                                                        if (srv.allowPanelAccess && p.allowPanelAccess) "Painel :8620 liberado"
+                                                        else if (srv.allowPanelAccess) "Sem acesso ao painel"
+                                                        else "Painel VPN desativado",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                    )
+                                                },
+                                            )
+                                        }
                                         Text(
                                             text = "${p.addressV4} · RX ${formatWgBytes(p.rxBytes)} · TX ${formatWgBytes(p.txBytes)} · HS ${formatWgHandshake(p.lastHandshakeSec)}",
                                             style = MaterialTheme.typography.labelSmall,

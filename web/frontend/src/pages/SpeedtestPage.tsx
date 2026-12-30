@@ -77,6 +77,7 @@ import {
   RankDistributionBars,
 } from '../components/RfModulationWidgets';
 import { NetloadCard } from '../components/NetloadCard';
+import { HelpBadge } from '../components/HelpTip';
 import type {
   ModDistribution,
   OoklaServerItem,
@@ -1495,7 +1496,12 @@ export const SpeedtestPage: React.FC = () => {
           <Card variant="outlined" sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
             <CardHeader
               avatar={<CellTowerRoundedIcon color="primary" />}
-              title={t('speedtest.wanTitle')}
+              title={
+                <Stack direction="row" alignItems="center" spacing={0.5}>
+                  <span>{t('speedtest.wanTitle')}</span>
+                  <HelpBadge tip={t('tips.stMode')} />
+                </Stack>
+              }
               subheader={t('speedtest.wanSubtitle')}
               action={
                 <Stack direction="row" spacing={0.75} alignItems="center">

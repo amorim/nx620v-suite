@@ -122,6 +122,7 @@ import com.nx620v.suite.data.UpdateStatus
 import com.nx620v.suite.ui.Destination
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.DangerConfirmDialog
+import com.nx620v.suite.ui.components.NxTooltip
 import com.nx620v.suite.ui.components.ReleaseNotesDialog
 import com.nx620v.suite.ui.components.RouterSettingsDialog
 import com.nx620v.suite.ui.components.StatusPill
@@ -957,40 +958,46 @@ fun NX620vApp(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    StatusPill(
-                        text = lockLabel,
-                        color = if (t.lock.enabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable {
-                            vm.selectDestination(Destination.RADIO)
-                            scope.launch { drawerState.close() }
-                        },
-                    )
-                    StatusPill(
-                        text = throtLabel,
-                        color = when (throtState) {
-                            "throttling" -> SignalPoor
-                            "warning" -> SignalFair
-                            "normal" -> sem.success
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.clickable {
-                            vm.selectDestination(Destination.HARDWARE)
-                            scope.launch { drawerState.close() }
-                        },
-                    )
-                    StatusPill(
-                        text = bootLabel,
-                        color = when {
-                            bootHasErr -> SignalPoor
-                            bootMode == "auto" -> sem.success
-                            bootMode == "prompt" -> SignalFair
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.clickable {
-                            scope.launch { drawerState.close() }
-                            vm.openBootProfileDialog()
-                        },
-                    )
+                    NxTooltip(tip = "Mostra se o modem está travado em uma célula/PCI específica ou livre para trocar de torre.") {
+                        StatusPill(
+                            text = lockLabel,
+                            color = if (t.lock.enabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable {
+                                vm.selectDestination(Destination.RADIO)
+                                scope.launch { drawerState.close() }
+                            },
+                        )
+                    }
+                    NxTooltip(tip = "Monitora limitação térmica do SoC/PA e redução automática de clock da CPU.") {
+                        StatusPill(
+                            text = throtLabel,
+                            color = when (throtState) {
+                                "throttling" -> SignalPoor
+                                "warning" -> SignalFair
+                                "normal" -> sem.success
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.clickable {
+                                vm.selectDestination(Destination.HARDWARE)
+                                scope.launch { drawerState.close() }
+                            },
+                        )
+                    }
+                    NxTooltip(tip = "Define se seus ajustes em RAM (cooler, Wi-Fi 160 MHz, RF, WireGuard) são reaplicados após reiniciar.") {
+                        StatusPill(
+                            text = bootLabel,
+                            color = when {
+                                bootHasErr -> SignalPoor
+                                bootMode == "auto" -> sem.success
+                                bootMode == "prompt" -> SignalFair
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.clickable {
+                                scope.launch { drawerState.close() }
+                                vm.openBootProfileDialog()
+                            },
+                        )
+                    }
                 }
 
                 val hasUpdateBadge = state.updateStatus is UpdateStatus.Available ||
@@ -1072,44 +1079,56 @@ fun NX620vApp(
                 ) {
                     val recId = state.recordingSessionId
                     if (recId != null) {
-                        Button(
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                vm.stopRecordingSession()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                            enabled = state.connected && !state.busy,
+                        NxTooltip(
+                            tip = "Encerra e salva a sessão de gravação RF atual.",
                             modifier = Modifier.weight(1f),
                         ) {
-                            Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Parar #$recId", maxLines = 1)
+                            Button(
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    vm.stopRecordingSession()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                enabled = state.connected && !state.busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Parar #$recId", maxLines = 1)
+                            }
                         }
                     } else {
+                        NxTooltip(
+                            tip = "Grava a telemetria RF e térmica em sessão para exportar depois em CSV ou JSONL.",
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    val now = DateTimeFormatter.ofPattern("HH:mm:ss").format(Instant.now().atZone(ZoneId.systemDefault()))
+                                    sessionNameInput = "Sessão $now"
+                                    showSessionDialog = true
+                                },
+                                enabled = state.connected && !state.busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Filled.FiberManualRecord, contentDescription = null, tint = SignalPoor, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Gravar RF", maxLines = 1)
+                            }
+                        }
+                    }
+                    NxTooltip(tip = "Devolve o roteador aos padrões de fábrica (preserva SSID, senha e TxP do Wi-Fi).") {
                         OutlinedButton(
                             onClick = {
                                 scope.launch { drawerState.close() }
-                                val now = DateTimeFormatter.ofPattern("HH:mm:ss").format(Instant.now().atZone(ZoneId.systemDefault()))
-                                sessionNameInput = "Sessão $now"
-                                showSessionDialog = true
+                                showRevertAllDialog = true
                             },
                             enabled = state.connected && !state.busy,
-                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         ) {
-                            Icon(Icons.Filled.FiberManualRecord, contentDescription = null, tint = SignalPoor, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Gravar RF", maxLines = 1)
+                            Icon(Icons.Filled.RestartAlt, contentDescription = "Reverter modificações", modifier = Modifier.size(18.dp))
                         }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            showRevertAllDialog = true
-                        },
-                        enabled = state.connected && !state.busy,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) {
-                        Icon(Icons.Filled.RestartAlt, contentDescription = "Reverter modificações", modifier = Modifier.size(18.dp))
                     }
                 }
                 Spacer(Modifier.height(16.dp))

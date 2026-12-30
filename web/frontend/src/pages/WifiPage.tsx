@@ -52,6 +52,7 @@ import { useTranslation } from 'react-i18next';
 import { apiFetch, isApiSuccess, isModemError } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { ConsoleBox } from '../components/ConsoleBox';
+import { HelpBadge, HelpLabel, HelpTip } from '../components/HelpTip';
 import { useApp } from '../context/AppContext';
 import { AC_IWPRIV, AC_REGDOMAIN } from '../data/catalogs';
 import type { Wifi160Base2Status } from '../types/api';
@@ -664,7 +665,7 @@ export const WifiPage: React.FC = () => {
           <Grid size={{ xs: 12, sm: 6 }} sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
             <FormControlLabel
               control={<Switch size="small" checked={form.hidden} onChange={(e) => setForm({ ...form, hidden: e.target.checked })} />}
-              label={<Typography variant="body2">{t('wifi.hidden')}</Typography>}
+              label={<HelpLabel label={t('wifi.hidden')} tip={t('tips.wifiHideSsid')} />}
             />
             <FormControlLabel
               control={<Switch size="small" checked={form.isolation} onChange={(e) => setForm({ ...form, isolation: e.target.checked })} />}
@@ -722,7 +723,15 @@ export const WifiPage: React.FC = () => {
       <Grid container spacing={2}>
         <Grid size={{ xs: 12, lg: 6 }}>
           <Card>
-            <CardHeader title={t('wifi.radio24')} subheader={liveHdr2 || undefined} />
+            <CardHeader
+              title={
+                <Stack direction="row" alignItems="center" spacing={0.5}>
+                  <span>{t('wifi.radio24')}</span>
+                  <HelpBadge tip={t('tips.wifiRadioEnable')} />
+                </Stack>
+              }
+              subheader={liveHdr2 || undefined}
+            />
             <CardContent>
               <Grid container spacing={1.5} mb={2}>
                 <Grid size={{ xs: 6, sm: 4 }}>
@@ -869,9 +878,12 @@ export const WifiPage: React.FC = () => {
               </Box>
               <Divider sx={{ my: 1.5 }} />
               <Stack direction="row" spacing={1.5} alignItems="center">
-                <Typography variant="caption" sx={{ whiteSpace: 'nowrap' }}>
-                  {t('wifi.liveTxp')}: {txpLive2}%
-                </Typography>
+                <Stack direction="row" alignItems="center" spacing={0.25} sx={{ flexShrink: 0 }}>
+                  <Typography variant="caption" sx={{ whiteSpace: 'nowrap' }}>
+                    {t('wifi.liveTxp')}: {txpLive2}%
+                  </Typography>
+                  <HelpBadge tip={t('tips.wifiTxpLive')} />
+                </Stack>
                 <Slider size="small" min={1} max={100} value={txpLive2} onChange={(_e, v) => setTxpLive2(v as number)} />
                 {txpDrop2 != null && (
                   <Chip
@@ -897,7 +909,12 @@ export const WifiPage: React.FC = () => {
         <Grid size={{ xs: 12, lg: 6 }}>
           <Card>
             <CardHeader
-              title={t('wifi.radio5')}
+              title={
+                <Stack direction="row" alignItems="center" spacing={0.5}>
+                  <span>{t('wifi.radio5')}</span>
+                  <HelpBadge tip={t('tips.wifi160')} />
+                </Stack>
+              }
               subheader={liveHdr5 || undefined}
               action={
                 <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
@@ -927,24 +944,25 @@ export const WifiPage: React.FC = () => {
                       'Clique para baixar o relatório técnico completo (.md)',
                     ].filter(Boolean).join(' — ');
                     return (
-                      <Chip
-                        size="small"
-                        clickable
-                        disabled={downloadingDebugMd}
-                        onClick={() => void downloadWifiDebugMd()}
-                        icon={
-                          downloadingDebugMd
-                            ? <CircularProgress size={12} color="inherit" />
-                            : <FileDownloadRoundedIcon sx={{ fontSize: 15 }} />
-                        }
-                        label={chipLabel}
-                        title={tooltip}
-                        sx={{
-                          bgcolor: is160 ? theme.m3.tertiaryContainer : theme.m3.surfaceContainerHigh,
-                          color: is160 ? theme.m3.onTertiaryContainer : theme.m3.onSurfaceVariant,
-                          fontWeight: 600,
-                        }}
-                      />
+                      <HelpTip tip={tooltip}>
+                        <Chip
+                          size="small"
+                          clickable
+                          disabled={downloadingDebugMd}
+                          onClick={() => void downloadWifiDebugMd()}
+                          icon={
+                            downloadingDebugMd
+                              ? <CircularProgress size={12} color="inherit" />
+                              : <FileDownloadRoundedIcon sx={{ fontSize: 15 }} />
+                          }
+                          label={chipLabel}
+                          sx={{
+                            bgcolor: is160 ? theme.m3.tertiaryContainer : theme.m3.surfaceContainerHigh,
+                            color: is160 ? theme.m3.onTertiaryContainer : theme.m3.onSurfaceVariant,
+                            fontWeight: 600,
+                          }}
+                        />
+                      </HelpTip>
                     );
                   })() : null}
                   <FormControlLabel
@@ -956,7 +974,7 @@ export const WifiPage: React.FC = () => {
                         onChange={(e) => toggleGuard160(e.target.checked)}
                       />
                     }
-                    label={<Typography variant="caption">{t('common.bootReapply')}</Typography>}
+                    label={<HelpLabel variant="caption" label={t('common.bootReapply')} tip={t('tips.wifi160Guard')} />}
                   />
                 </Stack>
               }
@@ -1144,9 +1162,12 @@ export const WifiPage: React.FC = () => {
               </Box>
               <Divider sx={{ my: 1.5 }} />
               <Stack direction="row" spacing={1.5} alignItems="center">
-                <Typography variant="caption" sx={{ whiteSpace: 'nowrap' }}>
-                  {t('wifi.liveTxp')}: {txpLive5}%
-                </Typography>
+                <Stack direction="row" alignItems="center" spacing={0.25} sx={{ flexShrink: 0 }}>
+                  <Typography variant="caption" sx={{ whiteSpace: 'nowrap' }}>
+                    {t('wifi.liveTxp')}: {txpLive5}%
+                  </Typography>
+                  <HelpBadge tip={t('tips.wifiTxpLive')} />
+                </Stack>
                 <Slider size="small" min={1} max={100} value={txpLive5} onChange={(_e, v) => setTxpLive5(v as number)} />
                 {txpDrop5 != null && (
                   <Chip

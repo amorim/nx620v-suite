@@ -105,6 +105,7 @@ fun AntennaScreen(
             SectionCard(
                 title = "Fonte da Antena",
                 icon = Icons.Filled.SettingsInputAntenna,
+                helpTip = "Alterna entre as antenas internas do chassi e os conectores SMA externos traseiros.",
                 trailing = {
                     StatusPill(
                         text = when {
@@ -282,7 +283,11 @@ fun AntennaScreen(
 
         // MIMO & CA Info
         item {
-            SectionCard(title = "Detalhes MIMO & CA", icon = Icons.Filled.SettingsInputAntenna) {
+            SectionCard(
+                title = "Detalhes MIMO & CA",
+                icon = Icons.Filled.SettingsInputAntenna,
+                helpTip = "Alterna entre 4x4 e 2x2 cadeias de recepção MIMO no 4G LTE e 5G NR.",
+            ) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilledTonalButton(onClick = { vm.setMimo("4g", "4x4") }, enabled = !state.busy) { Text("4G 4×4") }
                     OutlinedButton(onClick = { vm.setMimo("4g", "2x2") }, enabled = !state.busy) { Text("4G 2×2") }

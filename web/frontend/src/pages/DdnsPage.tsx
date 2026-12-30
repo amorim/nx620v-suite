@@ -41,6 +41,7 @@ import ErrorOutlineRoundedIcon from '@mui/icons-material/ErrorOutlineRounded';
 import { useTranslation } from 'react-i18next';
 import { apiFetch } from '../api/client';
 import { useApp } from '../context/AppContext';
+import { HelpBadge, HelpLabel, HelpTip } from '../components/HelpTip';
 
 export interface DdnsProviderMeta {
   id: string;
@@ -732,30 +733,32 @@ export const DdnsPage: React.FC = () => {
               />
             )}
 
-            <FormControl size="small" fullWidth>
-              <InputLabel>{t('ddns.ipModeLabel')}</InputLabel>
-              <Select
-                label={t('ddns.ipModeLabel')}
-                value={ipMode}
-                onChange={(e) => setIpMode(e.target.value as 'auto' | 'ipv6' | 'ipv4' | 'dual')}
-              >
-                <MenuItem value="auto">{t('ddns.ipModeAutoDesc')}</MenuItem>
-                <MenuItem value="ipv6">{t('ddns.ipModeV6Desc')}</MenuItem>
-                <MenuItem value="ipv4">{t('ddns.ipModeV4Desc')}</MenuItem>
-                <MenuItem value="dual">{t('ddns.ipModeDualDesc')}</MenuItem>
-              </Select>
-            </FormControl>
+            <Stack direction="row" alignItems="center" spacing={0.5}>
+              <FormControl size="small" fullWidth>
+                <InputLabel>{t('ddns.ipModeLabel')}</InputLabel>
+                <Select
+                  label={t('ddns.ipModeLabel')}
+                  value={ipMode}
+                  onChange={(e) => setIpMode(e.target.value as 'auto' | 'ipv6' | 'ipv4' | 'dual')}
+                >
+                  <MenuItem value="auto">{t('ddns.ipModeAutoDesc')}</MenuItem>
+                  <MenuItem value="ipv6">{t('ddns.ipModeV6Desc')}</MenuItem>
+                  <MenuItem value="ipv4">{t('ddns.ipModeV4Desc')}</MenuItem>
+                  <MenuItem value="dual">{t('ddns.ipModeDualDesc')}</MenuItem>
+                </Select>
+              </FormControl>
+              <HelpBadge tip={t('tips.ddnsIpMode')} />
+            </Stack>
 
             <Box>
               <FormControlLabel
                 control={<Switch checked={useForWg} onChange={(e) => setUseForWg(e.target.checked)} />}
                 label={
-                  <Stack>
-                    <Typography variant="body2">{t('ddns.useForWgLabel')}</Typography>
-                    <Typography variant="caption" color="text.secondary">
-                      {t('ddns.useForWgHint')}
-                    </Typography>
-                  </Stack>
+                  <HelpLabel
+                    label={t('ddns.useForWgLabel')}
+                    subtitle={t('ddns.useForWgHint')}
+                    tip={t('tips.ddnsUseForWg')}
+                  />
                 }
               />
             </Box>

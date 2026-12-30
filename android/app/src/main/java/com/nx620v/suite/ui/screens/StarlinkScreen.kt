@@ -42,6 +42,7 @@ import com.nx620v.suite.core.RfCalc
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.MainViewModel
 import com.nx620v.suite.ui.components.MetricTile
+import com.nx620v.suite.ui.components.NxHelpLabel
 import com.nx620v.suite.ui.components.SectionCard
 import com.nx620v.suite.ui.components.StatusPill
 import com.nx620v.suite.ui.theme.SignalFair
@@ -92,6 +93,7 @@ fun StarlinkScreen(
             SectionCard(
                 title = "Starlink Direct-to-Cell (D2D)",
                 icon = Icons.Filled.SatelliteAlt,
+                helpTip = "Aplica perfil LTE / PLMN / APN otimizado para captura Starlink Direct-to-Cell (D2D).",
                 trailing = { StatusPill(badgeText, badgeColor) },
             ) {
                 Text(
@@ -127,30 +129,35 @@ fun StarlinkScreen(
                 StarlinkToggleRow(
                     title = "IA APN IPv4-only",
                     subtitle = "Grava IPv4 no LTE Attach antes do ciclo RF (sem aguardar IPv6 SLAAC)",
+                    tip = "Força contexto PDP somente IPv4 na APN Starlink para acelerar o attach.",
                     checked = ipv4Only,
                     onCheckedChange = { ipv4Only = it },
                 )
                 StarlinkToggleRow(
                     title = "Fast PDN automático (ubus)",
                     subtitle = "Dispara ubus call modem_pdn start assim que registrar",
+                    tip = "Dispara a ativação do PDN imediatamente após o attach na célula.",
                     checked = fastPdn,
                     onCheckedChange = { fastPdn = it },
                 )
                 StarlinkToggleRow(
                     title = "Pausar mobiledog",
                     subtitle = "Evita reboots do watchdog entre passagens de satélite",
+                    tip = "Pausa o watchdog do firmware para evitar reset do modem durante a passagem do satélite.",
                     checked = pauseMobiledog,
                     onCheckedChange = { pauseMobiledog = it },
                 )
                 StarlinkToggleRow(
                     title = "Forçar PLMN manual (AT+COPS=1)",
                     subtitle = "Trava busca na operadora alvo em vez de seleção automática",
+                    tip = "Seleciona explicitamente o PLMN configurado em vez de busca automática de rede.",
                     checked = forcePlmn,
                     onCheckedChange = { forcePlmn = it },
                 )
                 StarlinkToggleRow(
                     title = "Keepalive RRC",
                     subtitle = "Ping leve a cada 10s com IP ativo para manter RRC conectado",
+                    tip = "Envia sondas leves periódicas para manter ativa a sessão de dados via satélite.",
                     checked = keepalive,
                     onCheckedChange = { keepalive = it },
                 )
@@ -268,6 +275,7 @@ fun StarlinkScreen(
 private fun StarlinkToggleRow(
     title: String,
     subtitle: String,
+    tip: String = "",
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -277,7 +285,11 @@ private fun StarlinkToggleRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
+            if (tip.isNotBlank()) {
+                NxHelpLabel(text = title, tip = tip)
+            } else {
+                Text(title, style = MaterialTheme.typography.bodyMedium)
+            }
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
