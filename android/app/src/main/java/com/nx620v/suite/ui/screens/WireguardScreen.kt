@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -264,6 +265,19 @@ fun WireguardScreen(
                         minLines = 6,
                         maxLines = 12,
                     )
+                    Button(
+                        onClick = { vm.exportWireguardToApp(ctx, exp.filename, exp.conf) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text("Abrir no WireGuard")
+                    }
+                    Text(
+                        "Salva ${exp.filename} em Downloads e abre o WireGuard para importar em + → Importar de arquivo.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -283,7 +297,7 @@ fun WireguardScreen(
                         ) {
                             Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("Salvar .conf")
+                            Text("Compartilhar .conf")
                         }
                         OutlinedButton(
                             onClick = { vm.wipeWireguardPeerKey(exp.peerId) },

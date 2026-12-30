@@ -1480,18 +1480,41 @@ func (w *WireGuard) ExportPeer(id string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	fname := reNotFile.ReplaceAllString(strings.ToLower(strings.ReplaceAll(peer.Name, " ", "-")), "_")
-	if fname == "" {
-		fname = peer.ID
-	}
+	fname := wgSafeFilename(peer.Name, peer.ID)
 	return M{
 		"peer_id":       peer.ID,
 		"name":          peer.Name,
-		"filename":      "wg-" + fname + ".conf",
+		"filename":      fname,
 		"conf":          conf,
 		"privkey_wiped": peer.PrivKeyWiped,
 		"access_mode":   peer.AccessMode,
 	}, nil
+}
+
+// wgSafeFilename gera um nome .conf cujo prefixo respeita o limite IFNAMSIZ (<=15 chars, [A-Za-z0-9_=+.-])
+// exigido pelos apps oficiais do WireGuard (Android, iOS, Linux, macOS, Windows).
+func wgSafeFilename(name, fallbackID string) string {
+	raw := strings.ToLower(strings.TrimSpace(name))
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else if r == ' ' {
+			b.WriteByte('-')
+		}
+	}
+	slug := strings.Trim(b.String(), "-_.")
+	if slug == "" {
+		slug = strings.TrimPrefix(fallbackID, "p-")
+	}
+	stem := "nx-" + slug
+	if len(stem) > 15 {
+		stem = strings.TrimRight(stem[:15], "-_.")
+	}
+	if stem == "" {
+		stem = "nx-wg"
+	}
+	return stem + ".conf"
 }
 
 func (w *WireGuard) WipePeerPrivateKey(id string) (M, error) {

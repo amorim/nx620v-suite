@@ -34,6 +34,7 @@ import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import QrCode2RoundedIcon from '@mui/icons-material/QrCode2Rounded';
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
+import IosShareRoundedIcon from '@mui/icons-material/IosShareRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import DeleteForeverRoundedIcon from '@mui/icons-material/DeleteForeverRounded';
 import UploadFileRoundedIcon from '@mui/icons-material/UploadFileRounded';
@@ -410,16 +411,53 @@ export const WireguardPage: React.FC = () => {
     }
   };
 
+  const sanitizeWgFilename = (filename: string) => {
+    const base = filename
+      .replace(/\.conf$/i, '')
+      .toLowerCase()
+      .replace(/\s+/g, '-')
+      .replace(/[^a-z0-9_.-]/g, '')
+      .replace(/^[-_.]+|[-_.]+$/g, '');
+    const stem = (base || 'nx-wg').slice(0, 15).replace(/[-_.]+$/g, '') || 'nx-wg';
+    return `${stem}.conf`;
+  };
+
   const downloadConf = (filename: string, conf: string) => {
+    const safeName = sanitizeWgFilename(filename);
     const blob = new Blob([conf], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = filename;
+    a.download = safeName;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    notify(t('wg.downloadedHint', { file: safeName }), 'info');
+  };
+
+  const canShareConfFile = (() => {
+    if (typeof navigator === 'undefined' || typeof File === 'undefined' || typeof navigator.share !== 'function') {
+      return false;
+    }
+    try {
+      const probe = new File(['[Interface]\n'], 'nx-wg.conf', { type: 'text/plain' });
+      return typeof navigator.canShare === 'function' ? navigator.canShare({ files: [probe] }) : false;
+    } catch {
+      return false;
+    }
+  })();
+
+  const shareConfFile = async (filename: string, conf: string) => {
+    const safeName = sanitizeWgFilename(filename);
+    try {
+      const file = new File([conf], safeName, { type: 'text/plain' });
+      await navigator.share({ files: [file], title: safeName });
+    } catch (e) {
+      if ((e as DOMException)?.name !== 'AbortError') {
+        downloadConf(safeName, conf);
+      }
+    }
   };
 
   const wan = status?.wan;
@@ -883,11 +921,24 @@ export const WireguardPage: React.FC = () => {
                 slotProps={{ input: { readOnly: true }, htmlInput: { style: { fontFamily: theme.m3.monoFont, fontSize: 12 } } }}
               />
               <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap justifyContent="center">
-                <Button variant="contained" startIcon={<ContentCopyRoundedIcon />} onClick={() => copyText(exportModal.conf, t('wg.copied'))}>
-                  {t('wg.copyConf')}
-                </Button>
-                <Button variant="outlined" startIcon={<DownloadRoundedIcon />} onClick={() => downloadConf(exportModal.filename, exportModal.conf)}>
+                {canShareConfFile && (
+                  <Button
+                    variant="contained"
+                    startIcon={<IosShareRoundedIcon />}
+                    onClick={() => void shareConfFile(exportModal.filename, exportModal.conf)}
+                  >
+                    {t('wg.shareToWireguard')}
+                  </Button>
+                )}
+                <Button
+                  variant={canShareConfFile ? 'outlined' : 'contained'}
+                  startIcon={<DownloadRoundedIcon />}
+                  onClick={() => downloadConf(exportModal.filename, exportModal.conf)}
+                >
                   {t('wg.downloadConf')}
+                </Button>
+                <Button variant="outlined" startIcon={<ContentCopyRoundedIcon />} onClick={() => copyText(exportModal.conf, t('wg.copied'))}>
+                  {t('wg.copyConf')}
                 </Button>
                 <Button
                   variant="outlined"
@@ -899,6 +950,9 @@ export const WireguardPage: React.FC = () => {
                   {t('wg.wipePrivateKey')}
                 </Button>
               </Stack>
+              <Typography variant="caption" color="text.secondary" textAlign="center">
+                {t('wg.importHint')}
+              </Typography>
             </Stack>
           )}
         </DialogContent>

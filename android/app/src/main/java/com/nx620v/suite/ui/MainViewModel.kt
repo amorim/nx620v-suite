@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -2917,16 +2918,117 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun sanitizeWireguardConfFilename(filename: String): String {
+        val base = filename.removeSuffix(".conf").lowercase()
+            .replace(Regex("\\s+"), "-")
+            .replace(Regex("[^a-z0-9_.-]"), "")
+            .trim('-', '_', '.')
+        val stem = (if (base.isEmpty()) "nx-wg" else base).take(15).trimEnd('-', '_', '.')
+        return "${stem.ifEmpty { "nx-wg" }}.conf"
+    }
+
+    fun exportWireguardToApp(context: Context, filename: String, conf: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val safeName = sanitizeWireguardConfFilename(filename)
+                // 1) Cache file for FileProvider (direct ACTION_VIEW clients such as WG Tunnel)
+                val cacheDir = File(context.cacheDir, "reports").apply { mkdirs() }
+                val cacheFile = File(cacheDir, safeName)
+                cacheFile.writeText(conf, Charsets.UTF_8)
+                val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cacheFile)
+
+                // 2) Save directly to public Downloads/ (zero permission on Android 10+)
+                var savedToDownloads = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = context.contentResolver
+                    // Remove stale duplicate with same display name in Downloads owned by this app
+                    runCatching {
+                        resolver.delete(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+                            arrayOf(safeName),
+                        )
+                    }
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    }
+                    val dlUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    if (dlUri != null) {
+                        resolver.openOutputStream(dlUri)?.use { it.write(conf.toByteArray(Charsets.UTF_8)) }
+                        savedToDownloads = true
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (dlDir != null && (dlDir.exists() || dlDir.mkdirs())) {
+                        File(dlDir, safeName).writeText(conf, Charsets.UTF_8)
+                        savedToDownloads = true
+                    }
+                }
+
+                val pm = context.packageManager
+
+                // 3) If a WireGuard client supports direct ACTION_VIEW for .conf (e.g. WG Tunnel), open it directly
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(contentUri, "application/x-wireguard-config")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val directHandler = pm.resolveActivity(viewIntent, 0)
+                if (directHandler != null) {
+                    withContext(Dispatchers.Main) {
+                        context.startActivity(viewIntent)
+                    }
+                    _state.update { it.copy(snackbarMessage = "Abrindo $safeName no cliente WireGuard...") }
+                    return@runCatching
+                }
+
+                // 4) Official WireGuard Android does not register ACTION_VIEW/SEND; launch it with file already in Downloads/
+                val officialLaunch = pm.getLaunchIntentForPackage("com.wireguard.android")?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (officialLaunch != null) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            context.applicationContext,
+                            "Salvo em Downloads/$safeName — toque em + → Importar de arquivo",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        context.startActivity(officialLaunch)
+                    }
+                    _state.update {
+                        it.copy(snackbarMessage = "Salvo em Downloads/$safeName · WireGuard aberto para importar")
+                    }
+                    return@runCatching
+                }
+
+                // 5) Fallback: file saved in Downloads, notify user
+                _state.update {
+                    it.copy(
+                        snackbarMessage = if (savedToDownloads) {
+                            "Salvo em Downloads/$safeName. Instale o app WireGuard e importe o arquivo."
+                        } else {
+                            "Use Compartilhar .conf para enviar $safeName ao WireGuard."
+                        },
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(snackbarMessage = "Falha ao exportar para WireGuard: ${err.message}") }
+            }
+        }
+    }
+
     fun shareWireguardConf(context: Context, filename: String, conf: String) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val safeName = filename.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val safeName = sanitizeWireguardConfFilename(filename)
                 val dir = File(context.cacheDir, "reports").apply { mkdirs() }
                 val f = File(dir, safeName)
                 f.writeText(conf, Charsets.UTF_8)
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
                 val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
+                    type = "application/octet-stream"
                     putExtra(Intent.EXTRA_STREAM, uri)
                     putExtra(Intent.EXTRA_SUBJECT, safeName)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
