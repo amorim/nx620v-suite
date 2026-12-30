@@ -859,11 +859,26 @@ data class WgPeerInfo(
     val publicKey: String = "",
     val hasPresharedKey: Boolean = false,
     val privKeyWiped: Boolean = false,
+    val exportedEndpoint: String = "",
+    val endpointOutdated: Boolean = false,
     val rxBytes: Long = 0L,
     val txBytes: Long = 0L,
     val lastHandshakeSec: Long = 0L,
     val endpoint: String = "",
     val online: Boolean = false,
+)
+
+data class WgDdnsSummary(
+    val configured: Boolean = false,
+    val activeProfiles: Int = 0,
+    val domain: String = "",
+    val provider: String = "",
+    val status: String = "off",
+    val message: String = "",
+    val lastOkAt: Double = 0.0,
+    val lastIpv4: String = "",
+    val lastIpv6: String = "",
+    val dnsMatches: Boolean = false,
 )
 
 data class WgServerState(
@@ -909,6 +924,10 @@ data class WgStatus(
     val bootReapply: Boolean = false,
     val error: String = "",
     val wan: WgWanInfo = WgWanInfo(),
+    val ddns: WgDdnsSummary = WgDdnsSummary(),
+    val effectiveEndpoint: String = "",
+    val endpointSource: String = "",
+    val peersOutdatedEndpoint: Int = 0,
     val totalRxBytes: Long = 0L,
     val totalTxBytes: Long = 0L,
     val activePeers: Int = 0,
@@ -921,4 +940,65 @@ data class WgPeerExport(
     val name: String,
     val filename: String,
     val conf: String,
+)
+
+// --- DDNS Dinamico ---
+
+data class DdnsProviderMeta(
+    val id: String,
+    val name: String,
+    val category: String = "free",
+    val recommended: Boolean = false,
+    val signupUrl: String = "",
+    val domainSuffix: String = "",
+    val needsToken: Boolean = false,
+    val needsUserPass: Boolean = false,
+    val needsServerUrl: Boolean = false,
+    val needsCustomUrl: Boolean = false,
+    val optionalZoneId: Boolean = false,
+    val hint: String = "",
+)
+
+data class DdnsRuntime(
+    val status: String = "idle",
+    val message: String = "",
+    val lastUpdateAt: Double = 0.0,
+    val lastOkAt: Double = 0.0,
+    val lastIpv4: String = "",
+    val lastIpv6: String = "",
+    val dnsIpv4: List<String> = emptyList(),
+    val dnsIpv6: List<String> = emptyList(),
+    val dnsCheckedAt: Double = 0.0,
+    val dnsMatches: Boolean = false,
+    val latencyMs: Long = 0L,
+)
+
+data class DdnsProfile(
+    val id: String,
+    val name: String,
+    val provider: String,
+    val enabled: Boolean = true,
+    val useForWireGuard: Boolean = false,
+    val domain: String = "",
+    val ipMode: String = "auto",
+    val hasToken: Boolean = false,
+    val username: String = "",
+    val hasPassword: Boolean = false,
+    val zoneId: String = "",
+    val serverUrl: String = "",
+    val customUrl: String = "",
+    val runtime: DdnsRuntime = DdnsRuntime(),
+)
+
+data class DdnsStatus(
+    val wan: WgWanInfo = WgWanInfo(),
+    val profiles: List<DdnsProfile> = emptyList(),
+    val activeCount: Int = 0,
+    val defaultWireguardHost: String = "",
+    val providers: List<DdnsProviderMeta> = emptyList(),
+    val testError: String = "",
+    val lastActionOk: Boolean? = null,
+    val lastActionError: String = "",
+    val lastDnsMatches: Boolean? = null,
+    val lastDnsError: String = "",
 )

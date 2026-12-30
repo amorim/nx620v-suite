@@ -41,6 +41,7 @@ import UploadFileRoundedIcon from '@mui/icons-material/UploadFileRounded';
 import SpeedRoundedIcon from '@mui/icons-material/SpeedRounded';
 import PowerSettingsNewRoundedIcon from '@mui/icons-material/PowerSettingsNewRounded';
 import ShieldRoundedIcon from '@mui/icons-material/ShieldRounded';
+import PublicRoundedIcon from '@mui/icons-material/PublicRounded';
 import QRCode from 'qrcode';
 import { useTranslation } from 'react-i18next';
 import { apiFetch } from '../api/client';
@@ -69,6 +70,8 @@ interface WgPeer {
   public_key: string;
   has_preshared_key: boolean;
   privkey_wiped: boolean;
+  exported_endpoint?: string;
+  endpoint_outdated?: boolean;
   created_at: number;
   rx_bytes: number;
   tx_bytes: number;
@@ -90,6 +93,21 @@ interface WgStatus {
   boot_reapply: boolean;
   error: string;
   wan: WgWanInfo;
+  ddns?: {
+    configured: boolean;
+    active_profiles: number;
+    domain: string;
+    provider?: string;
+    status: string;
+    message?: string;
+    last_ok_at?: number;
+    last_ipv4?: string;
+    last_ipv6?: string;
+    dns_matches?: boolean;
+  };
+  effective_endpoint?: string;
+  endpoint_source?: string;
+  peers_outdated_endpoint?: number;
   total_rx_bytes: number;
   total_tx_bytes: number;
   active_peers: number;
@@ -568,6 +586,32 @@ export const WireguardPage: React.FC = () => {
                 </Alert>
               )}
 
+              <Alert
+                severity={status?.ddns?.domain ? (status.ddns.status === 'error' ? 'warning' : 'success') : 'info'}
+                icon={<PublicRoundedIcon fontSize="inherit" />}
+                action={
+                  <Button size="small" color="inherit" onClick={() => setActiveTab('ddns')}>
+                    {status?.ddns?.domain ? t('wg.manageDdns') : t('wg.configureDdns')}
+                  </Button>
+                }
+              >
+                {status?.ddns?.domain
+                  ? t('wg.ddnsActiveBanner', {
+                      domain: status.ddns.domain,
+                      endpoint: status.effective_endpoint || status.ddns.domain,
+                    })
+                  : t('wg.ddnsMissingBanner')}
+              </Alert>
+
+              {(status?.peers_outdated_endpoint ?? 0) > 0 && (
+                <Alert severity="warning">
+                  {t('wg.peersOutdatedBanner', {
+                    count: status?.peers_outdated_endpoint ?? 0,
+                    endpoint: status?.effective_endpoint || '',
+                  })}
+                </Alert>
+              )}
+
               <Grid container spacing={2}>
                 <Grid size={{ xs: 12, lg: 5 }}>
                   <Card variant="outlined">
@@ -608,7 +652,15 @@ export const WireguardPage: React.FC = () => {
                         <TextField
                           size="small"
                           label={t('wg.endpointLabel')}
-                          placeholder={wan?.type === 'public_ipv4' ? wan.ipv4 : wan?.ipv6_direct ? wan.ipv6 : 'ddns.exemplo.com'}
+                          placeholder={
+                            status?.ddns?.domain ||
+                            (wan?.type === 'public_ipv4' ? wan.ipv4 : wan?.ipv6_direct ? wan.ipv6 : 'ddns.exemplo.com')
+                          }
+                          helperText={
+                            !srvEndpoint.trim() && status?.ddns?.domain
+                              ? t('wg.endpointUsingDdns', { domain: status.ddns.domain })
+                              : undefined
+                          }
                           value={srvEndpoint}
                           onChange={(e) => setSrvEndpoint(e.target.value)}
                           fullWidth
@@ -740,6 +792,20 @@ export const WireguardPage: React.FC = () => {
                                   </Tooltip>
                                   {p.privkey_wiped && (
                                     <Chip size="small" variant="outlined" icon={<ShieldRoundedIcon />} label={t('wg.keyWipedBadge')} />
+                                  )}
+                                  {p.endpoint_outdated && (
+                                    <Chip
+                                      size="small"
+                                      color="warning"
+                                      variant="outlined"
+                                      clickable={!p.privkey_wiped && !busy}
+                                      label={t('wg.peerReexportBadge')}
+                                      onClick={() => {
+                                        if (!p.privkey_wiped && !busy) {
+                                          void openPairingModal(p.id, p.name);
+                                        }
+                                      }}
+                                    />
                                   )}
                                 </Stack>
                                 <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>

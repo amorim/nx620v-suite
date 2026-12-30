@@ -286,8 +286,9 @@ func run(st *Store, sh Runner) error {
 	_ = lock.Truncate(0)
 	_, _ = lock.WriteAt([]byte(strconv.Itoa(os.Getpid())), 0)
 
-	debug.SetGCPercent(50)
-	debug.SetMemoryLimit(96 << 20)
+	unlockCPUAffinity()
+	debug.SetGCPercent(100)
+	debug.SetMemoryLimit(160 << 20)
 	if len(hangup) > 0 {
 		signal.Ignore(hangup...)
 	}
@@ -398,6 +399,8 @@ func run(st *Store, sh Runner) error {
 	}
 	go srv.wifi.MigrateFromT4()
 	go srv.runAutoReapplyOnBoot(ctx)
+	go srv.ddns.Start(ctx)
+	go srv.wg.StartDNSWatchdog(ctx)
 	go srv.updater.StartLoop(ctx)
 	go srv.watchACSLanIP(ctx)
 	go srv.Loop(ctx.Done())

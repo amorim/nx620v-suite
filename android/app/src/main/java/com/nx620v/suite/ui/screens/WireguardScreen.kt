@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -434,6 +435,36 @@ fun WireguardScreen(
                     }
                 }
 
+                // Compact DDNS status link (no duplicated DDNS controls)
+                item {
+                    SectionCard(
+                        title = "DDNS Dinâmico",
+                        icon = Icons.Filled.Public,
+                        trailing = {
+                            OutlinedButton(onClick = { vm.selectDestination(Destination.DDNS) }) {
+                                Text(if (wg.ddns.domain.isNotBlank()) "Gerenciar" else "Configurar")
+                            }
+                        },
+                    ) {
+                        Text(
+                            text = if (wg.ddns.domain.isNotBlank()) {
+                                "Ativo: ${wg.ddns.domain} — peers exportados usam ${wg.effectiveEndpoint.ifBlank { wg.ddns.domain }} automaticamente."
+                            } else {
+                                "Sem DDNS ativo. Configure um domínio dinâmico para que os peers continuem funcionando ao trocar de chip ou IP."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (wg.ddns.domain.isNotBlank()) SignalGood else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (wg.peersOutdatedEndpoint > 0) {
+                            Text(
+                                text = "${wg.peersOutdatedEndpoint} peer(s) foram exportados com um endpoint anterior. Re-exporte o .conf ou QR Code.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SignalFair,
+                            )
+                        }
+                    }
+                }
+
                 // Server Configuration Card
                 item {
                     val srvRunning = wg.active && wg.activeMode == "server"
@@ -608,6 +639,7 @@ fun WireguardScreen(
                                             StatusPill(if (p.online) "Online" else "Inativo", if (p.online) SignalGood else MaterialTheme.colorScheme.outline)
                                             StatusPill(if (p.accessMode == "full") "Full" else "Split", MaterialTheme.colorScheme.primary)
                                             if (p.privKeyWiped) StatusPill("Chave apagada", SignalFair)
+                                            if (p.endpointOutdated) StatusPill("Re-exportar", SignalFair)
                                         }
                                         FilterChip(
                                             selected = srv.allowPanelAccess && p.allowPanelAccess,

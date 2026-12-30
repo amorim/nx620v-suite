@@ -8,6 +8,7 @@ export type NavTab =
   | 'mimo'
   | 'hardware'
   | 'wireguard'
+  | 'ddns'
   | 'comms'
   | 'esim'
   | 'eng';

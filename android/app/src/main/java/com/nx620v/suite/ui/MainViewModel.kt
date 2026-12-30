@@ -26,6 +26,7 @@ import com.nx620v.suite.core.TPLinkGdprClient
 import com.nx620v.suite.data.AnatelSite
 import com.nx620v.suite.data.AnatelStatus
 import com.nx620v.suite.data.BandScanEntry
+import com.nx620v.suite.data.DdnsStatus
 import com.nx620v.suite.data.EsimInfo
 import com.nx620v.suite.data.HardwareOverview
 import com.nx620v.suite.data.LanClientInfo
@@ -81,6 +82,7 @@ enum class Destination(val label: String) {
     ANTENNA("Antena & MIMO"),
     HARDWARE("Hardware"),
     WIREGUARD("WireGuard"),
+    DDNS("DDNS"),
     WIFI("Wi-Fi"),
     SPEEDTEST("Speedtest"),
     STARLINK("Starlink D2D"),
@@ -133,6 +135,7 @@ data class AppUiState(
     val starlink: StarlinkStatus = StarlinkStatus(),
     val wireguard: WgStatus = WgStatus(),
     val wgExportModal: WgPeerExport? = null,
+    val ddns: DdnsStatus = DdnsStatus(),
     val esim: EsimInfo? = null,
     val ooklaStatus: OoklaStatus = OoklaStatus(),
     val ooklaServers: List<OoklaServer> = emptyList(),
@@ -722,6 +725,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Destination.ANTENNA -> refreshAntennaPage()
             Destination.HARDWARE -> refreshHardware()
             Destination.WIREGUARD -> refreshWireguard()
+            Destination.DDNS -> refreshDdns()
             Destination.WIFI -> refreshWifi()
             Destination.ESIM -> if (_state.value.esim == null) loadEsim()
             Destination.SPEEDTEST -> {
@@ -877,6 +881,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Destination.ANTENNA -> "mimo"
         Destination.HARDWARE -> "hardware"
         Destination.WIREGUARD -> "wireguard"
+        Destination.DDNS -> "ddns"
         Destination.WIFI -> "wifi"
         Destination.SPEEDTEST -> "speedtest"
         Destination.STARLINK -> "starlink"
@@ -3066,6 +3071,174 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 context.startActivity(chooser)
             }.onFailure { err ->
                 _state.update { it.copy(snackbarMessage = "Falha ao compartilhar .conf: ${err.message}") }
+            }
+        }
+    }
+
+    // --- DDNS Dinamico ---
+
+    fun refreshDdns() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            runCatchingNonCancel {
+                withContext(Dispatchers.IO) { remoteGateway.getDdnsStatus() }
+            }.onSuccess { st ->
+                _state.update { it.copy(ddns = st) }
+            }.onFailure { err ->
+                _state.update { it.copy(snackbarMessage = "Erro ao carregar DDNS: ${err.message}") }
+            }
+        }
+    }
+
+    fun saveDdnsProfile(
+        id: String?,
+        provider: String,
+        domain: String,
+        ipMode: String,
+        token: String,
+        username: String,
+        password: String,
+        zoneId: String,
+        serverUrl: String,
+        customUrl: String,
+        useForWireGuard: Boolean,
+        runTest: Boolean,
+        onDone: () -> Unit = {},
+    ) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) {
+                        remoteGateway.saveDdnsProfile(
+                            id = id,
+                            provider = provider,
+                            domain = domain,
+                            ipMode = ipMode,
+                            token = token,
+                            username = username,
+                            password = password,
+                            zoneId = zoneId,
+                            serverUrl = serverUrl,
+                            customUrl = customUrl,
+                            useForWireGuard = useForWireGuard,
+                            runTest = runTest,
+                        )
+                    }
+                }
+                res.onSuccess { st ->
+                    val msg = when {
+                        st.testError.isNotBlank() -> "Perfil salvo, mas o teste falhou: ${st.testError}"
+                        runTest -> "DDNS salvo, atualizado e DNS verificado."
+                        else -> "Perfil DDNS salvo."
+                    }
+                    _state.update { it.copy(ddns = st, snackbarMessage = msg) }
+                    onDone()
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao salvar DDNS: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun toggleDdnsEnabled(id: String, enabled: Boolean) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.toggleDdnsProfile(id, enabled) }
+                }
+                res.onSuccess { st -> _state.update { it.copy(ddns = st) } }
+                    .onFailure { err -> _state.update { it.copy(snackbarMessage = "Erro DDNS: ${err.message}") } }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun forceUpdateDdns(id: String, label: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.forceUpdateDdns(id) }
+                }
+                res.onSuccess { st ->
+                    val msg = if (st.lastActionOk == true) "DDNS $label atualizado."
+                    else st.lastActionError.ifBlank { "Falha ao atualizar DDNS." }
+                    _state.update { it.copy(ddns = st, snackbarMessage = msg) }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao atualizar DDNS: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun testDdns(id: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.testDdns(id) }
+                }
+                res.onSuccess { st ->
+                    val msg = when {
+                        st.lastDnsError.isNotBlank() -> "Falha na consulta DNS: ${st.lastDnsError}"
+                        st.lastDnsMatches == true -> "Resolução DNS confere com o IP atual da WAN."
+                        else -> "DNS resolveu IP diferente (propagação pode levar alguns segundos)."
+                    }
+                    _state.update { it.copy(ddns = st, snackbarMessage = msg) }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao testar DNS: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun setDefaultWireguardDdns(id: String, domain: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.setDefaultWireguardDdns(id) }
+                }
+                res.onSuccess { st ->
+                    _state.update { it.copy(ddns = st, snackbarMessage = "$domain definido como padrão do WireGuard.") }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao definir padrão VPN: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun deleteDdnsProfile(id: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.deleteDdnsProfile(id) }
+                }
+                res.onSuccess { st ->
+                    _state.update { it.copy(ddns = st, snackbarMessage = "Perfil DDNS removido.") }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao remover DDNS: ${err.message}") }
+                }
+            } finally {
+                endBusy()
             }
         }
     }

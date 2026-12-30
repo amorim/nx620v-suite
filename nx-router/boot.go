@@ -125,6 +125,10 @@ func (s *Server) removeSavedItem(key string) (M, error) {
 		if s.wg != nil {
 			_, err = s.wg.SetBootReapply(false)
 		}
+	case "ddns":
+		if s.ddns != nil {
+			err = s.ddns.DisableAll()
+		}
 	default:
 		return nil, bad("Item pós-boot desconhecido: %s", key)
 	}
@@ -185,6 +189,11 @@ func (s *Server) savedItems() []M {
 	if s.wg != nil {
 		if on, det := s.wg.BootSummary(); on {
 			add("wireguard", "WireGuard VPN", det)
+		}
+	}
+	if s.ddns != nil {
+		if on, det := s.ddns.BootSummary(); on {
+			add("ddns", "DDNS Dinâmico", det)
 		}
 	}
 	return items
@@ -369,6 +378,10 @@ func (s *Server) applySavedWithTrigger(keys *[]string, trigger string) (M, error
 			if s.wg != nil {
 				err = s.wg.ApplyBoot()
 			}
+		case "ddns":
+			if s.ddns != nil {
+				s.ddns.poke()
+			}
 		}
 		if err != nil {
 			errs[k] = err.Error()
@@ -443,6 +456,9 @@ func (s *Server) states() M {
 	}
 	if s.wg != nil {
 		o["wireguard"] = s.wg.Summary()
+	}
+	if s.ddns != nil {
+		o["ddns"] = s.ddns.WireGuardSummary()
 	}
 	return o
 }
