@@ -448,8 +448,14 @@ class NxRouterRemoteGateway(
             "/api/wifi/radio",
             buildJsonObject {
                 put("stack", JsonPrimitive(stack))
-                put("enabled", JsonPrimitive(enabled))
+                put(
+                    "updates",
+                    buildJsonObject {
+                        put("enable", JsonPrimitive(if (enabled) "1" else "0"))
+                    },
+                )
             },
+            timeoutSec = 25L,
         )
         return if (enabled) "Rádio Wi-Fi ativado" else "Rádio Wi-Fi desativado"
     }
@@ -471,13 +477,34 @@ class NxRouterRemoteGateway(
                 put("ssid", JsonPrimitive(ssid))
                 if (!password.isNullOrBlank()) put("password", JsonPrimitive(password))
                 put("hidden", JsonPrimitive(hidden))
-                channel?.let { put("channel", JsonPrimitive(it)) }
-                autoChannel?.let { put("auto_channel", JsonPrimitive(it)) }
-                bandwidth?.let { put("bandwidth", JsonPrimitive(it)) }
-                securityMode?.let { put("security_mode", JsonPrimitive(it)) }
+                if (!securityMode.isNullOrBlank()) put("mode_enabled", JsonPrimitive(securityMode))
             },
             timeoutSec = 30L,
         )
+        if (channel != null || autoChannel != null || !bandwidth.isNullOrBlank()) {
+            val stack = if (iface == "rai0") "2,0,0,0,0,0" else "1,0,0,0,0,0"
+            client.postJson(
+                "/api/wifi/radio",
+                buildJsonObject {
+                    put("stack", JsonPrimitive(stack))
+                    put(
+                        "updates",
+                        buildJsonObject {
+                            put("enable", JsonPrimitive("1"))
+                            autoChannel?.let { put("autoChannelEnable", JsonPrimitive(if (it) "1" else "0")) }
+                            channel?.let { put("channel", JsonPrimitive(it.toString())) }
+                            if (!bandwidth.isNullOrBlank()) {
+                                put("operatingChannelBandwidth", JsonPrimitive(bandwidth))
+                                if (bandwidth.equals("160MHz", ignoreCase = true)) {
+                                    put("IEEE80211hEnabled", JsonPrimitive("1"))
+                                }
+                            }
+                        },
+                    )
+                },
+                timeoutSec = 30L,
+            )
+        }
         return "Wi-Fi atualizado ($ssid)"
     }
 

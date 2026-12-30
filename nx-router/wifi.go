@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -720,13 +721,54 @@ func (w *Wifi) State() (M, error) {
 		nets[n] = net
 	}
 	shown := []M{}
+	ssidBand := map[string]string{}
 	for _, s := range ssids {
+		idx := strings.TrimSpace(text(s["__index"]))
+		if idx == "" {
+			if p, _, ok := strings.Cut(str(s["stack"]), ","); ok {
+				idx = strings.TrimSpace(p)
+			}
+		}
+		if idx != "" {
+			nm := strings.ToLower(str(s["name"]))
+			ll := str(s["lowerLayers"])
+			if strings.HasPrefix(nm, "rai") || strings.Contains(ll, "Radio.2") {
+				ssidBand[idx] = "5 GHz"
+			} else if strings.HasPrefix(nm, "ra") || strings.Contains(ll, "Radio.1") {
+				ssidBand[idx] = "2.4 GHz"
+			}
+		}
 		if s["enable"] == "1" || truthy(s["SSID"]) {
 			shown = append(shown, s)
 		}
 	}
+	arpIP := map[string]string{}
+	if rawArp, err := os.ReadFile("/proc/net/arp"); err == nil {
+		for _, ln := range lines(string(rawArp)) {
+			f := strings.Fields(ln)
+			if len(f) >= 4 && strings.Contains(f[3], ":") && f[3] != "00:00:00:00:00:00" {
+				arpIP[strings.ToLower(f[3])] = f[0]
+			}
+		}
+	}
+	clients := got["clients"]
+	for _, c := range clients {
+		mac := strings.ToLower(strings.TrimSpace(str(c["MACAddress"])))
+		if str(c["IPAddress"]) == "" && mac != "" {
+			if ip := arpIP[mac]; ip != "" {
+				c["IPAddress"] = ip
+			}
+		}
+		if str(c["X_TP_Band"]) == "" {
+			if p, _, ok := strings.Cut(str(c["stack"]), ","); ok {
+				if band := ssidBand[strings.TrimSpace(p)]; band != "" {
+					c["X_TP_Band"] = band
+				}
+			}
+		}
+	}
 	return M{
-		"radios": radios, "ssids": shown, "primary_networks": nets, "clients": got["clients"],
+		"radios": radios, "ssids": shown, "primary_networks": nets, "clients": clients,
 		"stats": M{"ra0": parseIwStat(sec("RA0")), "rai0": parseIwStat(sec("RAI0"))}, "driver_5g": w.driver, "base2": w.base2, "guard_160": w.guard(),
 		"mac_tables": M{"ra0": sec("MAC0"), "rai0": sec("MAC1")}, "kernel_ports": ports, "tr181_ok": len(errs) == 0, "errors": errs,
 	}, nil

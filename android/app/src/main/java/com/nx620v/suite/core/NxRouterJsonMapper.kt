@@ -521,49 +521,104 @@ object NxRouterJsonMapper {
     fun parseWifi(o: JsonObject): WifiFullState {
         fun parseStat(st: JsonObject?): WifiRadioStat = WifiRadioStat(
             tempC = st.intNull("temp_c") ?: st.intNull("temp"),
-            utilPct = st.intNull("util_pct"),
-            utilRaw = st.intNull("util_raw"),
-            txPer = st.dblNull("tx_per"),
-            rxPer = st.dblNull("rx_per"),
+            utilPct = st.intNull("channel_util_pct") ?: st.intNull("util_pct"),
+            utilRaw = st.intNull("channel_util_raw") ?: st.intNull("util_raw"),
+            txPer = st.dblNull("tx_per_pct") ?: st.dblNull("tx_per"),
+            rxPer = st.dblNull("rx_per_pct") ?: st.dblNull("rx_per"),
             txSuccess = st.longNull("tx_success"),
             rxSuccess = st.longNull("rx_success"),
         )
+        fun formatRate(raw: String): String {
+            val s = raw.trim()
+            if (s.isBlank()) return "-"
+            val n = s.toLongOrNull() ?: return s
+            return when {
+                n <= 0L -> "-"
+                n >= 1000L -> "${(n + 500L) / 1000L} Mbps"
+                else -> "$n Kbps"
+            }
+        }
         val drv = o.obj("driver_5g") ?: o.obj("driver5g")
         val b2 = o.obj("base2") ?: o.obj("bw160")
+        val primNets = o.obj("primary_networks")
+        val kernelPorts = o.obj("kernel_ports")
+        val ssidBandByIdx = buildMap<String, String> {
+            o.arr("ssids").forEach { s ->
+                val idx = s.strOr("__index").ifBlank { s.strOr("stack").substringBefore(",") }.trim()
+                if (idx.isNotEmpty()) {
+                    val nm = s.strOr("name").lowercase()
+                    val ll = s.strOr("lowerLayers")
+                    when {
+                        nm.startsWith("rai") || ll.contains("Radio.2") -> put(idx, "5 GHz")
+                        nm.startsWith("ra") || ll.contains("Radio.1") -> put(idx, "2.4 GHz")
+                    }
+                }
+            }
+        }
+        val drvIs160 = drv.boolNull("is_160mhz") ?: false
+        val drvCh = drv.intNull("channel")
         return WifiFullState(
             radios = o.arr("radios").map { r ->
+                val iface = r.strOr("iface").ifBlank { r.strOr("name") }
+                val pn = primNets.obj(iface)
+                val kp = kernelPorts.obj(iface)
+                val enStr = r.strOr("enable").ifBlank { pn.strOr("enable") }
+                val stStr = r.strOr("status")
+                val enabled = r.boolNull("enabled")
+                    ?: r.boolNull("kernel_up")
+                    ?: kp.boolNull("up")
+                    ?: when {
+                        enStr == "1" -> true
+                        enStr == "0" -> false
+                        stStr.equals("up", ignoreCase = true) -> true
+                        else -> false
+                    }
+                val is5g = iface == "rai0" || r.strOr("operatingFrequencyBand").contains("5")
+                val rawBw = r.strOr("bandwidth")
+                    .ifBlank { r.strOr("currentOperatingChannelBandwidth") }
+                    .ifBlank { r.strOr("operatingChannelBandwidth") }
+                val bw = if (is5g && enabled && drvIs160) "160MHz" else rawBw
+                val ch = if (is5g && enabled && drvIs160 && drvCh != null) drvCh else r.intNull("channel")
                 WifiRadioInfo(
-                    stack = r.strOr("stack"),
-                    iface = r.strOr("iface"),
-                    band = r.strOr("band"),
-                    enabled = r.boolNull("enabled") ?: false,
-                    channel = r.intNull("channel"),
-                    autoChannel = r.boolNull("auto_channel") ?: false,
-                    bandwidth = r.strOr("bandwidth"),
-                    transmitPower = r.strOr("transmit_power"),
-                    standard = r.strOr("standard"),
-                    ssid = r.strOr("ssid"),
-                    securityMode = r.strOr("security_mode"),
-                    hidden = r.boolNull("hidden") ?: false,
+                    stack = r.strOr("stack").ifBlank { pn.strOr("stack") },
+                    iface = iface,
+                    band = r.strOr("band").ifBlank { r.strOr("operatingFrequencyBand") }.ifBlank { if (is5g) "5GHz" else "2.4GHz" },
+                    enabled = enabled,
+                    channel = ch,
+                    autoChannel = r.boolNull("auto_channel") ?: (r.strOr("autoChannelEnable") == "1"),
+                    bandwidth = bw,
+                    transmitPower = r.strOr("transmit_power").ifBlank { r.strOr("transmitPower") },
+                    standard = r.strOr("standard").ifBlank { r.strOr("operatingStandards") },
+                    ssid = r.strOr("ssid").ifBlank { pn.strOr("ssid") },
+                    securityMode = r.strOr("security_mode").ifBlank { pn.strOr("mode_enabled") },
+                    hidden = r.boolNull("hidden") ?: (pn.boolNull("hidden") ?: false),
                 )
             },
             clients = o.arr("clients").map { c ->
+                val stackIdx = c.strOr("stack").substringBefore(",").trim()
+                val band = c.strOr("band")
+                    .ifBlank { c.strOr("X_TP_Band") }
+                    .ifBlank { ssidBandByIdx[stackIdx].orEmpty() }
+                val txRaw = c.strOr("tx_rate_mbps").ifBlank { c.strOr("tx_rate") }.ifBlank { c.strOr("lastDataDownlinkRate") }
+                val rxRaw = c.strOr("rx_rate_mbps").ifBlank { c.strOr("rx_rate") }.ifBlank { c.strOr("lastDataUplinkRate") }
                 WifiClientInfo(
-                    mac = c.strOr("mac"),
-                    band = c.strOr("band"),
-                    signalDbm = c.intNull("signal_dbm") ?: c.intNull("rssi"),
-                    txRateMbps = c.strOr("tx_rate_mbps", c.strOr("tx_rate")),
-                    rxRateMbps = c.strOr("rx_rate_mbps", c.strOr("rx_rate")),
-                    standard = c.strOr("standard"),
+                    mac = c.strOr("mac").ifBlank { c.strOr("MACAddress") },
+                    band = band,
+                    signalDbm = c.intNull("signal_dbm") ?: c.intNull("rssi") ?: c.intNull("signalStrength"),
+                    txRateMbps = formatRate(txRaw),
+                    rxRateMbps = formatRate(rxRaw),
+                    standard = c.strOr("standard").ifBlank { c.strOr("operatingStandard") },
+                    hostName = c.strOr("hostName").ifBlank { c.strOr("hostname") },
+                    ip = c.strOr("IPAddress").ifBlank { c.strOr("ip") },
                 )
             },
             stat2g = parseStat(o.obj("stat_2g") ?: o.obj("stats")?.obj("ra0")),
             stat5g = parseStat(o.obj("stat_5g") ?: o.obj("stats")?.obj("rai0")),
             driver5g = Driver5gInfo(
-                channel = drv.intNull("channel"),
+                channel = drvCh,
                 centerChannel = drv.intNull("cen_ch") ?: drv.intNull("center_channel"),
                 bwRaw = drv.strOr("bw_raw"),
-                is160Mhz = drv.boolNull("is_160mhz") ?: false,
+                is160Mhz = drvIs160,
             ),
             base2 = WifiBase2Status(
                 active = b2.boolNull("active") ?: false,

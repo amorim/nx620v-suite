@@ -197,7 +197,11 @@ const pt: TranslationSchema = {
     savingRadio: 'Salvando…',
     calibrating160: 'Calibrando 160 MHz…',
     positioning160Notice:
-      'Aviso 160 MHz (em refinamento): recomenda-se Canal 36 (bloco cen50). Evite deixar o cliente colado no roteador (mantenha ≥ 80 cm para não saturar o RX em 1024-QAM) — em 160 MHz 2×2, a orientação física do modem e da tampa/antena do cliente influencia diretamente o PER em MCS10/11.',
+      'Aviso 160 MHz (em testes): recomenda-se Canal 36 (bloco cen50). Evite deixar o cliente colado no roteador (mantenha ≥ 80 cm para não saturar o RX em 1024-QAM) — em 160 MHz 2×2, a orientação física do modem e da tampa/antena do cliente influencia diretamente o PER em MCS10/11.',
+    confirm160Title: 'Modo 160 MHz em fase de testes',
+    confirm160Body:
+      'O suporte a 160 MHz (E0 em RAM) ainda está sob testes e validação em diferentes lotes de hardware. Em algumas unidades, pode apresentar PER elevado, velocidade abaixo de 80 MHz ou instabilidade na rede 5 GHz. Para uso diário estável, recomenda-se evitar este modo e manter 80 MHz.',
+    confirm160Proceed: 'Ativar 160 MHz mesmo assim',
     iwprivTitle: 'Ajustes Live (iwpriv set)',
     iface: 'Interface',
     param: 'Parâmetro',

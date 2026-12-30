@@ -430,11 +430,15 @@ echo "__S_MODEL__"; tr -d '\0' </proc/device-tree/model 2>/dev/null || true; ech
 echo "__S_PCI__"; for d in /sys/bus/pci/devices/*; do [ -e "$d/vendor" ] && echo "$(basename "$d") vendor=$(cat "$d/vendor" 2>/dev/null) device=$(cat "$d/device" 2>/dev/null) subsys=$(cat "$d/subsystem_vendor" 2>/dev/null):$(cat "$d/subsystem_device" 2>/dev/null)"; done
 echo "__S_UP__"; cat /proc/uptime 2>/dev/null || true
 echo "__S_CPU__"; echo "CUR=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null) GOV=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null) CORES=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)"
+echo "__S_THERM__"; for z in /sys/class/thermal/thermal_zone*; do t=$(cat "$z/type" 2>/dev/null); v=$(cat "$z/temp" 2>/dev/null); [ -n "$t" ] && [ -n "$v" ] && echo "$t=$v"; done
+echo "__S_FAN__"; cat /proc/fan_speed 2>/dev/null || true; for f in /proc/fan-speed/*; do [ -e "$f/rpm" ] && echo "RPM=$(cat "$f/rpm" 2>/dev/null)"; done
 echo "__S_HNAT__"; cat /proc/hnat/disabling_hwnat 2>/dev/null || true
 echo "__S_IRQ__"; echo "IRQ10_AFF=$(cat /proc/irq/10/smp_affinity 2>/dev/null) QDISC=$(tc qdisc show dev rai0 2>/dev/null | head -n 1)"
 grep -E 'mt_wifi|0000:01:00' /proc/interrupts 2>/dev/null || true
 echo "__S_NETSTAT__"; for f in tx_bytes rx_bytes tx_packets rx_packets tx_dropped rx_dropped tx_errors rx_errors; do echo "$f=$(cat /sys/class/net/rai0/statistics/$f 2>/dev/null)"; done
+echo "__S_RA0__"; echo "state=$(cat /sys/class/net/ra0/operstate 2>/dev/null) flags=$(cat /sys/class/net/ra0/flags 2>/dev/null)"; /usr/sbin/iwpriv ra0 stat 2>/dev/null | head -n 14 || true
 echo "__S_MNT__"; mount 2>/dev/null | grep -E 'misc_ro|Wireless' || true
+echo "__S_SKU__"; md5sum /var/Wireless/RT2860AP/mt7915-sku.dat /var/Wireless/RT2860AP/mt7915-sku-bf.dat /var/Wireless/RT2860AP/l1profile.dat 2>/dev/null || true
 echo "__S_FLAGS__"
 echo "T4_PRIMED=$([ -f /tmp/nx620v_160_t4_primed ] && echo 1 || echo 0)"
 echo "T4_50=$([ -f /tmp/nx620v_160_t4_primed_cen50 ] && echo 1 || echo 0)"
@@ -444,9 +448,9 @@ echo "E0_114=$([ -f /tmp/nx620v_160_e0_primed_cen114 ] && echo 1 || echo 0)"
 echo "LOCKED=$([ -d /tmp/nx620v_160.lockdir ] && echo 1 || echo 0)"
 echo "__S_MD5__"; md5sum /var/run/misc/misc_ro/0x01A40000 /tmp/nx620v_misc_ro_orig/0x01A40000 2>/dev/null || true
 echo "__S_DLM__"; for a in 00245698 0024569c 002456a0 002456a4 002456a8 002456ac 8308e7a0 8309e7a0 820ea0f0 820ea0f8 000240f0 000240f8; do /usr/sbin/iwpriv rai0 mac $a 2>/dev/null | grep -i 'mac:'; done
-echo "__S_E2P_KEY__"; for off in 52 62 190 194 196 197 198; do /usr/sbin/iwpriv rai0 e2p $off 2>/dev/null | grep -i '0x'; done
+echo "__S_E2P_KEY__"; for off in 00 04 50 52 62 190 192 194 196 197 198 1c0 1c2 1c4 1c6 1c8 1ca; do /usr/sbin/iwpriv rai0 e2p $off 2>/dev/null | grep -i '0x'; done
 echo "__S_E2P_PWR__"; for off in 2a0 2a2 2a4 2a6 2a8 2aa 2ac 2ae 2b0 2b2 2b4 2b6 2b8 2ba 2bc 2be 2c0 2c2 2c4 2c6 2c8 2ca 2cc 2ce 2d0 2d2 2d4 2d6 2d8 2da 2dc 2de 2e0 2e2 2e4 2e6 2e8 2ea 2ec 2ee 2f0 2f2 2f4 2f6 2f8 2fa 2fc 2fe 300 302 304 306 308 30a 34a 34c 34e 350 352 354 356 358 35a 35c 35e 360 362 364 366 368 36a 36c 36e 370 372 374 376; do /usr/sbin/iwpriv rai0 e2p $off 2>/dev/null | grep -i '0x'; done
-echo "__S_STAT__"; /usr/sbin/iwpriv rai0 stat 2>/dev/null || true
+echo "__S_STAT_PRE__"; /usr/sbin/iwpriv rai0 stat 2>/dev/null || true
 echo "__S_DEVINFO__"
 MK="NXDBG_$$"
 echo "$MK" > /dev/kmsg 2>/dev/null || true
@@ -454,16 +458,103 @@ echo "$MK" > /dev/kmsg 2>/dev/null || true
 /usr/sbin/iwpriv rai0 set ShowDfsRDMode=1 >/dev/null 2>&1 || true
 /usr/sbin/iwpriv rai0 show stainfo >/dev/null 2>&1 || true
 /usr/sbin/iwpriv rai0 show bainfo >/dev/null 2>&1 || true
-/usr/sbin/iwpriv rai0 show TxPower >/dev/null 2>&1 || true
+/usr/sbin/iwpriv rai0 set TxPowerInfo=0 >/dev/null 2>&1 || true
+/usr/sbin/iwpriv rai0 set mec_ctrl=0-2 >/dev/null 2>&1 || true
 sleep 1
-dmesg 2>/dev/null | tail -n 600 | awk -v m="$MK" 'index($0,m){f=1;next} f{print}'
+dmesg 2>/dev/null | tail -n 700 | awk -v m="$MK" 'index($0,m){f=1;next} f{print}'
+echo "__S_MIB__"
+MK2="NXMIB_$$"
+echo "$MK2" > /dev/kmsg 2>/dev/null || true
+/usr/sbin/iwpriv rai0 show mibinfo >/dev/null 2>&1 || true
+/usr/sbin/iwpriv rai0 show amsduinfo >/dev/null 2>&1 || true
+/usr/sbin/iwpriv rai0 show wtbl=1 >/dev/null 2>&1 || true
+/usr/sbin/iwpriv rai0 show wtbl=2 >/dev/null 2>&1 || true
+sleep 1
+dmesg 2>/dev/null | tail -n 700 | awk -v m="$MK2" 'index($0,m){f=1;next} f{print}'
+echo "__S_STAT__"; /usr/sbin/iwpriv rai0 stat 2>/dev/null || true
 echo "__S_MACTBL__"; /usr/sbin/iwpriv rai0 get_mac_table 2>/dev/null || true
 echo "__S_DAT__"; cat /var/Wireless/RT2860AP/mt7915.dbdc.b1.dat 2>/dev/null || true
+echo "__S_DAT0__"; cat /var/Wireless/RT2860AP/mt7915.dbdc.b0.dat 2>/dev/null || true
 echo "__S_STAT160__"; cat /tmp/nx620v_160.status 2>/dev/null || true
 echo "__S_LOG160__"; tail -n 120 /tmp/nx620v_160.log 2>/dev/null || true
-echo "__S_DMESG__"; dmesg 2>/dev/null | grep -iE 'nx_precal|Directly apply|Bypass load|DPD|DfsSwitch|DfsCac|RDMode|FWCmdTimeout|AutoRate|TxBf|MtCmdChannelSwitch|T/RX stream|E0_UNLOCK|E0_ABORT|assert|Error BandwWidth' | tail -n 150
+echo "__S_DMESG__"; dmesg 2>/dev/null | grep -iE 'nx_precal|Directly apply|Bypass load|DPD|DfsSwitch|DfsCac|RDMode|FWCmdTimeout|AutoRate|TxBf|MtCmdChannelSwitch|T/RX stream|E0_UNLOCK|E0_ABORT|assert|Error BandwWidth|Deauth|Disassoc|Kick|Steer|Radar|CSA|APStop|APStart|Timeout|WDT|Hang' | tail -n 220
 echo "__S_END__"
 `
+
+type eepromAudit struct {
+	Source      string
+	SizeBytes   int
+	AnonSHA256  string
+	BlockNonZ   []string
+	HeaderDump  string
+	Error       string
+}
+
+// inspectFactoryEEPROM reads the 32 KB MT7915 EEPROM image in pure Go, zeros MAC bytes
+// (0x0004..0x001F) for privacy, summarizes non-zero calibration density per 4 KB block
+// (0x0000..0x7FFF), and formats a compact hex dump of 0x0000..0x047F for unit-to-unit diffing.
+func inspectFactoryEEPROM(paths ...string) *eepromAudit {
+	if len(paths) == 0 {
+		paths = []string{"/tmp/nx620v_misc_ro_orig/0x01A40000", "/var/run/misc/misc_ro/0x01A40000"}
+	}
+	var raw []byte
+	var src string
+	for _, p := range paths {
+		if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
+			raw = b
+			src = p
+			break
+		}
+	}
+	if len(raw) == 0 {
+		return &eepromAudit{Error: "EEPROM 0x01A40000 não acessível localmente"}
+	}
+	clean := append([]byte(nil), raw...)
+	// Zero device MAC address bytes (0x0004..0x001F) so hashes/dumps never identify a unit's MAC.
+	for i := 0x04; i < min(0x20, len(clean)); i++ {
+		clean[i] = 0
+	}
+	sum := sha256.Sum256(clean)
+	blocks := []string{}
+	const blkSize = 4096
+	for off := 0; off < len(clean); off += blkSize {
+		end := min(len(clean), off+blkSize)
+		nz := 0
+		for _, v := range clean[off:end] {
+			if v != 0 && v != 0xff {
+				nz++
+			}
+		}
+		blocks = append(blocks, fmt.Sprintf("0x%04X..0x%04X: %d/%d B úteis", off, end-1, nz, end-off))
+	}
+	var dump strings.Builder
+	dumpEnd := min(0x0480, len(clean))
+	for off := 0; off < dumpEnd; off += 16 {
+		end := min(dumpEnd, off+16)
+		allZero := true
+		for _, v := range clean[off:end] {
+			if v != 0 {
+				allZero = false
+				break
+			}
+		}
+		if allZero {
+			continue
+		}
+		fmt.Fprintf(&dump, "%04x:", off)
+		for _, v := range clean[off:end] {
+			fmt.Fprintf(&dump, " %02x", v)
+		}
+		dump.WriteByte('\n')
+	}
+	return &eepromAudit{
+		Source:     src,
+		SizeBytes:  len(clean),
+		AnonSHA256: hex.EncodeToString(sum[:]),
+		BlockNonZ:  blocks,
+		HeaderDump: strings.TrimSpace(dump.String()),
+	}
+}
 
 type debugClientRow struct {
 	Label   string
@@ -630,7 +721,8 @@ func (w *Wifi) BuildDebugMarkdown() (string, string, error) {
 
 	ts := time.Now().UTC()
 	fname := fmt.Sprintf("nx620v-wifi-160mhz-debug-%s.md", ts.Format("20060102-150405"))
-	md := renderWifiDebugMarkdown(ts, sec, guard)
+	e2pAudit := inspectFactoryEEPROM()
+	md := renderWifiDebugMarkdown(ts, sec, guard, e2pAudit)
 	return fname, md, nil
 }
 
@@ -645,12 +737,20 @@ func fmtVal(v any) string {
 	return s
 }
 
-func renderWifiDebugMarkdown(ts time.Time, sec map[string]string, guard *e0GuardReport) string {
+func renderWifiDebugMarkdown(ts time.Time, sec map[string]string, guard *e0GuardReport, e2pAudit ...*eepromAudit) string {
 	var b strings.Builder
+	var eAudit *eepromAudit
+	if len(e2pAudit) > 0 {
+		eAudit = e2pAudit[0]
+	}
 
 	// Parse key derived metrics
 	drv := parseDevinfo(sec["DEVINFO"])
+	statPre := parseIwStat(sec["STAT_PRE"])
 	stat := parseIwStat(sec["STAT"])
+	mib := parseMib(sec["MIB"])
+	wtbl := parseWtbl(sec["MIB"])
+	staParsed := parseSta(sec["DEVINFO"], true)
 	flags := sec["FLAGS"]
 	hasFlag := func(k string) bool { return strings.Contains(flags, k+"=1") }
 	e0Active := hasFlag("E0_50") || hasFlag("E0_114")
@@ -819,6 +919,38 @@ func renderWifiDebugMarkdown(ts time.Time, sec map[string]string, guard *e0Guard
 	} else {
 		row("Descartes `rai0` (`tx_dropped`)", "OK", fmt.Sprintf("`tx_dropped=%s`, `tx_errors=%s`, `rx_dropped=%s`.", or(netStat["tx_dropped"], "0"), or(netStat["tx_errors"], "0"), or(netStat["rx_dropped"], "0")))
 	}
+	// Instantaneous 2s delta (between STAT_PRE and STAT)
+	if statPre["tx_success"] != nil && stat["tx_success"] != nil {
+		dTxOk := max(0, integer(stat["tx_success"])-integer(statPre["tx_success"]))
+		dTxFail := max(0, integer(stat["tx_fail"])-integer(statPre["tx_fail"]))
+		dRxOk := max(0, integer(stat["rx_success"])-integer(statPre["rx_success"]))
+		dRxCrc := max(0, integer(stat["rx_crc"])-integer(statPre["rx_crc"]))
+		dPhy := max(0, integer(stat["phy_resets"])-integer(statPre["phy_resets"]))
+		if dTxOk+dTxFail > 0 {
+			dPer := 100.0 * float64(dTxFail) / float64(dTxOk+dTxFail)
+			stLbl := "OK"
+			if dPer > 10 {
+				stLbl = "FALHA"
+			} else if dPer > 5 {
+				stLbl = "AVISO"
+			}
+			row("Delta instantâneo (~2 s)", stLbl, fmt.Sprintf("`ΔTX_PER=%.1f%%` (`Δok=%d`, `Δfail=%d`), `ΔRX=%d` (`Δcrc=%d`), `ΔPhyReset=%d`.", dPer, dTxOk, dTxFail, dRxOk, dRxCrc, dPhy))
+		}
+	}
+	// MIB BW distribution & CCA interference check
+	if len(mib) > 0 {
+		tx20, tx40, tx80, tx160 := integer(mib["tx_20m_cnt"]), integer(mib["tx_40m_cnt"]), integer(mib["tx_80m_cnt"]), integer(mib["tx_160m_cnt"])
+		totTx := tx20 + tx40 + tx80 + tx160
+		if totTx > 0 && boolean(drv["is_160mhz"]) {
+			pct160 := 100.0 * float64(tx160) / float64(totTx)
+			stLbl := "OK"
+			if pct160 < 50 {
+				stLbl = "AVISO"
+			}
+			row("Distribuição TX BW (MIB)", stLbl, fmt.Sprintf("160M=`%.1f%%` (`20M=%d`, `40M=%d`, `80M=%d`, `160M=%d`) · `AMPDU PER=%v%%` · `MPDUs/AMPDU=%v`.",
+				pct160, tx20, tx40, tx80, tx160, fmtVal(mib["ampdu_mpdu_per_pct"]), fmtVal(mib["mpdus_per_ampdu"])))
+		}
+	}
 	b.WriteString("\n")
 
 	// Section 2: E0 Guard & Firmware / Kernel ABI Fingerprint
@@ -873,13 +1005,41 @@ func renderWifiDebugMarkdown(ts time.Time, sec map[string]string, guard *e0Guard
 	}
 	fmt.Fprintf(&b, "--- EEPROM Key Regs (RAM) ---\n%s\n", or(sec["E2P_KEY"], "(vazio)"))
 	fmt.Fprintf(&b, "--- EEPROM MD5 (tmpfs vs orig) ---\n%s\n", or(sec["MD5"], "(vazio)"))
+	fmt.Fprintf(&b, "--- SKU / Profile MD5 ---\n%s\n", or(sec["SKU"], "(vazio)"))
+	fmt.Fprintf(&b, "--- Térmica & Cooler ---\n%s\n%s\n", or(sec["THERM"], "(vazio)"), or(sec["FAN"], "(vazio)"))
 	fmt.Fprintf(&b, "--- CPU / HWNAT / IRQ / QDISC ---\n%s\nHWNAT_DISABLED=%s\n%s\n", sec["CPU"], or(sec["HNAT"], "--"), sec["IRQ"])
 	fmt.Fprintf(&b, "--- rai0 /sys/class/net statistics ---\n%s\n", sec["NETSTAT"])
+	fmt.Fprintf(&b, "--- ra0 (2.4 GHz) status ---\n%s\n", or(sec["RA0"], "(vazio)"))
 	fmt.Fprintf(&b, "```\n\n")
+
+	if len(mib) > 0 || len(wtbl) > 0 {
+		fmt.Fprintf(&b, "### MIB Band 0 (CCA / OBSS / TX BW / AMPDU) & WTBL\n\n```text\n")
+		if len(mib) > 0 {
+			if j, err := json.MarshalIndent(mib, "", "  "); err == nil {
+				fmt.Fprintf(&b, "=== MIB Band 0 ===\n%s\n", string(j))
+			}
+		}
+		if len(wtbl) > 0 {
+			if j, err := json.MarshalIndent(wtbl, "", "  "); err == nil {
+				fmt.Fprintf(&b, "=== WTBL (Link PHY / TxBF / BA / AMSDU / Rates) ===\n%s\n", string(j))
+			}
+		}
+		fmt.Fprintf(&b, "```\n\n")
+	}
 
 	// Section 4: Connected 5 GHz Clients & RF Link Telemetry
 	fmt.Fprintf(&b, "## 4. Clientes 5 GHz Conectados & Telemetria RF (Anonimizados)\n\n")
-	if len(clients) > 0 {
+	if len(staParsed) > 0 {
+		fmt.Fprintf(&b, "| Cliente (WCID) | Modo | TX/RX BW | TX/RX MCS | TX/RX GI | TX/RX PHY (Mbps) | RSSI Cadeias |\n")
+		fmt.Fprintf(&b, "| :--- | :--- | :---: | :---: | :---: | :---: | :--- |\n")
+		for i, c := range staParsed {
+			fmt.Fprintf(&b, "| Cliente #%d (`wcid=%v`) | `%v` | `%v / %v` | `%v / %v` | `%v / %v` | `%v / %v` | `%v dBm` |\n",
+				i+1, fmtVal(c["wcid"]), fmtVal(c["phy_mode"]), fmtVal(c["tx_bw"]), fmtVal(c["rx_bw"]),
+				fmtVal(c["tx_mcs"]), fmtVal(c["rx_mcs"]), fmtVal(c["tx_gi"]), fmtVal(c["rx_gi"]),
+				fmtVal(c["tx_phy_mbps"]), fmtVal(c["rx_phy_mbps"]), fmtVal(c["rssi_chains"]))
+		}
+		b.WriteString("\n")
+	} else if len(clients) > 0 {
 		fmt.Fprintf(&b, "| Cliente | Modo | BW | NSS | MCS | PHY (Mbps) | RSSI (Antenas) | Δ Antenas |\n")
 		fmt.Fprintf(&b, "| :--- | :--- | :---: | :---: | :---: | :---: | :--- | :---: |\n")
 		for _, c := range clients {
@@ -898,20 +1058,32 @@ func renderWifiDebugMarkdown(ts time.Time, sec map[string]string, guard *e0Guard
 	} else {
 		fmt.Fprintf(&b, "_Nenhum cliente 5 GHz listado em `get_mac_table` / `stainfo` no momento da coleta._\n\n")
 	}
-	fmt.Fprintf(&b, "<details>\n<summary>Saída bruta sanitizada: iwpriv rai0 stat + get_mac_table + devinfo/stainfo/bainfo</summary>\n\n```text\n")
+	fmt.Fprintf(&b, "<details>\n<summary>Saída bruta sanitizada: iwpriv rai0 stat + get_mac_table + devinfo/stainfo/bainfo/TxPowerInfo + MIB/AMSDU/WTBL</summary>\n\n```text\n")
 	fmt.Fprintf(&b, "=== iwpriv rai0 stat ===\n%s\n\n", sanitizeDebugText(sec["STAT"]))
 	fmt.Fprintf(&b, "=== iwpriv rai0 get_mac_table ===\n%s\n\n", sanitizeDebugText(sec["MACTBL"]))
-	fmt.Fprintf(&b, "=== devinfo / RDMode / stainfo / bainfo / TxPower ===\n%s\n", sanitizeDebugText(sec["DEVINFO"]))
+	fmt.Fprintf(&b, "=== devinfo / RDMode / stainfo / bainfo / TxPowerInfo / mec_ctrl ===\n%s\n\n", sanitizeDebugText(sec["DEVINFO"]))
+	fmt.Fprintf(&b, "=== mibinfo / amsduinfo / wtbl ===\n%s\n", sanitizeDebugText(sec["MIB"]))
 	fmt.Fprintf(&b, "```\n</details>\n\n")
 
 	// Section 5: Driver Config (.dat allowlist), EEPROM Power Tables & apply160 Logs
-	fmt.Fprintf(&b, "## 5. Configuração 5 GHz (Sanitizada), Tabelas RF & Logs de Calibração\n\n")
-	fmt.Fprintf(&b, "<details>\n<summary>Parâmetros relevantes de mt7915.dbdc.b1.dat (allowlist sem SSID/PSK)</summary>\n\n```ini\n%s\n```\n</details>\n\n", filterSafeDatLines(sec["DAT"]))
+	fmt.Fprintf(&b, "## 5. Configuração 5 GHz / 2.4 GHz (Sanitizada), EEPROM RF & Logs de Quedas/Calibração\n\n")
+	fmt.Fprintf(&b, "<details>\n<summary>Parâmetros relevantes de mt7915.dbdc.b1.dat (5 GHz) e b0.dat (2.4 GHz) — sem SSID/PSK</summary>\n\n```ini\n# 5 GHz (rai0)\n%s\n\n# 2.4 GHz (ra0)\n%s\n```\n</details>\n\n", filterSafeDatLines(sec["DAT"]), filterSafeDatLines(sec["DAT0"]))
 	fmt.Fprintf(&b, "<details>\n<summary>Tabelas de potência / backoff EEPROM (0x2a0..0x30a e 0x34a..0x376)</summary>\n\n```text\n%s\n```\n</details>\n\n", or(sec["E2P_PWR"], "(vazio)"))
-	fmt.Fprintf(&b, "<details>\n<summary>Status, Log de apply160 (/tmp/nx620v_160.log) e dmesg filtrado</summary>\n\n```text\n")
+	if eAudit != nil {
+		fmt.Fprintf(&b, "<details>\n<summary>Auditoria de EEPROM de Fábrica 32 KB (MACs zerados — Pre-Cal / TSSI / PA para comparação entre unidades)</summary>\n\n```text\n")
+		if eAudit.Error != "" {
+			fmt.Fprintf(&b, "%s\n", eAudit.Error)
+		} else {
+			fmt.Fprintf(&b, "source=%s size=%d anon_sha256=%s\n", eAudit.Source, eAudit.SizeBytes, eAudit.AnonSHA256)
+			fmt.Fprintf(&b, "--- Densidade por bloco 4 KB (0x0000..0x7FFF) ---\n%s\n", strings.Join(eAudit.BlockNonZ, "\n"))
+			fmt.Fprintf(&b, "--- Dump RF 0x0000..0x047F (linhas não-zero, MAC 0x04..0x1F zerado) ---\n%s\n", eAudit.HeaderDump)
+		}
+		fmt.Fprintf(&b, "```\n</details>\n\n")
+	}
+	fmt.Fprintf(&b, "<details>\n<summary>Status, Log de apply160 (/tmp/nx620v_160.log) e dmesg filtrado (E0/DPD/DFS/Quedas/Deauth/Radar)</summary>\n\n```text\n")
 	fmt.Fprintf(&b, "=== /tmp/nx620v_160.status ===\n%s\n\n", sanitizeDebugText(sec["STAT160"]))
 	fmt.Fprintf(&b, "=== /tmp/nx620v_160.log ===\n%s\n\n", sanitizeDebugText(sec["LOG160"]))
-	fmt.Fprintf(&b, "=== dmesg (filtrado E0/DPD/DFS/AutoRate) ===\n%s\n", sanitizeDebugText(sec["DMESG"]))
+	fmt.Fprintf(&b, "=== dmesg (E0/DPD/DFS/Deauth/Disassoc/Radar/CSA/AutoRate) ===\n%s\n", sanitizeDebugText(sec["DMESG"]))
 	fmt.Fprintf(&b, "```\n</details>\n\n")
 
 	// Section 6: Copy-pasteable JSON ABI block for supporting new firmwares!

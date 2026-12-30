@@ -506,6 +506,8 @@ data class WifiClientInfo(
     val txRateMbps: String,
     val rxRateMbps: String,
     val standard: String,
+    val hostName: String = "",
+    val ip: String = "",
 )
 
 data class WifiFullState(

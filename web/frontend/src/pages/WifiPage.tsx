@@ -170,6 +170,7 @@ export const WifiPage: React.FC = () => {
   const [driver5, setDriver5] = useState<{ is_160mhz?: boolean; channel?: number; cen_ch?: number }>({});
   const [base2, setBase2] = useState<Wifi160Base2Status>({});
   const [savingRadio, setSavingRadio] = useState(false);
+  const [confirm160Action, setConfirm160Action] = useState<null | 'save' | 'guard'>(null);
   const [downloadingDebugMd, setDownloadingDebugMd] = useState(false);
   const [statsText, setStatsText] = useState('--');
   const [statHdr2, setStatHdr2] = useState('');
@@ -408,7 +409,11 @@ export const WifiPage: React.FC = () => {
     }
   };
 
-  const saveRadio = async (iface: 'ra0' | 'rai0') => {
+  const saveRadio = async (iface: 'ra0' | 'rai0', confirmed160 = false) => {
+    if (iface === 'rai0' && r5.enable === '1' && r5.operatingChannelBandwidth === '160MHz' && !confirmed160) {
+      setConfirm160Action('save');
+      return;
+    }
     setSavingRadio(true);
     try {
       const updates =
@@ -443,7 +448,11 @@ export const WifiPage: React.FC = () => {
     }
   };
 
-  const toggleGuard160 = async (nextEnabled: boolean) => {
+  const toggleGuard160 = async (nextEnabled: boolean, confirmed160 = false) => {
+    if (nextEnabled && !confirmed160) {
+      setConfirm160Action('guard');
+      return;
+    }
     try {
       const chVal = parseInt(r5.channel, 10);
       const ch = nextEnabled ? (VALID_160_CHANNELS.has(chVal) ? chVal : 36) : wifi160Guard?.channel ?? 36;
@@ -1311,15 +1320,30 @@ export const WifiPage: React.FC = () => {
                         </TableCell>
                       </TableRow>
                     ) : (
-                      clients.map((c, i) => (
-                        <TableRow key={`${c.MACAddress}-${i}`}>
-                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.MACAddress || '-'}</TableCell>
-                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.IPAddress || '-'}</TableCell>
-                          <TableCell>{c.X_TP_Band || '-'}</TableCell>
-                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.signalStrength || '-'}</TableCell>
-                          <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.lastDataDownlinkRate || '-'}</TableCell>
-                        </TableRow>
-                      ))
+                      clients.map((c, i) => {
+                        const rawRate = Number(c.lastDataDownlinkRate || 0);
+                        const rateStr = Number.isFinite(rawRate) && rawRate > 0
+                          ? (rawRate >= 1000 ? `${Math.round(rawRate / 1000)} Mbps` : `${rawRate} Kbps`)
+                          : (c.lastDataDownlinkRate || '-');
+                        return (
+                          <TableRow key={`${c.MACAddress}-${i}`}>
+                            <TableCell sx={{ fontFamily: theme.m3.monoFont }}>
+                              {c.MACAddress || '-'}
+                              {c.hostName ? (
+                                <Typography variant="caption" display="block" color="text.secondary" sx={{ fontFamily: 'inherit' }}>
+                                  {c.hostName}
+                                </Typography>
+                              ) : null}
+                            </TableCell>
+                            <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.IPAddress || '-'}</TableCell>
+                            <TableCell>{c.X_TP_Band || c.operatingStandard || '-'}</TableCell>
+                            <TableCell sx={{ fontFamily: theme.m3.monoFont }}>
+                              {c.signalStrength ? `${c.signalStrength} dBm` : '-'}
+                            </TableCell>
+                            <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{rateStr}</TableCell>
+                          </TableRow>
+                        );
+                      })
                     )}
                   </TableBody>
                 </Table>
@@ -1329,6 +1353,33 @@ export const WifiPage: React.FC = () => {
           </Card>
         </Grid>
       </Grid>
+
+      <Dialog open={confirm160Action !== null} onClose={() => setConfirm160Action(null)} maxWidth="xs" fullWidth>
+        <DialogTitle>{t('wifi.confirm160Title')}</DialogTitle>
+        <DialogContent>
+          <Alert severity="warning" variant="outlined" sx={{ mt: 0.5 }}>
+            <Typography variant="body2">{t('wifi.confirm160Body')}</Typography>
+          </Alert>
+        </DialogContent>
+        <DialogActions>
+          <Button size="small" onClick={() => setConfirm160Action(null)}>
+            {t('common.cancel')}
+          </Button>
+          <Button
+            size="small"
+            variant="contained"
+            color="warning"
+            onClick={() => {
+              const act = confirm160Action;
+              setConfirm160Action(null);
+              if (act === 'save') void saveRadio('rai0', true);
+              else if (act === 'guard') void toggleGuard160(true, true);
+            }}
+          >
+            {t('wifi.confirm160Proceed')}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={diagOpen} onClose={() => !diagLoading && setDiagOpen(false)} maxWidth="sm" fullWidth>
         <DialogTitle>{t('wifi.diagTitle')}</DialogTitle>

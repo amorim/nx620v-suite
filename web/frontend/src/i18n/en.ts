@@ -195,7 +195,11 @@ const en = {
     savingRadio: 'Saving…',
     calibrating160: 'Calibrating 160 MHz…',
     positioning160Notice:
-      '160 MHz notice (work in progress): Channel 36 (cen50) is recommended. Avoid placing the client right next to the router (keep ≥ 80 cm to prevent 1024-QAM RX saturation) — in 2×2 160 MHz, physical router and client antenna orientation directly affects MCS10/11 PER.',
+      '160 MHz notice (under testing): Channel 36 (cen50) is recommended. Avoid placing the client right next to the router (keep ≥ 80 cm to prevent 1024-QAM RX saturation) — in 2×2 160 MHz, physical router and client antenna orientation directly affects MCS10/11 PER.',
+    confirm160Title: '160 MHz mode is under testing',
+    confirm160Body:
+      '160 MHz support (E0 in RAM) is still under active testing across hardware batches. On some units it may cause elevated PER, lower throughput than 80 MHz, or 5 GHz instability. For reliable daily use, avoiding this mode and keeping 80 MHz is recommended.',
+    confirm160Proceed: 'Enable 160 MHz anyway',
     iwprivTitle: 'Live Driver Tweaks (iwpriv set)',
     iface: 'Interface',
     param: 'Parameter',

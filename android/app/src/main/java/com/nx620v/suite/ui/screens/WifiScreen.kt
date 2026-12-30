@@ -78,6 +78,32 @@ fun WifiScreen(
     var txp2g by remember { mutableIntStateOf(100) }
     var txp5g by remember { mutableIntStateOf(100) }
     var editingRadio by remember { mutableStateOf<WifiRadioInfo?>(null) }
+    var pending160Action by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    pending160Action?.let { onConfirm ->
+        AlertDialog(
+            onDismissRequest = { pending160Action = null },
+            title = { Text("Modo 160 MHz em fase de testes") },
+            text = {
+                Text(
+                    "O suporte a 160 MHz (E0 em RAM) ainda está sob testes e validação em diferentes lotes de hardware. " +
+                        "Em algumas unidades, pode apresentar PER elevado, velocidade abaixo de 80 MHz ou instabilidade na rede 5 GHz. " +
+                        "Para uso diário estável, recomenda-se evitar este modo e manter 80 MHz.",
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pending160Action = null }) { Text("Cancelar") }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pending160Action = null
+                        onConfirm()
+                    },
+                ) { Text("Ativar mesmo assim") }
+            },
+        )
+    }
 
     editingRadio?.let { radio ->
         var ssid by remember(radio.iface) { mutableStateOf(radio.ssid) }
@@ -157,16 +183,23 @@ fun WifiScreen(
                 Button(
                     enabled = !invalid160Ch,
                     onClick = {
-                        vm.updateWifiSsid(
-                            iface = radio.iface,
-                            ssid = ssid,
-                            password = password.ifBlank { null },
-                            hidden = hidden,
-                            channel = if (!autoCh) parsedCh else null,
-                            autoChannel = autoCh,
-                            bandwidth = bw,
-                        )
+                        val runSave = {
+                            vm.updateWifiSsid(
+                                iface = radio.iface,
+                                ssid = ssid,
+                                password = password.ifBlank { null },
+                                hidden = hidden,
+                                channel = if (!autoCh) parsedCh else null,
+                                autoChannel = autoCh,
+                                bandwidth = bw,
+                            )
+                        }
                         editingRadio = null
+                        if (is5g && bw == "160MHz") {
+                            pending160Action = runSave
+                        } else {
+                            runSave()
+                        }
                     },
                 ) { Text("Salvar") }
             },
@@ -258,7 +291,10 @@ fun WifiScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { vm.applyWifi160Mhz(selected160Ch, forceReprime = false) },
+                        onClick = {
+                            val ch = selected160Ch
+                            pending160Action = { vm.applyWifi160Mhz(ch, forceReprime = false) }
+                        },
                         enabled = !state.busy && !b2.applying,
                         modifier = Modifier.weight(1f),
                     ) { Text("Aplicar 160 MHz (Ch $selected160Ch)") }
@@ -298,7 +334,7 @@ fun WifiScreen(
                                     if (radio.enabled) {
                                         "Ch ${radio.channel ?: "Auto"} · ${radio.bandwidth.ifBlank { "-" }} · TxP ${radio.transmitPower.ifBlank { "-" }}% · Util ${st.utilPct ?: "-"}% · ${st.tempC ?: "-"}°C"
                                     } else {
-                                        "Radio Disabled (IFF_DOWN)"
+                                        "Rádio desligado"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
@@ -398,9 +434,9 @@ fun WifiScreen(
 
         // Connected Wi-Fi Clients
         item {
-            SectionCard(title = "Connected Clients (${wifi.clients.size})", icon = Icons.Filled.Devices) {
+            SectionCard(title = "Clientes Conectados (${wifi.clients.size})", icon = Icons.Filled.Devices) {
                 if (wifi.clients.isEmpty()) {
-                    Text("No associated Wi-Fi clients reported.", style = MaterialTheme.typography.bodySmall)
+                    Text("Nenhum cliente Wi-Fi conectado.", style = MaterialTheme.typography.bodySmall)
                 } else {
                     wifi.clients.forEachIndexed { idx, c ->
                         if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -409,8 +445,20 @@ fun WifiScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(c.mac, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                Text("${c.band} ${c.standard}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    c.hostName.ifBlank { c.mac },
+                                    fontFamily = if (c.hostName.isBlank()) FontFamily.Monospace else FontFamily.Default,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (c.hostName.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
+                                )
+                                val sub = listOfNotNull(
+                                    c.mac.takeIf { c.hostName.isNotBlank() && it.isNotBlank() },
+                                    c.ip.takeIf { it.isNotBlank() },
+                                    listOf(c.band, c.standard).filter { it.isNotBlank() }.joinToString(" ").takeIf { it.isNotBlank() },
+                                ).joinToString(" · ")
+                                if (sub.isNotBlank()) {
+                                    Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text("${c.signalDbm ?: "-"} dBm", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)

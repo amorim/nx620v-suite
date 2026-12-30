@@ -56,10 +56,15 @@ func TestRenderWifiDebugMarkdownAndRoute(t *testing.T) {
 			"rai0 mac:[0x002456a0]:00000008\nrai0 mac:[0x002456a4]:00000504\n" +
 			"rai0 mac:[0x002456a8]:00000010\nrai0 mac:[0x002456ac]:00000020\n",
 		"E2P_KEY": "0x0197 : 0x0d00\n0x0052 : 0x0092\n0x0190 : 0x0064",
-		"STAT":    "CurrentTemperature = 55\nTx success = 1000\nTx fail count = 150, PER=13.0%\nChannel Utilization = 12",
-		"DEVINFO": "wdev(0)\nchannel : 36\ncen_ch1 : 50\nvht_bw : (2)\nbw : 20/40/80/160C\n",
-		"MACTBL":  "11:22:33:44:55:66  1  HE_SU  80M  1S  MCS7  -68/-54  432M",
-		"DAT":     "SSID1=PrivateHome\nWPAPSK1=TopSecret\nChannel=36\nHT_MpduDensity=0\nMuOfdmaDlEnable=0\nMuMimoDlEnable=0\nTxBurst=0\nDisableCalFree=0\n",
+		"STAT_PRE": "CurrentTemperature = 54\nTx success = 900\nTx fail count = 120, PER=11.8%\nRx success = 500\nRx with CRC = 5, PER=1.0%\nPhy_Reset_Cnt = 2",
+		"STAT":     "CurrentTemperature = 55\nTx success = 1000\nTx fail count = 150, PER=13.0%\nRx success = 550\nRx with CRC = 6, PER=1.1%\nChannel Utilization = 12\nPhy_Reset_Cnt = 3",
+		"MIB":      "Tx 20MHz Cnt = 0x0010\nTx 40MHz Cnt = 0x0010\nTx 80MHz Cnt = 0x0080\nTx 160MHz Cnt = 0x0020\nAMPDU Cnt = 0x0010\nAMPDU MPDU Cnt = 0x0100\nAMPDU MPDU PER = 14.5%\nTBF_HE:1 LDPC_HE:1 BA_WIN_SIZE:256/256 USER_RSSI:-62 USER_SNR:24",
+		"THERM":    "soc_max=64500\nnrpa_ntc=55000",
+		"FAN":      "FAN1 0 0 0 0 1\nRPM=2600",
+		"DEVINFO":  "wdev(0)\nchannel : 36\ncen_ch1 : 50\nvht_bw : (2)\nbw : 20/40/80/160C\n",
+		"MACTBL":   "11:22:33:44:55:66  1  HE_SU  80M  1S  MCS7  -68/-54  432M",
+		"DAT":      "SSID1=PrivateHome\nWPAPSK1=TopSecret\nChannel=36\nHT_MpduDensity=0\nMuOfdmaDlEnable=0\nMuMimoDlEnable=0\nTxBurst=0\nDisableCalFree=0\n",
+		"DAT0":     "SSID1=PrivateHome24\nWPAPSK1=TopSecret24\nChannel=6\nHT_BW=1\n",
 	}
 	guard := &e0GuardReport{
 		Ready:          false,
@@ -75,7 +80,14 @@ func TestRenderWifiDebugMarkdownAndRoute(t *testing.T) {
 		},
 	}
 
-	md := renderWifiDebugMarkdown(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC), sec, guard)
+	e2p := &eepromAudit{
+		Source:     "/tmp/nx620v_misc_ro_orig/0x01A40000",
+		SizeBytes:  32768,
+		AnonSHA256: "cafebabe",
+		BlockNonZ:  []string{"0x0000..0x0FFF: 1200/4096 B úteis"},
+		HeaderDump: "0000: 15 79 00 00 00 00 00 00",
+	}
+	md := renderWifiDebugMarkdown(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC), sec, guard, e2p)
 	for _, want := range []string{
 		"# NX620v Suite — Relatório Técnico Wi-Fi 5 GHz / 160 MHz & ABI E0",
 		"E0 indisponível neste firmware — motivo: Driver mt_wifi.ko: hash divergente",
@@ -83,14 +95,22 @@ func TestRenderWifiDebugMarkdownAndRoute(t *testing.T) {
 		"está em `1S`",
 		"desequilíbrio de antenas (`Δ=14 dB`",
 		"TX PER alto (`13.0%`)",
+		"Delta instantâneo (~2 s)",
+		"Distribuição TX BW (MIB)",
+		"MIB Band 0",
+		"WTBL",
+		"Auditoria de EEPROM de Fábrica 32 KB",
+		"anon_sha256=cafebabe",
+		"soc_max=64500",
 		`"module_layout": "0x37269833"`,
 		"Channel=36",
+		"Channel=6",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("expected markdown to contain %q", want)
 		}
 	}
-	for _, secret := range []string{"PrivateHome", "TopSecret", "11:22:33:44:55:66"} {
+	for _, secret := range []string{"PrivateHome", "PrivateHome24", "TopSecret", "TopSecret24", "11:22:33:44:55:66"} {
 		if strings.Contains(md, secret) {
 			t.Errorf("markdown leaked secret %q", secret)
 		}
