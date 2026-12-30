@@ -76,6 +76,20 @@ func TestWireGuardClassifyWANAndCGNAT(t *testing.T) {
 	}
 }
 
+type fakeWGEngine struct {
+	running bool
+	uapi    string
+}
+
+func (e *fakeWGEngine) Name() string                      { return "wireguard-test" }
+func (e *fakeWGEngine) Available() (bool, string)         { return true, "mock" }
+func (e *fakeWGEngine) Start(_ string, _ int, u string) error { e.running = true; e.uapi = u; return nil }
+func (e *fakeWGEngine) Reconfigure(u string) error        { e.uapi = u; return nil }
+func (e *fakeWGEngine) Stop() error                       { e.running = false; e.uapi = ""; return nil }
+func (e *fakeWGEngine) Stats() (map[string]wgPeerRuntime, error) {
+	return map[string]wgPeerRuntime{}, nil
+}
+
 func TestWireGuardServerPeersExportWipeAndClientFlow(t *testing.T) {
 	dir := t.TempDir()
 	sh := &wgMockShell{}
@@ -84,6 +98,7 @@ func TestWireGuardServerPeersExportWipeAndClientFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	wg := NewWireGuard(sh, st, dir)
+	wg.eng = &fakeWGEngine{}
 	var hookIP string
 	var hookAllow bool
 	wg.SetPanelHook(8620, func(wgIP string, allow bool) {

@@ -143,6 +143,7 @@ func newFull(t *testing.T) (*Server, *recorded, *httptest.Server) {
 	}
 	n.modem.sleep = func(time.Duration) {}
 	n.bootID = func() string { return "" }
+	n.wg.eng = &fakeWGEngine{}
 	h.Config.Handler = n.Handler()
 	return n, r, h
 }
