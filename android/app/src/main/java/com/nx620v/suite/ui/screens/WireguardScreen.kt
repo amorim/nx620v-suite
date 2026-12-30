@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.QrCode2
@@ -76,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import com.nx620v.suite.data.WgClientProfile
 import com.nx620v.suite.ui.AppUiState
 import com.nx620v.suite.ui.Destination
 import com.nx620v.suite.ui.MainViewModel
@@ -159,11 +161,40 @@ fun WireguardScreen(
     var newPeerPsk by remember { mutableStateOf(true) }
     var newPeerAllowPanel by remember(srv.allowPanelAccess) { mutableStateOf(srv.allowPanelAccess) }
 
-    // Client form
-    var cliNameText by remember(cli.name) { mutableStateOf(cli.name) }
+    // Client profile Add/Edit dialog state
+    var showClientDialog by remember { mutableStateOf(false) }
+    var cliEditId by remember { mutableStateOf<String?>(null) }
+    var cliNameText by remember { mutableStateOf("") }
     var cliConfText by remember { mutableStateOf("") }
-    var cliMtuText by remember(cli.mtu) { mutableStateOf(cli.mtu.toString()) }
-    var cliKeepaliveText by remember(cli.persistentKeepalive) { mutableStateOf(cli.persistentKeepalive.toString()) }
+    var cliMtuText by remember { mutableStateOf("0") }
+    var cliKeepaliveText by remember { mutableStateOf("25") }
+    var cliBlockV6 by remember { mutableStateOf(true) }
+    var cliForceDns by remember { mutableStateOf(true) }
+    var cliKillSwitch by remember { mutableStateOf(false) }
+
+    fun openNewClientDialog() {
+        cliEditId = null
+        cliNameText = ""
+        cliConfText = ""
+        cliMtuText = "0"
+        cliKeepaliveText = "25"
+        cliBlockV6 = true
+        cliForceDns = true
+        cliKillSwitch = false
+        showClientDialog = true
+    }
+
+    fun openEditClientDialog(p: WgClientProfile) {
+        cliEditId = p.id
+        cliNameText = p.name
+        cliConfText = ""
+        cliMtuText = p.mtu.toString()
+        cliKeepaliveText = p.persistentKeepalive.toString()
+        cliBlockV6 = p.blockIpv6Leak
+        cliForceDns = p.forceTunnelDns
+        cliKillSwitch = p.killSwitch
+        showClientDialog = true
+    }
 
     val openConfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -172,6 +203,168 @@ fun WireguardScreen(
         }.getOrNull()?.let { content ->
             cliConfText = content
         }
+    }
+
+    // Add / Edit Client Profile Dialog
+    if (showClientDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!state.busy) showClientDialog = false },
+            title = { Text(if (cliEditId == null) "Novo Perfil Cliente (.conf)" else "Editar Perfil Cliente") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { openConfLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Carregar arquivo .conf")
+                    }
+                    OutlinedTextField(
+                        value = cliNameText,
+                        onValueChange = { cliNameText = it },
+                        label = { Text("Nome do Perfil") },
+                        placeholder = { Text("Proton BR / Mullvad / Casa") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = cliConfText,
+                        onValueChange = { cliConfText = it },
+                        label = { Text(if (cliEditId == null) "Configuração .conf" else "Substituir .conf (opcional)") },
+                        minLines = 5,
+                        maxLines = 10,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = cliMtuText,
+                            onValueChange = { cliMtuText = it.filter(Char::isDigit) },
+                            label = { Text("MTU (0=auto)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = cliKeepaliveText,
+                            onValueChange = { cliKeepaliveText = it.filter(Char::isDigit) },
+                            label = { Text("Keepalive (s)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Bloquear IPv6 Leak", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Rejeita IPv6 da LAN para WAN em VPNs só IPv4.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = cliBlockV6, onCheckedChange = { cliBlockV6 = it })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Forçar DNS do túnel", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Redireciona porta 53 da LAN para o DNS do .conf.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = cliForceDns, onCheckedChange = { cliForceDns = it })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Kill-Switch IPv4", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Bloqueia tráfego IPv4 da LAN fora de wg0.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = cliKillSwitch, onCheckedChange = { cliKillSwitch = it })
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClientDialog = false }, enabled = !state.busy) { Text("Cancelar") }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (cliEditId == null) {
+                        OutlinedButton(
+                            enabled = !state.busy && cliConfText.isNotBlank(),
+                            onClick = {
+                                vm.saveWireguardClientProfile(
+                                    id = null,
+                                    conf = cliConfText.trim(),
+                                    name = cliNameText,
+                                    mtu = cliMtuText.toIntOrNull() ?: 0,
+                                    keepalive = cliKeepaliveText.toIntOrNull() ?: 25,
+                                    blockIpv6Leak = cliBlockV6,
+                                    forceTunnelDns = cliForceDns,
+                                    killSwitch = cliKillSwitch,
+                                    connect = false,
+                                ) { showClientDialog = false }
+                            },
+                        ) { Text("Salvar") }
+                        Button(
+                            enabled = !state.busy && cliConfText.isNotBlank(),
+                            onClick = {
+                                vm.saveWireguardClientProfile(
+                                    id = null,
+                                    conf = cliConfText.trim(),
+                                    name = cliNameText,
+                                    mtu = cliMtuText.toIntOrNull() ?: 0,
+                                    keepalive = cliKeepaliveText.toIntOrNull() ?: 25,
+                                    blockIpv6Leak = cliBlockV6,
+                                    forceTunnelDns = cliForceDns,
+                                    killSwitch = cliKillSwitch,
+                                    connect = true,
+                                ) { showClientDialog = false }
+                            },
+                        ) { Text("Conectar") }
+                    } else {
+                        Button(
+                            enabled = !state.busy,
+                            onClick = {
+                                vm.saveWireguardClientProfile(
+                                    id = cliEditId,
+                                    conf = cliConfText.trim().takeIf { it.isNotEmpty() },
+                                    name = cliNameText,
+                                    mtu = cliMtuText.toIntOrNull() ?: 0,
+                                    keepalive = cliKeepaliveText.toIntOrNull() ?: 25,
+                                    blockIpv6Leak = cliBlockV6,
+                                    forceTunnelDns = cliForceDns,
+                                    killSwitch = cliKillSwitch,
+                                    connect = false,
+                                ) { showClientDialog = false }
+                            },
+                        ) { Text("Salvar") }
+                    }
+                }
+            },
+        )
     }
 
     // Add Peer Dialog
@@ -688,127 +881,122 @@ fun WireguardScreen(
                     }
                 }
             } else {
-                // Client Sub-tab
+                // Client Sub-tab (Multi-profile saved VPN list + Anti-Leak)
                 item {
                     SectionCard(
-                        title = "Perfil Cliente (.conf)",
-                        icon = Icons.Filled.UploadFile,
-                        trailing = {
-                            OutlinedButton(onClick = { openConfLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) }) {
-                                Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.size(4.dp))
-                                Text("Abrir .conf")
-                            }
-                        },
-                    ) {
-                        OutlinedTextField(
-                            value = cliNameText,
-                            onValueChange = { cliNameText = it },
-                            label = { Text("Nome do Perfil (opcional)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = cliConfText,
-                            onValueChange = { cliConfText = it },
-                            label = { Text("Cole a configuração .conf") },
-                            minLines = 6,
-                            maxLines = 12,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = cliMtuText,
-                                onValueChange = { cliMtuText = it.filter(Char::isDigit) },
-                                label = { Text("MTU (0=auto)") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedTextField(
-                                value = cliKeepaliveText,
-                                onValueChange = { cliKeepaliveText = it.filter(Char::isDigit) },
-                                label = { Text("Keepalive (s)") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    vm.saveWireguardClient(
-                                        conf = cliConfText.trim().takeIf { it.isNotEmpty() },
-                                        name = cliNameText.trim(),
-                                        enabled = true,
-                                        mtu = cliMtuText.toIntOrNull() ?: 0,
-                                        keepalive = cliKeepaliveText.toIntOrNull() ?: 25,
-                                    )
-                                    cliConfText = ""
-                                },
-                                enabled = !state.busy && (cliConfText.isNotBlank() || cli.configured),
-                                modifier = Modifier.weight(1f),
-                            ) { Text("Conectar") }
-                            if (wg.active && wg.activeMode == "client") {
-                                OutlinedButton(
-                                    onClick = {
-                                        vm.saveWireguardClient(
-                                            conf = null,
-                                            name = cliNameText.trim(),
-                                            enabled = false,
-                                            mtu = cliMtuText.toIntOrNull() ?: 0,
-                                            keepalive = cliKeepaliveText.toIntOrNull() ?: 25,
-                                        )
-                                    },
-                                    enabled = !state.busy,
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                ) { Text("Desconectar") }
-                            }
-                        }
-                    }
-                }
-
-                item {
-                    SectionCard(
-                        title = "Status do Túnel Cliente",
+                        title = "Perfis Cliente (${wg.clientProfiles.size})",
                         icon = Icons.Filled.VpnKey,
                         trailing = {
-                            if (cli.configured) {
-                                TextButton(onClick = { vm.deleteWireguardClient() }, enabled = !state.busy) {
-                                    Text("Remover", color = MaterialTheme.colorScheme.error)
-                                }
+                            FilledTonalButton(onClick = { openNewClientDialog() }, enabled = !state.busy) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text("Novo .conf")
                             }
                         },
                     ) {
-                        if (!cli.configured) {
+                        Text(
+                            text = "Salve vários perfis .conf e alterne em 1 toque. Perfis somente IPv4 bloqueiam automaticamente vazamento de IPv6 da LAN via ip6tables REJECT sem mexer no modem.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (wg.active && wg.activeMode == "client") {
+                            OutlinedButton(
+                                onClick = { vm.disconnectWireguardClient() },
+                                enabled = !state.busy,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Filled.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text("Desconectar VPN ativa")
+                            }
+                        }
+
+                        if (wg.clientProfiles.isEmpty()) {
                             Text(
-                                "Nenhum perfil cliente configurado. Cole ou carregue um arquivo .conf acima.",
+                                "Nenhum perfil cliente salvo. Toque em Novo .conf para importar uma VPN.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else {
-                            StatusPill(
-                                text = when {
-                                    cli.online -> "Handshake OK"
-                                    wg.active && wg.activeMode == "client" -> "Aguardando handshake"
-                                    else -> "Parado"
-                                },
-                                color = when {
-                                    cli.online -> SignalGood
-                                    wg.active && wg.activeMode == "client" -> SignalFair
-                                    else -> MaterialTheme.colorScheme.outline
-                                },
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text("Endpoint: ${cli.endpoint}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                            Text("Address: ${cli.addressV4}${if (cli.addressV6.isNotBlank()) ", ${cli.addressV6}" else ""}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                            Text("AllowedIPs: ${cli.allowedIps}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                            Text(
-                                "RX ${formatWgBytes(cli.rxBytes)} · TX ${formatWgBytes(cli.txBytes)} · HS ${formatWgHandshake(cli.lastHandshakeSec)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                            )
+                            wg.clientProfiles.forEachIndexed { idx, cp ->
+                                if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = cp.name.ifBlank { cp.endpoint },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(onClick = { openEditClientDialog(cp) }, enabled = !state.busy) {
+                                            Icon(Icons.Filled.Edit, contentDescription = "Editar")
+                                        }
+                                        IconButton(onClick = { vm.deleteWireguardClientProfile(cp.id) }, enabled = !state.busy) {
+                                            Icon(Icons.Filled.Delete, contentDescription = "Remover", tint = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        StatusPill(
+                                            text = when {
+                                                cp.online -> "Handshake OK"
+                                                cp.active -> "Aguardando handshake"
+                                                else -> "Parado"
+                                            },
+                                            color = when {
+                                                cp.online -> SignalGood
+                                                cp.active -> SignalFair
+                                                else -> MaterialTheme.colorScheme.outline
+                                            },
+                                        )
+                                        StatusPill(if (cp.ipv4Only) "IPv4-only" else "Dual-stack", MaterialTheme.colorScheme.secondary)
+                                        if (cp.ipv4Only && cp.blockIpv6Leak) {
+                                            StatusPill("Anti-IPv6", MaterialTheme.colorScheme.tertiary)
+                                        }
+                                        if (cp.forceTunnelDns && cp.dns.isNotBlank()) {
+                                            StatusPill("DNS VPN", MaterialTheme.colorScheme.tertiary)
+                                        }
+                                        if (cp.killSwitch) {
+                                            StatusPill("Kill-Switch", SignalFair)
+                                        }
+                                    }
+                                    Text(
+                                        text = "${cp.endpoint} · ${cp.addressV4}${if (cp.addressV6.isNotBlank()) ", ${cp.addressV6}" else ""}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (cp.active) {
+                                        Text(
+                                            text = "RX ${formatWgBytes(cp.rxBytes)} · TX ${formatWgBytes(cp.txBytes)} · HS ${formatWgHandshake(cp.lastHandshakeSec)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (cp.active) {
+                                        OutlinedButton(
+                                            onClick = { vm.disconnectWireguardClient() },
+                                            enabled = !state.busy,
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) { Text("Desconectar") }
+                                    } else {
+                                        Button(
+                                            onClick = { vm.connectWireguardClientProfile(cp.id) },
+                                            enabled = !state.busy,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) { Text("Conectar") }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

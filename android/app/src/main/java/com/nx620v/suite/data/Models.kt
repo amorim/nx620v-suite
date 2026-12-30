@@ -913,6 +913,32 @@ data class WgClientState(
     val online: Boolean = false,
 )
 
+data class WgClientProfile(
+    val id: String,
+    val name: String = "",
+    val active: Boolean = false,
+    val selected: Boolean = false,
+    val online: Boolean = false,
+    val publicKey: String = "",
+    val addressV4: String = "",
+    val addressV6: String = "",
+    val dns: String = "",
+    val mtu: Int = 0,
+    val peerPublicKey: String = "",
+    val hasPresharedKey: Boolean = false,
+    val endpoint: String = "",
+    val allowedIps: String = "",
+    val persistentKeepalive: Int = 25,
+    val routeLan: Boolean = true,
+    val ipv4Only: Boolean = false,
+    val blockIpv6Leak: Boolean = false,
+    val forceTunnelDns: Boolean = false,
+    val killSwitch: Boolean = false,
+    val rxBytes: Long = 0L,
+    val txBytes: Long = 0L,
+    val lastHandshakeSec: Long = 0L,
+)
+
 data class WgStatus(
     val active: Boolean = false,
     val mode: String = "off",
@@ -931,6 +957,8 @@ data class WgStatus(
     val totalRxBytes: Long = 0L,
     val totalTxBytes: Long = 0L,
     val activePeers: Int = 0,
+    val activeClientId: String = "",
+    val clientProfiles: List<WgClientProfile> = emptyList(),
     val server: WgServerState = WgServerState(),
     val client: WgClientState = WgClientState(),
 )

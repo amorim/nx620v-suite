@@ -1147,6 +1147,29 @@ func (s *Server) routes(mux *http.ServeMux) {
 	act("DELETE /api/wireguard/client/config", func(r *http.Request) (any, error) {
 		return s.wg.DeleteClientConfig()
 	})
+	act("POST /api/wireguard/client/profiles", func(r *http.Request) (any, error) {
+		var q wgClientConfigReq
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return s.wg.AddClientProfile(q)
+	})
+	act("PUT /api/wireguard/client/profiles/{id}", func(r *http.Request) (any, error) {
+		var q wgClientConfigReq
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return s.wg.UpdateClientProfile(r.PathValue("id"), q)
+	})
+	act("POST /api/wireguard/client/profiles/{id}/connect", func(r *http.Request) (any, error) {
+		return s.wg.ConnectClientProfile(r.PathValue("id"))
+	})
+	act("POST /api/wireguard/client/disconnect", func(r *http.Request) (any, error) {
+		return s.wg.DisconnectClient()
+	})
+	act("DELETE /api/wireguard/client/profiles/{id}", func(r *http.Request) (any, error) {
+		return s.wg.DeleteClientProfile(r.PathValue("id"))
+	})
 	act("POST /api/wireguard/boot-reapply", func(r *http.Request) (any, error) {
 		var q toggle
 		if err := decode(r, &q, "enabled"); err != nil {

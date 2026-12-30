@@ -18,6 +18,7 @@ import com.nx620v.suite.data.DdnsProviderMeta
 import com.nx620v.suite.data.DdnsRuntime
 import com.nx620v.suite.data.DdnsStatus
 import com.nx620v.suite.data.DiagStreamStatus
+import com.nx620v.suite.data.WgClientProfile
 import com.nx620v.suite.data.WgDdnsSummary
 import com.nx620v.suite.data.Driver5gInfo
 import com.nx620v.suite.data.EsimInfo
@@ -1163,6 +1164,34 @@ object NxRouterJsonMapper {
             totalRxBytes = o.longNull("total_rx_bytes") ?: 0L,
             totalTxBytes = o.longNull("total_tx_bytes") ?: 0L,
             activePeers = o.intNull("active_peers") ?: 0,
+            activeClientId = o.strOr("active_client_id"),
+            clientProfiles = o.arr("client_profiles").map { cp ->
+                WgClientProfile(
+                    id = cp.strOr("id"),
+                    name = cp.strOr("name"),
+                    active = cp.boolNull("active") ?: false,
+                    selected = cp.boolNull("selected") ?: false,
+                    online = cp.boolNull("online") ?: false,
+                    publicKey = cp.strOr("public_key"),
+                    addressV4 = cp.strOr("address_v4"),
+                    addressV6 = cp.strOr("address_v6"),
+                    dns = cp.strOr("dns"),
+                    mtu = cp.intNull("mtu") ?: 0,
+                    peerPublicKey = cp.strOr("peer_public_key"),
+                    hasPresharedKey = cp.boolNull("has_preshared_key") ?: false,
+                    endpoint = cp.strOr("endpoint"),
+                    allowedIps = cp.strOr("allowed_ips"),
+                    persistentKeepalive = cp.intNull("persistent_keepalive") ?: 25,
+                    routeLan = cp.boolNull("route_lan") ?: true,
+                    ipv4Only = cp.boolNull("ipv4_only") ?: false,
+                    blockIpv6Leak = cp.boolNull("block_ipv6_leak") ?: false,
+                    forceTunnelDns = cp.boolNull("force_tunnel_dns") ?: false,
+                    killSwitch = cp.boolNull("kill_switch") ?: false,
+                    rxBytes = cp.longNull("rx_bytes") ?: 0L,
+                    txBytes = cp.longNull("tx_bytes") ?: 0L,
+                    lastHandshakeSec = cp.longNull("last_handshake_sec") ?: 0L,
+                )
+            },
             server = WgServerState(
                 enabled = srvObj.boolNull("enabled") ?: false,
                 listenPort = srvObj.intNull("listen_port") ?: 51820,

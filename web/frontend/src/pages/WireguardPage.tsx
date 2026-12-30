@@ -42,6 +42,7 @@ import SpeedRoundedIcon from '@mui/icons-material/SpeedRounded';
 import PowerSettingsNewRoundedIcon from '@mui/icons-material/PowerSettingsNewRounded';
 import ShieldRoundedIcon from '@mui/icons-material/ShieldRounded';
 import PublicRoundedIcon from '@mui/icons-material/PublicRounded';
+import EditRoundedIcon from '@mui/icons-material/EditRounded';
 import QRCode from 'qrcode';
 import { useTranslation } from 'react-i18next';
 import { apiFetch } from '../api/client';
@@ -80,6 +81,33 @@ interface WgPeer {
   online: boolean;
 }
 
+interface WgClientProfile {
+  id: string;
+  name: string;
+  active: boolean;
+  selected: boolean;
+  online: boolean;
+  public_key: string;
+  address_v4: string;
+  address_v6: string;
+  dns: string;
+  mtu: number;
+  peer_public_key: string;
+  has_preshared_key: boolean;
+  endpoint: string;
+  allowed_ips: string;
+  persistent_keepalive: number;
+  route_lan: boolean;
+  ipv4_only: boolean;
+  block_ipv6_leak: boolean;
+  force_tunnel_dns: boolean;
+  kill_switch: boolean;
+  rx_bytes: number;
+  tx_bytes: number;
+  last_handshake_sec: number;
+  created_at: number;
+}
+
 interface WgStatus {
   active: boolean;
   mode: string;
@@ -111,6 +139,8 @@ interface WgStatus {
   total_rx_bytes: number;
   total_tx_bytes: number;
   active_peers: number;
+  active_client_id?: string;
+  client_profiles?: WgClientProfile[];
   server: {
     enabled: boolean;
     listen_port: number;
@@ -201,11 +231,16 @@ export const WireguardPage: React.FC = () => {
     qrDataUrl: string;
   } | null>(null);
 
-  // Client form state
+  // Client Profile Add/Edit Dialog state
+  const [cliDialogOpen, setCliDialogOpen] = useState(false);
+  const [cliEditId, setCliEditId] = useState<string | null>(null);
   const [cliConf, setCliConf] = useState('');
   const [cliName, setCliName] = useState('');
   const [cliMtu, setCliMtu] = useState('0');
   const [cliKeepalive, setCliKeepalive] = useState('25');
+  const [cliBlockV6, setCliBlockV6] = useState(true);
+  const [cliForceDns, setCliForceDns] = useState(true);
+  const [cliKillSwitch, setCliKillSwitch] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadStatus = useCallback(async (syncForms = false) => {
@@ -220,9 +255,6 @@ export const WireguardPage: React.FC = () => {
         setSrvMtu(String(d.server.mtu || 0));
         setSrvEndpoint(d.server.endpoint || '');
         setSrvAllowPanel(!!d.server.allow_panel_access);
-        setCliName(d.client.name || '');
-        setCliMtu(String(d.client.mtu || 0));
-        setCliKeepalive(String(d.client.persistent_keepalive || 25));
         srvSynced.current = true;
       }
     } catch (e) {
@@ -374,23 +406,57 @@ export const WireguardPage: React.FC = () => {
     }
   };
 
-  const saveClientConfig = async (enabled: boolean) => {
+  const openNewClientDialog = () => {
+    setCliEditId(null);
+    setCliName('');
+    setCliConf('');
+    setCliMtu('0');
+    setCliKeepalive('25');
+    setCliBlockV6(true);
+    setCliForceDns(true);
+    setCliKillSwitch(false);
+    setCliDialogOpen(true);
+  };
+
+  const openEditClientDialog = (p: WgClientProfile) => {
+    setCliEditId(p.id);
+    setCliName(p.name || '');
+    setCliConf('');
+    setCliMtu(String(p.mtu || 0));
+    setCliKeepalive(String(p.persistent_keepalive || 25));
+    setCliBlockV6(p.block_ipv6_leak);
+    setCliForceDns(p.force_tunnel_dns);
+    setCliKillSwitch(p.kill_switch);
+    setCliDialogOpen(true);
+  };
+
+  const saveClientProfile = async (connectNow: boolean) => {
     setBusy(true);
     try {
       const body: Record<string, unknown> = {
-        enabled,
         name: cliName.trim(),
         mtu: parseInt(cliMtu, 10) || 0,
         persistent_keepalive: parseInt(cliKeepalive, 10) || 25,
+        block_ipv6_leak: cliBlockV6,
+        force_tunnel_dns: cliForceDns,
+        kill_switch: cliKillSwitch,
       };
       if (cliConf.trim()) body.conf = cliConf.trim();
-      const st = await apiFetch<WgStatus>('/api/wireguard/client/config', {
-        method: 'POST',
-        body: JSON.stringify(body),
-      });
+      if (!cliEditId) body.connect = connectNow;
+
+      const st = cliEditId
+        ? await apiFetch<WgStatus>(`/api/wireguard/client/profiles/${cliEditId}`, {
+            method: 'PUT',
+            body: JSON.stringify(body),
+          })
+        : await apiFetch<WgStatus>('/api/wireguard/client/profiles', {
+            method: 'POST',
+            body: JSON.stringify(body),
+          });
       setStatus(st);
+      setCliDialogOpen(false);
       setCliConf('');
-      notify(enabled ? t('wg.clientConnected') : t('wg.clientDisconnected'), 'success');
+      notify(connectNow ? t('wg.clientConnected') : t('wg.clientProfileSaved'), 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
     } finally {
@@ -398,12 +464,39 @@ export const WireguardPage: React.FC = () => {
     }
   };
 
-  const deleteClient = async () => {
+  const connectClientProfile = async (p: WgClientProfile) => {
     setBusy(true);
     try {
-      const st = await apiFetch<WgStatus>('/api/wireguard/client/config', { method: 'DELETE' });
+      const st = await apiFetch<WgStatus>(`/api/wireguard/client/profiles/${p.id}/connect`, {
+        method: 'POST',
+      });
       setStatus(st);
-      setCliConf('');
+      notify(t('wg.clientConnected'), 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disconnectClient = async () => {
+    setBusy(true);
+    try {
+      const st = await apiFetch<WgStatus>('/api/wireguard/client/disconnect', { method: 'POST' });
+      setStatus(st);
+      notify(t('wg.clientDisconnected'), 'info');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteClientProfile = async (p: WgClientProfile) => {
+    setBusy(true);
+    try {
+      const st = await apiFetch<WgStatus>(`/api/wireguard/client/profiles/${p.id}`, { method: 'DELETE' });
+      setStatus(st);
       notify(t('wg.clientRemoved'), 'info');
     } catch (e) {
       notify((e as Error).message, 'error');
@@ -846,138 +939,260 @@ export const WireguardPage: React.FC = () => {
               </Grid>
             </Stack>
           ) : (
-            /* Client Sub-tab */
-            <Grid container spacing={2}>
-              <Grid size={{ xs: 12, lg: 6 }}>
-                <Card variant="outlined">
-                  <CardHeader
-                    title={t('wg.clientImportTitle')}
-                    action={
-                      <>
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          accept=".conf,.txt"
-                          style={{ display: 'none' }}
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (!file) return;
-                            const reader = new FileReader();
-                            reader.onload = () => {
-                              setCliConf(String(reader.result || ''));
-                              if (!cliName) setCliName(file.name.replace(/\.conf$/i, ''));
-                            };
-                            reader.readAsText(file);
-                            e.target.value = '';
-                          }}
-                        />
-                        <Button size="small" variant="outlined" startIcon={<UploadFileRoundedIcon />} onClick={() => fileInputRef.current?.click()}>
-                          {t('wg.loadFile')}
-                        </Button>
-                      </>
-                    }
-                  />
-                  <CardContent>
-                    <Stack spacing={1.5}>
-                      <TextField
-                        size="small"
-                        label={t('wg.profileName')}
-                        value={cliName}
-                        onChange={(e) => setCliName(e.target.value)}
-                        fullWidth
-                      />
-                      <TextField
-                        multiline
-                        minRows={7}
-                        maxRows={14}
-                        size="small"
-                        label={t('wg.pasteConfLabel')}
-                        placeholder={'[Interface]\nPrivateKey = ...\nAddress = 10.66.66.2/32\n\n[Peer]\nPublicKey = ...\nEndpoint = vpn.exemplo.com:51820\nAllowedIPs = 0.0.0.0/0'}
-                        value={cliConf}
-                        onChange={(e) => setCliConf(e.target.value)}
-                        slotProps={{ htmlInput: { style: { fontFamily: theme.m3.monoFont, fontSize: 12 } } }}
-                        fullWidth
-                      />
-                      <Stack direction="row" spacing={1.5}>
-                        <TextField
-                          size="small"
-                          label={t('wg.mtuLabel')}
-                          value={cliMtu}
-                          onChange={(e) => setCliMtu(e.target.value.replace(/\D/g, ''))}
-                          helperText={`0 = auto (${wan?.suggested_mtu || 1360})`}
-                          fullWidth
-                        />
-                        <TextField
-                          size="small"
-                          label="Keepalive (s)"
-                          value={cliKeepalive}
-                          onChange={(e) => setCliKeepalive(e.target.value.replace(/\D/g, ''))}
-                          fullWidth
-                        />
-                      </Stack>
-                      <Stack direction="row" spacing={1}>
-                        <Button
-                          variant="contained"
-                          disabled={busy || (!cliConf.trim() && !status?.client.configured)}
-                          onClick={() => saveClientConfig(true)}
-                          fullWidth
-                        >
-                          {t('wg.connectClient')}
-                        </Button>
-                        {status?.active && status.active_mode === 'client' && (
-                          <Button variant="outlined" color="error" disabled={busy} onClick={() => saveClientConfig(false)}>
-                            {t('wg.disconnectClient')}
-                          </Button>
-                        )}
-                      </Stack>
-                    </Stack>
-                  </CardContent>
-                </Card>
-              </Grid>
+            /* Client Sub-tab (Multi-profile saved VPN list + Anti-Leak) */
+            <Stack spacing={2}>
+              <Alert severity="info" icon={<ShieldRoundedIcon fontSize="inherit" />}>
+                {t('wg.clientAntiLeakHint')}
+              </Alert>
 
-              <Grid size={{ xs: 12, lg: 6 }}>
-                <Card variant="outlined" sx={{ height: '100%' }}>
-                  <CardHeader
-                    title={t('wg.clientStatusTitle')}
-                    action={
-                      status?.client.configured && (
-                        <Button size="small" color="error" variant="outlined" disabled={busy} onClick={deleteClient}>
-                          {t('wg.removeClient')}
+              <Card variant="outlined">
+                <CardHeader
+                  title={`${t('wg.clientProfilesTitle')} (${status?.client_profiles?.length || 0})`}
+                  subheader={t('wg.clientProfilesSubtitle')}
+                  action={
+                    <Stack direction="row" spacing={1}>
+                      {status?.active && status.active_mode === 'client' && (
+                        <Button size="small" color="error" variant="outlined" disabled={busy} onClick={disconnectClient}>
+                          {t('wg.disconnectClient')}
                         </Button>
-                      )
-                    }
-                  />
-                  <CardContent>
-                    {!status?.client.configured ? (
+                      )}
+                      <Button
+                        size="small"
+                        variant="contained"
+                        startIcon={<AddRoundedIcon />}
+                        disabled={busy}
+                        onClick={openNewClientDialog}
+                      >
+                        {t('wg.addClientProfile')}
+                      </Button>
+                    </Stack>
+                  }
+                />
+                <CardContent>
+                  {!status?.client_profiles?.length ? (
+                    <Stack spacing={1.5} alignItems="flex-start">
                       <Typography variant="body2" color="text.secondary">
                         {t('wg.noClientProfile')}
                       </Typography>
-                    ) : (
-                      <Stack spacing={1} sx={{ fontFamily: theme.m3.monoFont, fontSize: 13 }}>
-                        <Stack direction="row" spacing={1} alignItems="center">
-                          <Chip
-                            size="small"
-                            label={status.client.online ? 'Handshake OK' : status.active && status.active_mode === 'client' ? t('wg.waitingHandshake') : t('wg.stopped')}
-                            color={status.client.online ? 'success' : status.active && status.active_mode === 'client' ? 'warning' : 'default'}
-                          />
-                          {status.client.name && <Typography variant="subtitle2">{status.client.name}</Typography>}
+                      <Button variant="contained" size="small" startIcon={<UploadFileRoundedIcon />} onClick={openNewClientDialog}>
+                        {t('wg.addClientProfile')}
+                      </Button>
+                    </Stack>
+                  ) : (
+                    <Stack spacing={1.5} divider={<Divider />}>
+                      {status.client_profiles.map((cp) => (
+                        <Stack
+                          key={cp.id}
+                          direction={{ xs: 'column', md: 'row' }}
+                          justifyContent="space-between"
+                          alignItems={{ xs: 'flex-start', md: 'center' }}
+                          spacing={1.25}
+                        >
+                          <Stack spacing={0.5} sx={{ minWidth: 0, flex: 1 }}>
+                            <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+                              <Typography variant="subtitle1" fontWeight={700}>
+                                {cp.name}
+                              </Typography>
+                              <Chip
+                                size="small"
+                                label={
+                                  cp.online
+                                    ? 'Handshake OK'
+                                    : cp.active
+                                    ? t('wg.waitingHandshake')
+                                    : t('wg.stopped')
+                                }
+                                color={cp.online ? 'success' : cp.active ? 'warning' : 'default'}
+                              />
+                              <Chip
+                                size="small"
+                                variant="outlined"
+                                label={cp.ipv4_only ? 'IPv4-only' : 'Dual-stack'}
+                              />
+                              {cp.ipv4_only && cp.block_ipv6_leak && (
+                                <Chip size="small" color="info" variant="outlined" label={t('wg.badgeAntiV6')} />
+                              )}
+                              {cp.force_tunnel_dns && cp.dns && (
+                                <Chip size="small" color="info" variant="outlined" label={t('wg.badgeDnsVpn')} />
+                              )}
+                              {cp.kill_switch && (
+                                <Chip size="small" color="warning" variant="outlined" label={t('wg.badgeKillSwitch')} />
+                              )}
+                            </Stack>
+                            <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
+                              {cp.endpoint} · {cp.address_v4}
+                              {cp.address_v6 ? `, ${cp.address_v6}` : ''}
+                              {cp.dns ? ` · DNS ${cp.dns}` : ''}
+                            </Typography>
+                            <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
+                              AllowedIPs: {cp.allowed_ips}
+                              {cp.active
+                                ? ` · RX ${formatBytes(cp.rx_bytes)} · TX ${formatBytes(cp.tx_bytes)} · HS ${formatHandshake(cp.last_handshake_sec)}`
+                                : ''}
+                            </Typography>
+                          </Stack>
+
+                          <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+                            {cp.active ? (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                color="error"
+                                startIcon={<PowerSettingsNewRoundedIcon />}
+                                disabled={busy}
+                                onClick={disconnectClient}
+                              >
+                                {t('wg.disconnectClient')}
+                              </Button>
+                            ) : (
+                              <Button
+                                size="small"
+                                variant="contained"
+                                startIcon={<PowerSettingsNewRoundedIcon />}
+                                disabled={busy}
+                                onClick={() => connectClientProfile(cp)}
+                              >
+                                {t('wg.connectClient')}
+                              </Button>
+                            )}
+                            <Tooltip title={t('common.edit')}>
+                              <span>
+                                <IconButton size="small" disabled={busy} onClick={() => openEditClientDialog(cp)}>
+                                  <EditRoundedIcon fontSize="small" />
+                                </IconButton>
+                              </span>
+                            </Tooltip>
+                            <Tooltip title={t('common.delete')}>
+                              <span>
+                                <IconButton size="small" color="error" disabled={busy} onClick={() => deleteClientProfile(cp)}>
+                                  <DeleteOutlineRoundedIcon fontSize="small" />
+                                </IconButton>
+                              </span>
+                            </Tooltip>
+                          </Stack>
                         </Stack>
-                        <Typography variant="caption">Endpoint: {status.client.endpoint}</Typography>
-                        <Typography variant="caption">Address: {status.client.address_v4}{status.client.address_v6 ? `, ${status.client.address_v6}` : ''}</Typography>
-                        <Typography variant="caption">AllowedIPs: {status.client.allowed_ips}</Typography>
-                        <Typography variant="caption">Keepalive: {status.client.persistent_keepalive}s</Typography>
-                        <Typography variant="caption">
-                          RX: {formatBytes(status.client.rx_bytes)} · TX: {formatBytes(status.client.tx_bytes)} · HS: {formatHandshake(status.client.last_handshake_sec)}
-                        </Typography>
-                      </Stack>
-                    )}
-                  </CardContent>
-                </Card>
-              </Grid>
-            </Grid>
+                      ))}
+                    </Stack>
+                  )}
+                </CardContent>
+              </Card>
+            </Stack>
           )}
         </CardContent>
       </Card>
+
+      {/* Add / Edit Client Profile Dialog */}
+      <Dialog open={cliDialogOpen} onClose={() => !busy && setCliDialogOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>{cliEditId ? t('wg.editClientProfile') : t('wg.addClientProfile')}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={1.75} sx={{ mt: 1 }}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".conf,.txt"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  setCliConf(String(reader.result || ''));
+                  if (!cliName) setCliName(file.name.replace(/\.conf$/i, ''));
+                };
+                reader.readAsText(file);
+                e.target.value = '';
+              }}
+            />
+            <Stack direction="row" spacing={1} alignItems="center">
+              <TextField
+                size="small"
+                label={t('wg.profileName')}
+                placeholder="Proton BR / Mullvad / Casa"
+                value={cliName}
+                onChange={(e) => setCliName(e.target.value)}
+                fullWidth
+              />
+              <Button size="small" variant="outlined" startIcon={<UploadFileRoundedIcon />} onClick={() => fileInputRef.current?.click()} sx={{ whiteSpace: 'nowrap' }}>
+                {t('wg.loadFile')}
+              </Button>
+            </Stack>
+            <TextField
+              multiline
+              minRows={6}
+              maxRows={12}
+              size="small"
+              label={cliEditId ? t('wg.replaceConfOptional') : t('wg.pasteConfLabel')}
+              placeholder={'[Interface]\nPrivateKey = ...\nAddress = 10.66.66.2/32\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = ...\nEndpoint = vpn.exemplo.com:51820\nAllowedIPs = 0.0.0.0/0'}
+              value={cliConf}
+              onChange={(e) => setCliConf(e.target.value)}
+              slotProps={{ htmlInput: { style: { fontFamily: theme.m3.monoFont, fontSize: 12 } } }}
+              fullWidth
+            />
+            <Stack direction="row" spacing={1.5}>
+              <TextField
+                size="small"
+                label={t('wg.mtuLabel')}
+                value={cliMtu}
+                onChange={(e) => setCliMtu(e.target.value.replace(/\D/g, ''))}
+                helperText={`0 = auto (${wan?.suggested_mtu || 1360})`}
+                fullWidth
+              />
+              <TextField
+                size="small"
+                label="Keepalive (s)"
+                value={cliKeepalive}
+                onChange={(e) => setCliKeepalive(e.target.value.replace(/\D/g, ''))}
+                fullWidth
+              />
+            </Stack>
+            <Divider />
+            <FormControlLabel
+              control={<Switch checked={cliBlockV6} onChange={(e) => setCliBlockV6(e.target.checked)} />}
+              label={
+                <Stack>
+                  <Typography variant="body2">{t('wg.blockIpv6LeakLabel')}</Typography>
+                  <Typography variant="caption" color="text.secondary">{t('wg.blockIpv6LeakHint')}</Typography>
+                </Stack>
+              }
+            />
+            <FormControlLabel
+              control={<Switch checked={cliForceDns} onChange={(e) => setCliForceDns(e.target.checked)} />}
+              label={
+                <Stack>
+                  <Typography variant="body2">{t('wg.forceTunnelDnsLabel')}</Typography>
+                  <Typography variant="caption" color="text.secondary">{t('wg.forceTunnelDnsHint')}</Typography>
+                </Stack>
+              }
+            />
+            <FormControlLabel
+              control={<Switch checked={cliKillSwitch} onChange={(e) => setCliKillSwitch(e.target.checked)} />}
+              label={
+                <Stack>
+                  <Typography variant="body2">{t('wg.killSwitchLabel')}</Typography>
+                  <Typography variant="caption" color="text.secondary">{t('wg.killSwitchHint')}</Typography>
+                </Stack>
+              }
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setCliDialogOpen(false)} disabled={busy}>{t('common.cancel')}</Button>
+          {!cliEditId ? (
+            <>
+              <Button variant="outlined" disabled={busy || !cliConf.trim()} onClick={() => saveClientProfile(false)}>
+                {t('common.save')}
+              </Button>
+              <Button variant="contained" disabled={busy || !cliConf.trim()} onClick={() => saveClientProfile(true)}>
+                {t('wg.saveAndConnect')}
+              </Button>
+            </>
+          ) : (
+            <Button variant="contained" disabled={busy} onClick={() => saveClientProfile(false)}>
+              {t('common.save')}
+            </Button>
+          )}
+        </DialogActions>
+      </Dialog>
 
       {/* Add Peer Dialog */}
       <Dialog open={addPeerOpen} onClose={() => setAddPeerOpen(false)} maxWidth="xs" fullWidth>

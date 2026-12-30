@@ -2927,6 +2927,111 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun saveWireguardClientProfile(
+        id: String?,
+        conf: String?,
+        name: String,
+        mtu: Int,
+        keepalive: Int,
+        blockIpv6Leak: Boolean,
+        forceTunnelDns: Boolean,
+        killSwitch: Boolean,
+        connect: Boolean,
+        onDone: () -> Unit = {},
+    ) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) {
+                        remoteGateway.saveWireguardClientProfile(
+                            id = id,
+                            conf = conf,
+                            name = name,
+                            mtu = mtu,
+                            keepalive = keepalive,
+                            blockIpv6Leak = blockIpv6Leak,
+                            forceTunnelDns = forceTunnelDns,
+                            killSwitch = killSwitch,
+                            connect = connect,
+                        )
+                    }
+                }
+                res.onSuccess { st ->
+                    _state.update {
+                        it.copy(
+                            wireguard = st,
+                            snackbarMessage = if (connect) "Cliente WireGuard conectado." else "Perfil cliente salvo.",
+                        )
+                    }
+                    onDone()
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro perfil WireGuard: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun connectWireguardClientProfile(id: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.connectWireguardClientProfile(id) }
+                }
+                res.onSuccess { st ->
+                    _state.update { it.copy(wireguard = st, snackbarMessage = "Cliente WireGuard conectado.") }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao conectar VPN: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun disconnectWireguardClient() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.disconnectWireguardClient() }
+                }
+                res.onSuccess { st ->
+                    _state.update { it.copy(wireguard = st, snackbarMessage = "Cliente WireGuard desconectado.") }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao desconectar VPN: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun deleteWireguardClientProfile(id: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.deleteWireguardClientProfile(id) }
+                }
+                res.onSuccess { st ->
+                    _state.update { it.copy(wireguard = st, snackbarMessage = "Perfil cliente removido.") }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao remover perfil: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
     fun setWireguardBootReapply(enabled: Boolean) {
         if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {

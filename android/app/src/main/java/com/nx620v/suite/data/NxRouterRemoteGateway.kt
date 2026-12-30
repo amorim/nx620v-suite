@@ -1070,6 +1070,44 @@ class NxRouterRemoteGateway(
     fun deleteWireguardClient(): WgStatus =
         NxRouterJsonMapper.parseWireguardStatus(client.deleteJson("/api/wireguard/client/config", timeoutSec = 20L))
 
+    fun saveWireguardClientProfile(
+        id: String?,
+        conf: String?,
+        name: String,
+        mtu: Int,
+        keepalive: Int,
+        blockIpv6Leak: Boolean,
+        forceTunnelDns: Boolean,
+        killSwitch: Boolean,
+        connect: Boolean,
+    ): WgStatus {
+        val body = buildJsonObject {
+            if (!conf.isNullOrBlank()) put("conf", JsonPrimitive(conf))
+            put("name", JsonPrimitive(name.trim()))
+            put("mtu", JsonPrimitive(mtu))
+            put("persistent_keepalive", JsonPrimitive(keepalive))
+            put("block_ipv6_leak", JsonPrimitive(blockIpv6Leak))
+            put("force_tunnel_dns", JsonPrimitive(forceTunnelDns))
+            put("kill_switch", JsonPrimitive(killSwitch))
+            if (id.isNullOrBlank()) put("connect", JsonPrimitive(connect))
+        }
+        val r = if (id.isNullOrBlank()) {
+            client.postJson("/api/wireguard/client/profiles", body, timeoutSec = 25L)
+        } else {
+            client.putJson("/api/wireguard/client/profiles/$id", body, timeoutSec = 25L)
+        }
+        return NxRouterJsonMapper.parseWireguardStatus(r)
+    }
+
+    fun connectWireguardClientProfile(id: String): WgStatus =
+        NxRouterJsonMapper.parseWireguardStatus(client.postJson("/api/wireguard/client/profiles/$id/connect", timeoutSec = 25L))
+
+    fun disconnectWireguardClient(): WgStatus =
+        NxRouterJsonMapper.parseWireguardStatus(client.postJson("/api/wireguard/client/disconnect", timeoutSec = 20L))
+
+    fun deleteWireguardClientProfile(id: String): WgStatus =
+        NxRouterJsonMapper.parseWireguardStatus(client.deleteJson("/api/wireguard/client/profiles/$id", timeoutSec = 20L))
+
     fun setWireguardBootReapply(enabled: Boolean): WgStatus =
         NxRouterJsonMapper.parseWireguardStatus(
             client.postJson("/api/wireguard/boot-reapply", buildJsonObject { put("enabled", JsonPrimitive(enabled)) }),

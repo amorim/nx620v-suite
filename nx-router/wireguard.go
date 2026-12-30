@@ -85,27 +85,84 @@ type WGServerConfig struct {
 }
 
 type WGClientConfig struct {
-	Enabled             bool   `json:"enabled"`
-	Name                string `json:"name"`
-	PrivateKey          string `json:"private_key"`
-	PublicKey           string `json:"public_key"`
-	AddressV4           string `json:"address_v4"`
-	AddressV6           string `json:"address_v6"`
-	DNS                 string `json:"dns"`
-	MTU                 int    `json:"mtu"` // 0 = automatico
-	PeerPublicKey       string `json:"peer_public_key"`
-	PresharedKey        string `json:"preshared_key,omitempty"`
-	Endpoint            string `json:"endpoint"`
-	AllowedIPs          string `json:"allowed_ips"`
-	PersistentKeepalive int    `json:"persistent_keepalive"`
-	RouteLAN            bool   `json:"route_lan"`
+	ID                  string  `json:"id,omitempty"`
+	Enabled             bool    `json:"enabled"`
+	Name                string  `json:"name"`
+	PrivateKey          string  `json:"private_key"`
+	PublicKey           string  `json:"public_key"`
+	AddressV4           string  `json:"address_v4"`
+	AddressV6           string  `json:"address_v6"`
+	DNS                 string  `json:"dns"`
+	MTU                 int     `json:"mtu"` // 0 = automatico
+	PeerPublicKey       string  `json:"peer_public_key"`
+	PresharedKey        string  `json:"preshared_key,omitempty"`
+	Endpoint            string  `json:"endpoint"`
+	AllowedIPs          string  `json:"allowed_ips"`
+	PersistentKeepalive int     `json:"persistent_keepalive"`
+	RouteLAN            bool    `json:"route_lan"`
+	BlockIPv6Leak       *bool   `json:"block_ipv6_leak,omitempty"`
+	ForceTunnelDNS      *bool   `json:"force_tunnel_dns,omitempty"`
+	KillSwitch          bool    `json:"kill_switch,omitempty"`
+	CreatedAt           float64 `json:"created_at,omitempty"`
+}
+
+func clientHasFullV4(c WGClientConfig) bool {
+	for _, part := range strings.Split(c.AllowedIPs, ",") {
+		if strings.TrimSpace(part) == "0.0.0.0/0" {
+			return true
+		}
+	}
+	return false
+}
+
+func clientHasTunnelV6(c WGClientConfig) bool {
+	if strings.TrimSpace(c.AddressV6) == "" {
+		return false
+	}
+	for _, part := range strings.Split(c.AllowedIPs, ",") {
+		p := strings.TrimSpace(part)
+		if p == "::/0" || strings.Contains(p, ":") {
+			return true
+		}
+	}
+	return false
+}
+
+func firstIPv4FromList(csv string) string {
+	for _, part := range strings.Split(csv, ",") {
+		p := strings.TrimSpace(part)
+		if ip := net.ParseIP(p); ip != nil && ip.To4() != nil {
+			return ip.To4().String()
+		}
+	}
+	return ""
+}
+
+func clientIsIPv4Only(c WGClientConfig) bool {
+	return c.AddressV4 != "" && !clientHasTunnelV6(c)
+}
+
+func clientEffectiveBlockIPv6Leak(c WGClientConfig) bool {
+	if c.BlockIPv6Leak != nil {
+		return *c.BlockIPv6Leak
+	}
+	return clientHasFullV4(c) && !clientHasTunnelV6(c)
+}
+
+func clientEffectiveForceTunnelDNS(c WGClientConfig) bool {
+	if c.ForceTunnelDNS != nil {
+		return *c.ForceTunnelDNS
+	}
+	return clientHasFullV4(c) && firstIPv4FromList(c.DNS) != ""
 }
 
 type WGConfig struct {
-	Mode        string         `json:"mode"` // "off", "server", "client"
-	BootReapply bool           `json:"boot_reapply"`
-	Server      WGServerConfig `json:"server"`
-	Client      WGClientConfig `json:"client"`
+	Mode           string           `json:"mode"` // "off", "server", "client"
+	BootReapply    bool             `json:"boot_reapply"`
+	Server         WGServerConfig   `json:"server"`
+	Client         WGClientConfig   `json:"client"`
+	ClientProfiles []WGClientConfig `json:"client_profiles,omitempty"`
+	ActiveClientID string           `json:"active_client_id,omitempty"`
 }
 
 type WGWanInfo struct {
@@ -184,6 +241,7 @@ func defaultWGConfig() WGConfig {
 			PersistentKeepalive: 25,
 			RouteLAN:            true,
 		},
+		ClientProfiles: []WGClientConfig{},
 	}
 }
 
@@ -224,6 +282,37 @@ func (w *WireGuard) load() {
 	}
 	if c.Server.AddressV4 == "" {
 		c.Server.AddressV4 = "10.66.66.1/24"
+	}
+	if c.ClientProfiles == nil {
+		c.ClientProfiles = []WGClientConfig{}
+	}
+	// Migracao transparente do perfil unico legado para a lista ClientProfiles.
+	if len(c.ClientProfiles) == 0 && c.Client.PrivateKey != "" && c.Client.PeerPublicKey != "" {
+		migrated := c.Client
+		if migrated.ID == "" {
+			migrated.ID = "c-legacy"
+		}
+		if migrated.Name == "" {
+			migrated.Name = or(migrated.Endpoint, "Perfil 1")
+		}
+		if migrated.CreatedAt == 0 {
+			migrated.CreatedAt = unixNow(time.Now())
+		}
+		c.ClientProfiles = []WGClientConfig{migrated}
+		c.ActiveClientID = migrated.ID
+		c.Client = migrated
+	} else if len(c.ClientProfiles) > 0 {
+		for i := range c.ClientProfiles {
+			if c.ClientProfiles[i].ID == "" {
+				c.ClientProfiles[i].ID = "c-" + randHex() + randHex()
+			}
+		}
+		if c.ActiveClientID != "" {
+			if idx := slices.IndexFunc(c.ClientProfiles, func(p WGClientConfig) bool { return p.ID == c.ActiveClientID }); idx >= 0 {
+				c.Client = c.ClientProfiles[idx]
+				c.Client.Enabled = (c.Mode == "client")
+			}
+		}
 	}
 	w.cfg = c
 }
@@ -780,22 +869,30 @@ ip -6 route flush table %d 2>/dev/null || true
 if command -v iptables >/dev/null 2>&1; then
   while iptables -D INPUT -j NX_WG_IN 2>/dev/null; do :; done
   while iptables -D FORWARD -j NX_WG_FWD 2>/dev/null; do :; done
+  while iptables -D FORWARD -j NX_WG_KS 2>/dev/null; do :; done
   while iptables -t nat -D POSTROUTING -j NX_WG_NAT 2>/dev/null; do :; done
+  while iptables -t nat -D PREROUTING -j NX_WG_DNS 2>/dev/null; do :; done
   while iptables -t mangle -D FORWARD -j NX_WG_MANGLE 2>/dev/null; do :; done
   while iptables -t raw -D PREROUTING -j NX_WG_RAW 2>/dev/null; do :; done
   while iptables -t raw -D OUTPUT -j NX_WG_RAW 2>/dev/null; do :; done
   iptables -F NX_WG_IN 2>/dev/null || true; iptables -X NX_WG_IN 2>/dev/null || true
   iptables -F NX_WG_FWD 2>/dev/null || true; iptables -X NX_WG_FWD 2>/dev/null || true
+  iptables -F NX_WG_KS 2>/dev/null || true; iptables -X NX_WG_KS 2>/dev/null || true
   iptables -t nat -F NX_WG_NAT 2>/dev/null || true; iptables -t nat -X NX_WG_NAT 2>/dev/null || true
+  iptables -t nat -F NX_WG_DNS 2>/dev/null || true; iptables -t nat -X NX_WG_DNS 2>/dev/null || true
   iptables -t mangle -F NX_WG_MANGLE 2>/dev/null || true; iptables -t mangle -X NX_WG_MANGLE 2>/dev/null || true
   iptables -t raw -F NX_WG_RAW 2>/dev/null || true; iptables -t raw -X NX_WG_RAW 2>/dev/null || true
 fi
 if command -v ip6tables >/dev/null 2>&1; then
   while ip6tables -D INPUT -j NX_WG_IN6 2>/dev/null; do :; done
+  while ip6tables -D INPUT -j NX_WG_V6DNS 2>/dev/null; do :; done
   while ip6tables -D FORWARD -j NX_WG_FWD6 2>/dev/null; do :; done
+  while ip6tables -D FORWARD -j NX_WG_V6LEAK 2>/dev/null; do :; done
   while ip6tables -t mangle -D FORWARD -j NX_WG_MANGLE6 2>/dev/null; do :; done
   ip6tables -F NX_WG_IN6 2>/dev/null || true; ip6tables -X NX_WG_IN6 2>/dev/null || true
+  ip6tables -F NX_WG_V6DNS 2>/dev/null || true; ip6tables -X NX_WG_V6DNS 2>/dev/null || true
   ip6tables -F NX_WG_FWD6 2>/dev/null || true; ip6tables -X NX_WG_FWD6 2>/dev/null || true
+  ip6tables -F NX_WG_V6LEAK 2>/dev/null || true; ip6tables -X NX_WG_V6LEAK 2>/dev/null || true
   ip6tables -t mangle -F NX_WG_MANGLE6 2>/dev/null || true; ip6tables -t mangle -X NX_WG_MANGLE6 2>/dev/null || true
 fi`, wgFwMark, wgRouteTable, wgFwMark, wgRouteTable, wgRouteTable, wgRouteTable)
 	_, _ = w.sh.Run(cmd, 8*time.Second)
@@ -954,7 +1051,53 @@ func (w *WireGuard) applyClientNetLocked(mtu int, wan WGWanInfo) error {
   iptables -t mangle -A NX_WG_MANGLE -o %s -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
   iptables -t mangle -A NX_WG_MANGLE -i %s -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
   iptables -t mangle -C FORWARD -j NX_WG_MANGLE 2>/dev/null || iptables -t mangle -I FORWARD 1 -j NX_WG_MANGLE
-fi`, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName)
+fi
+`, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName)
+
+	// Anti-DNS Leak: redireciona consultas DNS da LAN (porta 53) para o DNS IPv4 definido no .conf via wg0.
+	if hasFullV4 && clientEffectiveForceTunnelDNS(c) {
+		if dns4 := firstIPv4FromList(c.DNS); dns4 != "" {
+			fmt.Fprintf(&sb, `if command -v iptables >/dev/null 2>&1; then
+  iptables -t nat -N NX_WG_DNS 2>/dev/null || iptables -t nat -F NX_WG_DNS
+  iptables -t nat -A NX_WG_DNS -i br0 -p udp --dport 53 -j DNAT --to-destination %s:53
+  iptables -t nat -A NX_WG_DNS -i br0 -p tcp --dport 53 -j DNAT --to-destination %s:53
+  iptables -t nat -C PREROUTING -j NX_WG_DNS 2>/dev/null || iptables -t nat -I PREROUTING 1 -j NX_WG_DNS
+fi
+`, dns4, dns4)
+		}
+	}
+
+	// Kill-Switch IPv4 opcional: bloqueia qualquer trafego IPv4 da LAN tentando sair fora de wg0 (mantendo acesso LAN ao painel).
+	if hasFullV4 && c.KillSwitch {
+		fmt.Fprintf(&sb, `if command -v iptables >/dev/null 2>&1; then
+  iptables -N NX_WG_KS 2>/dev/null || iptables -F NX_WG_KS
+  iptables -A NX_WG_KS -i br0 -o %s -j ACCEPT
+  iptables -A NX_WG_KS -i br0 -o br0 -j ACCEPT
+  iptables -A NX_WG_KS -i br0 ! -o %s -j REJECT --reject-with icmp-admin-prohibited 2>/dev/null || iptables -A NX_WG_KS -i br0 ! -o %s -j DROP
+  iptables -C FORWARD -j NX_WG_KS 2>/dev/null || iptables -I FORWARD 2 -j NX_WG_KS
+fi
+`, wgIfaceName, wgIfaceName, wgIfaceName)
+	}
+
+	// Anti-IPv6 Leak: quando o perfil Cliente e IPv4-only, rejeita encaminhamento IPv6 da LAN para a WAN
+	// (Happy Eyeballs cai instantaneamente para IPv4 no tunel) sem mexer no modem/APN e sem bloquear o endpoint UDP do proprio wg0.
+	hasTunnelV6 := hasFullV6 && c.AddressV6 != ""
+	if hasFullV4 && !hasTunnelV6 && clientEffectiveBlockIPv6Leak(c) {
+		fmt.Fprintf(&sb, `if command -v ip6tables >/dev/null 2>&1; then
+  insmod /lib/modules/kmdir/kernel/net/ipv6/netfilter/ip6t_REJECT.ko 2>/dev/null || true
+  ip6tables -N NX_WG_V6LEAK 2>/dev/null || ip6tables -F NX_WG_V6LEAK
+  ip6tables -A NX_WG_V6LEAK -i br0 -o br0 -j ACCEPT
+  ip6tables -A NX_WG_V6LEAK -i br0 -d fe80::/10 -j ACCEPT
+  ip6tables -A NX_WG_V6LEAK -i br0 -d ff00::/8 -j ACCEPT
+  ip6tables -A NX_WG_V6LEAK -i br0 ! -o %s -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -A NX_WG_V6LEAK -i br0 ! -o %s -j DROP
+  ip6tables -C FORWARD -j NX_WG_V6LEAK 2>/dev/null || ip6tables -I FORWARD 1 -j NX_WG_V6LEAK
+  ip6tables -N NX_WG_V6DNS 2>/dev/null || ip6tables -F NX_WG_V6DNS
+  ip6tables -A NX_WG_V6DNS -i br0 -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -A NX_WG_V6DNS -i br0 -p udp --dport 53 -j DROP
+  ip6tables -A NX_WG_V6DNS -i br0 -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -A NX_WG_V6DNS -i br0 -p tcp --dport 53 -j DROP
+  ip6tables -C INPUT -j NX_WG_V6DNS 2>/dev/null || ip6tables -I INPUT 2 -j NX_WG_V6DNS
+fi
+`, wgIfaceName, wgIfaceName)
+	}
 
 	if out, err := w.sh.Run(sb.String(), 10*time.Second); err != nil {
 		return fmt.Errorf("falha ao configurar rede/firewall wg0 cliente: %w (%s)", err, strings.TrimSpace(out))
@@ -1272,17 +1415,55 @@ func (w *WireGuard) Status() M {
 		totalRx, totalTx = cliRt.RxBytes, cliRt.TxBytes
 	}
 
+	cliProfilesOut := make([]M, 0, len(cfg.ClientProfiles))
+	for _, cp := range cfg.ClientProfiles {
+		isActiveProf := active && activeMode == "client" && cfg.ActiveClientID == cp.ID
+		var prt wgPeerRuntime
+		if isActiveProf && cp.PeerPublicKey != "" {
+			if pubHex, err := wgKeyToHex(cp.PeerPublicKey); err == nil {
+				prt = rt[pubHex]
+			}
+		}
+		pOnline := isActiveProf && prt.LastHandshakeSec > 0 && (nowSec-prt.LastHandshakeSec) <= 180
+		cliProfilesOut = append(cliProfilesOut, M{
+			"id":                   cp.ID,
+			"name":                 or(cp.Name, cp.Endpoint),
+			"active":               isActiveProf,
+			"selected":             cfg.ActiveClientID == cp.ID,
+			"online":               pOnline,
+			"public_key":           cp.PublicKey,
+			"address_v4":           cp.AddressV4,
+			"address_v6":           cp.AddressV6,
+			"dns":                  cp.DNS,
+			"mtu":                  cp.MTU,
+			"peer_public_key":      cp.PeerPublicKey,
+			"has_preshared_key":    cp.PresharedKey != "",
+			"endpoint":             cp.Endpoint,
+			"allowed_ips":          cp.AllowedIPs,
+			"persistent_keepalive": cp.PersistentKeepalive,
+			"route_lan":            cp.RouteLAN,
+			"ipv4_only":            clientIsIPv4Only(cp),
+			"block_ipv6_leak":      clientEffectiveBlockIPv6Leak(cp),
+			"force_tunnel_dns":     clientEffectiveForceTunnelDNS(cp),
+			"kill_switch":          cp.KillSwitch,
+			"rx_bytes":             prt.RxBytes,
+			"tx_bytes":             prt.TxBytes,
+			"last_handshake_sec":   prt.LastHandshakeSec,
+			"created_at":           cp.CreatedAt,
+		})
+	}
+
 	return M{
-		"active":           active,
-		"mode":             cfg.Mode,
-		"active_mode":      activeMode,
-		"engine":           engName,
-		"engine_available": engOK,
-		"engine_reason":    engReason,
-		"iface":            wgIfaceName,
-		"mtu":              activeMTU,
-		"started_at":       startedAt,
-		"boot_reapply":     cfg.BootReapply,
+		"active":                  active,
+		"mode":                    cfg.Mode,
+		"active_mode":             activeMode,
+		"engine":                  engName,
+		"engine_available":        engOK,
+		"engine_reason":           engReason,
+		"iface":                   wgIfaceName,
+		"mtu":                     activeMTU,
+		"started_at":              startedAt,
+		"boot_reapply":            cfg.BootReapply,
 		"error":                   lastErr,
 		"wan":                     wan,
 		"ddns":                    ddnsSum,
@@ -1290,8 +1471,10 @@ func (w *WireGuard) Status() M {
 		"endpoint_source":         effSource,
 		"peers_outdated_endpoint": outdatedPeers,
 		"total_rx_bytes":          totalRx,
-		"total_tx_bytes":   totalTx,
-		"active_peers":     activePeers,
+		"total_tx_bytes":          totalTx,
+		"active_peers":            activePeers,
+		"active_client_id":        cfg.ActiveClientID,
+		"client_profiles":         cliProfilesOut,
 		"server": M{
 			"enabled":            cfg.Server.Enabled,
 			"listen_port":        cfg.Server.ListenPort,
@@ -1306,6 +1489,7 @@ func (w *WireGuard) Status() M {
 			"peers":              peersOut,
 		},
 		"client": M{
+			"id":                   cfg.Client.ID,
 			"configured":           cfg.Client.PrivateKey != "" && cfg.Client.PeerPublicKey != "",
 			"enabled":              cfg.Client.Enabled,
 			"name":                 cfg.Client.Name,
@@ -1320,6 +1504,12 @@ func (w *WireGuard) Status() M {
 			"allowed_ips":          cfg.Client.AllowedIPs,
 			"persistent_keepalive": cfg.Client.PersistentKeepalive,
 			"route_lan":            cfg.Client.RouteLAN,
+			"ipv4_only":            clientIsIPv4Only(cfg.Client),
+			"block_ipv6_leak":      clientEffectiveBlockIPv6Leak(cfg.Client),
+			"force_tunnel_dns":     clientEffectiveForceTunnelDNS(cfg.Client),
+			"kill_switch":          cfg.Client.KillSwitch,
+			"v6_leak_blocked":      active && activeMode == "client" && clientHasFullV4(cfg.Client) && !clientHasTunnelV6(cfg.Client) && clientEffectiveBlockIPv6Leak(cfg.Client),
+			"dns_forced":           active && activeMode == "client" && clientHasFullV4(cfg.Client) && clientEffectiveForceTunnelDNS(cfg.Client) && firstIPv4FromList(cfg.Client.DNS) != "",
 			"rx_bytes":             cliRt.RxBytes,
 			"tx_bytes":             cliRt.TxBytes,
 			"last_handshake_sec":   cliRt.LastHandshakeSec,
@@ -1726,46 +1916,267 @@ type wgClientConfigReq struct {
 	Conf                *string `json:"conf"`
 	Name                *string `json:"name"`
 	Enabled             *bool   `json:"enabled"`
+	Connect             *bool   `json:"connect"`
 	MTU                 *int    `json:"mtu"`
 	PersistentKeepalive *int    `json:"persistent_keepalive"`
 	RouteLAN            *bool   `json:"route_lan"`
+	BlockIPv6Leak       *bool   `json:"block_ipv6_leak"`
+	ForceTunnelDNS      *bool   `json:"force_tunnel_dns"`
+	KillSwitch          *bool   `json:"kill_switch"`
 }
 
-func (w *WireGuard) UpdateClientConfig(q wgClientConfigReq) (M, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	c := w.cfg.Client
+func applyClientFields(c *WGClientConfig, q wgClientConfigReq) error {
 	if q.Conf != nil && strings.TrimSpace(*q.Conf) != "" {
 		parsed, err := parseWGClientConf(*q.Conf)
 		if err != nil {
-			return nil, err
+			return err
 		}
+		parsed.ID = c.ID
 		parsed.Name = c.Name
 		parsed.Enabled = c.Enabled
-		c = parsed
+		parsed.CreatedAt = c.CreatedAt
+		parsed.BlockIPv6Leak = c.BlockIPv6Leak
+		parsed.ForceTunnelDNS = c.ForceTunnelDNS
+		parsed.KillSwitch = c.KillSwitch
+		*c = parsed
 	}
 	if q.Name != nil {
-		c.Name = strings.TrimSpace(*q.Name)
+		name := strings.TrimSpace(*q.Name)
+		if r := []rune(name); len(r) > 48 {
+			name = string(r[:48])
+		}
+		c.Name = name
 	}
 	if q.MTU != nil {
 		if *q.MTU != 0 && (*q.MTU < 1280 || *q.MTU > 1500) {
-			return nil, bad("MTU deve ser 0 (automático) ou entre 1280 e 1500.")
+			return bad("MTU deve ser 0 (automático) ou entre 1280 e 1500.")
 		}
 		c.MTU = *q.MTU
 	}
 	if q.PersistentKeepalive != nil {
 		if *q.PersistentKeepalive < 0 || *q.PersistentKeepalive > 65535 {
-			return nil, bad("PersistentKeepalive deve estar entre 0 e 65535.")
+			return bad("PersistentKeepalive deve estar entre 0 e 65535.")
 		}
 		c.PersistentKeepalive = *q.PersistentKeepalive
 	}
 	if q.RouteLAN != nil {
 		c.RouteLAN = *q.RouteLAN
 	}
+	if q.BlockIPv6Leak != nil {
+		v := *q.BlockIPv6Leak
+		c.BlockIPv6Leak = &v
+	}
+	if q.ForceTunnelDNS != nil {
+		v := *q.ForceTunnelDNS
+		c.ForceTunnelDNS = &v
+	}
+	if q.KillSwitch != nil {
+		c.KillSwitch = *q.KillSwitch
+	}
+	return nil
+}
+
+func (w *WireGuard) AddClientProfile(q wgClientConfigReq) (M, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.cfg.ClientProfiles) >= 32 {
+		return nil, bad("Limite de 32 perfis cliente atingido.")
+	}
+	if q.Conf == nil || strings.TrimSpace(*q.Conf) == "" {
+		return nil, bad("Cole ou carregue um arquivo .conf do WireGuard.")
+	}
+	c := WGClientConfig{
+		ID:                  "c-" + randHex() + randHex(),
+		AllowedIPs:          "0.0.0.0/0, ::/0",
+		PersistentKeepalive: 25,
+		RouteLAN:            true,
+		CreatedAt:           unixNow(time.Now()),
+	}
+	if err := applyClientFields(&c, q); err != nil {
+		return nil, err
+	}
+	if c.Name == "" {
+		c.Name = fmt.Sprintf("VPN %d", len(w.cfg.ClientProfiles)+1)
+	}
+	if c.BlockIPv6Leak == nil {
+		v := clientHasFullV4(c) && !clientHasTunnelV6(c)
+		c.BlockIPv6Leak = &v
+	}
+	if c.ForceTunnelDNS == nil {
+		v := clientHasFullV4(c) && firstIPv4FromList(c.DNS) != ""
+		c.ForceTunnelDNS = &v
+	}
+	w.cfg.ClientProfiles = append(w.cfg.ClientProfiles, c)
+	shouldConnect := (q.Connect != nil && *q.Connect) || (q.Enabled != nil && *q.Enabled)
+	if shouldConnect || w.cfg.ActiveClientID == "" {
+		w.cfg.ActiveClientID = c.ID
+		w.cfg.Client = c
+	}
+	if shouldConnect {
+		w.cfg.Mode = "client"
+		w.cfg.Server.Enabled = false
+		w.cfg.Client.Enabled = true
+		if err := w.saveLocked(); err != nil {
+			return nil, err
+		}
+		if err := w.startClientLocked(); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := w.saveLocked(); err != nil {
+			return nil, err
+		}
+	}
+	w.mu.Unlock()
+	st := w.Status()
+	w.mu.Lock()
+	st["profile_id"] = c.ID
+	return st, nil
+}
+
+func (w *WireGuard) UpdateClientProfile(id string, q wgClientConfigReq) (M, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	idx := slices.IndexFunc(w.cfg.ClientProfiles, func(p WGClientConfig) bool { return p.ID == id })
+	if idx < 0 {
+		return nil, notFound("Perfil cliente não encontrado.")
+	}
+	c := w.cfg.ClientProfiles[idx]
+	if err := applyClientFields(&c, q); err != nil {
+		return nil, err
+	}
+	if c.Name == "" {
+		c.Name = or(c.Endpoint, "VPN")
+	}
+	w.cfg.ClientProfiles[idx] = c
+	isActive := w.active && w.activeMode == "client" && w.cfg.ActiveClientID == id
+	if w.cfg.ActiveClientID == id {
+		w.cfg.Client = c
+		w.cfg.Client.Enabled = (w.cfg.Mode == "client")
+	}
+	if err := w.saveLocked(); err != nil {
+		return nil, err
+	}
+	if isActive {
+		if err := w.startClientLocked(); err != nil {
+			return nil, err
+		}
+	}
+	w.mu.Unlock()
+	st := w.Status()
+	w.mu.Lock()
+	return st, nil
+}
+
+func (w *WireGuard) ConnectClientProfile(id string) (M, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	idx := slices.IndexFunc(w.cfg.ClientProfiles, func(p WGClientConfig) bool { return p.ID == id })
+	if idx < 0 {
+		return nil, notFound("Perfil cliente não encontrado.")
+	}
+	w.cfg.ActiveClientID = id
+	w.cfg.Client = w.cfg.ClientProfiles[idx]
+	w.cfg.Client.Enabled = true
+	w.cfg.Mode = "client"
+	w.cfg.Server.Enabled = false
+	if err := w.saveLocked(); err != nil {
+		return nil, err
+	}
+	if err := w.startClientLocked(); err != nil {
+		return nil, err
+	}
+	w.mu.Unlock()
+	st := w.Status()
+	w.mu.Lock()
+	return st, nil
+}
+
+func (w *WireGuard) DisconnectClient() (M, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.active && w.activeMode == "client" {
+		w.stopLocked()
+	}
+	if w.cfg.Mode == "client" {
+		w.cfg.Mode = "off"
+	}
+	w.cfg.Client.Enabled = false
+	if err := w.saveLocked(); err != nil {
+		return nil, err
+	}
+	w.mu.Unlock()
+	st := w.Status()
+	w.mu.Lock()
+	return st, nil
+}
+
+func (w *WireGuard) DeleteClientProfile(id string) (M, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	idx := slices.IndexFunc(w.cfg.ClientProfiles, func(p WGClientConfig) bool { return p.ID == id })
+	if idx < 0 {
+		return nil, notFound("Perfil cliente não encontrado.")
+	}
+	wasActive := w.cfg.ActiveClientID == id
+	w.cfg.ClientProfiles = slices.Delete(w.cfg.ClientProfiles, idx, idx+1)
+	if wasActive {
+		if w.active && w.activeMode == "client" {
+			w.stopLocked()
+		}
+		if w.cfg.Mode == "client" {
+			w.cfg.Mode = "off"
+		}
+		if len(w.cfg.ClientProfiles) > 0 {
+			w.cfg.ActiveClientID = w.cfg.ClientProfiles[0].ID
+			w.cfg.Client = w.cfg.ClientProfiles[0]
+			w.cfg.Client.Enabled = false
+		} else {
+			w.cfg.ActiveClientID = ""
+			w.cfg.Client = defaultWGConfig().Client
+		}
+	}
+	if err := w.saveLocked(); err != nil {
+		return nil, err
+	}
+	w.mu.Unlock()
+	st := w.Status()
+	w.mu.Lock()
+	return st, nil
+}
+
+// UpdateClientConfig mantem compatibilidade retroativa com clientes legados de perfil unico.
+func (w *WireGuard) UpdateClientConfig(q wgClientConfigReq) (M, error) {
+	w.mu.Lock()
+	activeID := w.cfg.ActiveClientID
+	hasActive := activeID != "" && slices.IndexFunc(w.cfg.ClientProfiles, func(p WGClientConfig) bool { return p.ID == activeID }) >= 0
+	w.mu.Unlock()
+
+	if !hasActive && q.Conf != nil && strings.TrimSpace(*q.Conf) != "" {
+		return w.AddClientProfile(q)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.cfg.Client
+	if err := applyClientFields(&c, q); err != nil {
+		return nil, err
+	}
 	if q.Enabled != nil {
 		c.Enabled = *q.Enabled
 	}
+	if c.ID == "" && c.PrivateKey != "" {
+		c.ID = "c-" + randHex() + randHex()
+		c.CreatedAt = unixNow(time.Now())
+	}
 	w.cfg.Client = c
+	if c.ID != "" {
+		w.cfg.ActiveClientID = c.ID
+		if idx := slices.IndexFunc(w.cfg.ClientProfiles, func(p WGClientConfig) bool { return p.ID == c.ID }); idx >= 0 {
+			w.cfg.ClientProfiles[idx] = c
+		} else if c.PrivateKey != "" && c.PeerPublicKey != "" {
+			w.cfg.ClientProfiles = append(w.cfg.ClientProfiles, c)
+		}
+	}
 
 	if w.cfg.Client.Enabled {
 		w.cfg.Mode = "client"
@@ -1794,6 +2205,12 @@ func (w *WireGuard) UpdateClientConfig(q wgClientConfigReq) (M, error) {
 }
 
 func (w *WireGuard) DeleteClientConfig() (M, error) {
+	w.mu.Lock()
+	activeID := w.cfg.ActiveClientID
+	w.mu.Unlock()
+	if activeID != "" {
+		return w.DeleteClientProfile(activeID)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.active && w.activeMode == "client" {

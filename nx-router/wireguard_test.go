@@ -246,3 +246,99 @@ func TestWireGuardFirewallRuleAndHTTPAPI(t *testing.T) {
 		t.Fatalf("POST /api/wireguard/server/peers = %d (%s)", rec2.Code, rec2.Body.String())
 	}
 }
+
+func TestWireGuardMultiClientProfilesAndAntiLeak(t *testing.T) {
+	sh := &wgMockShell{}
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := NewWireGuard(sh, st, dir)
+	w.eng = &ddnsFakeWGEngine{}
+
+	priv1, _, _ := wgGenerateKeyPair()
+	_, pub1, _ := wgGenerateKeyPair()
+	priv2, _, _ := wgGenerateKeyPair()
+	_, pub2, _ := wgGenerateKeyPair()
+
+	// Perfil 1: IPv4-only com DNS 10.64.0.1 -> deve ativar Anti-IPv6 Leak e Anti-DNS Leak por padrao
+	confV4Only := "[Interface]\nPrivateKey = " + priv1 + "\nAddress = 10.64.0.2/32\nDNS = 10.64.0.1\n\n[Peer]\nPublicKey = " + pub1 + "\nEndpoint = 198.51.100.10:51820\nAllowedIPs = 0.0.0.0/0\n"
+	n1, connTrue, ksTrue := "Mullvad V4", true, true
+	res1, err := w.AddClientProfile(wgClientConfigReq{
+		Name:       &n1,
+		Conf:       &confV4Only,
+		Connect:    &connTrue,
+		KillSwitch: &ksTrue,
+	})
+	if err != nil {
+		t.Fatalf("AddClientProfile 1 erro: %v", err)
+	}
+	id1 := res1["profile_id"].(string)
+	joined := strings.Join(sh.cmds, "\n")
+	if !strings.Contains(joined, "NX_WG_V6LEAK") || !strings.Contains(joined, "NX_WG_V6DNS") {
+		t.Fatalf("esperava regras anti-IPv6 leak para perfil IPv4-only, obtido:\n%s", joined)
+	}
+	if !strings.Contains(joined, "NX_WG_DNS") || !strings.Contains(joined, "10.64.0.1:53") {
+		t.Fatalf("esperava DNAT anti-DNS leak para 10.64.0.1:53, obtido:\n%s", joined)
+	}
+	if !strings.Contains(joined, "NX_WG_KS") {
+		t.Fatalf("esperava regra Kill-Switch NX_WG_KS, obtido:\n%s", joined)
+	}
+
+	// Perfil 2: Dual-stack (IPv4 + IPv6) salvo sem desconectar perfil 1
+	confDual := "[Interface]\nPrivateKey = " + priv2 + "\nAddress = 10.66.66.2/32, fd42:62:62::2/128\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = " + pub2 + "\nEndpoint = 198.51.100.20:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n"
+	n2 := "Casa Dual"
+	res2, err := w.AddClientProfile(wgClientConfigReq{Name: &n2, Conf: &confDual})
+	if err != nil {
+		t.Fatalf("AddClientProfile 2 erro: %v", err)
+	}
+	id2 := res2["profile_id"].(string)
+	profs := res2["client_profiles"].([]M)
+	if len(profs) != 2 {
+		t.Fatalf("esperava 2 perfis cliente salvos, obtido %d", len(profs))
+	}
+
+	// Troca em 1 clique para o perfil 2 (dual-stack: NAO deve aplicar NX_WG_V6LEAK)
+	sh.cmds = nil
+	resSw, err := w.ConnectClientProfile(id2)
+	if err != nil {
+		t.Fatalf("ConnectClientProfile 2 erro: %v", err)
+	}
+	if resSw["active_client_id"] != id2 {
+		t.Fatalf("active_client_id = %v, esperado %s", resSw["active_client_id"], id2)
+	}
+	swCmd := sh.cmds[len(sh.cmds)-1]
+	if strings.Contains(swCmd, "NX_WG_V6LEAK") {
+		t.Fatalf("perfil dual-stack nao deveria aplicar NX_WG_V6LEAK:\n%s", swCmd)
+	}
+
+	// Desconectar mantem ambos os perfis salvos e limpa regras
+	resDisc, err := w.DisconnectClient()
+	if err != nil {
+		t.Fatalf("DisconnectClient erro: %v", err)
+	}
+	if resDisc["active"].(bool) {
+		t.Fatalf("esperava active=false apos DisconnectClient")
+	}
+	if len(resDisc["client_profiles"].([]M)) != 2 {
+		t.Fatalf("desconectar nao pode apagar perfis salvos")
+	}
+
+	// Remover perfil 1 preserva perfil 2
+	resDel, err := w.DeleteClientProfile(id1)
+	if err != nil {
+		t.Fatalf("DeleteClientProfile erro: %v", err)
+	}
+	if len(resDel["client_profiles"].([]M)) != 1 {
+		t.Fatalf("esperava 1 perfil restante apos remocao")
+	}
+
+	// Recarrega do disco e verifica persistencia
+	w2 := NewWireGuard(sh, st, dir)
+	w2.eng = &ddnsFakeWGEngine{}
+	st2 := w2.Status()
+	if len(st2["client_profiles"].([]M)) != 1 {
+		t.Fatalf("perfil cliente nao persistiu em wireguard.json")
+	}
+}
