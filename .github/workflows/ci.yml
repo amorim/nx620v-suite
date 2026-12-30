@@ -29,13 +29,15 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # Em PR de fork, o branch so existe no repositorio de origem.
+          SRC_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         run: |
           set -euo pipefail
           rm -rf ./* .[!.]* ..?* 2>/dev/null || true
           AUTH_HEADER=$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)
           git -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" \
             clone --depth 1 --branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
-            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" .
+            "${GITHUB_SERVER_URL}/${SRC_REPO}.git" .
 
       - uses: actions/setup-node@v4
         with:
@@ -60,13 +62,15 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # Em PR de fork, o branch so existe no repositorio de origem.
+          SRC_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         run: |
           set -euo pipefail
           rm -rf ./* .[!.]* ..?* 2>/dev/null || true
           AUTH_HEADER=$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)
           git -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" \
             clone --depth 1 --branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
-            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" .
+            "${GITHUB_SERVER_URL}/${SRC_REPO}.git" .
 
       - uses: actions/setup-go@v5
         with:
@@ -106,13 +110,15 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # Em PR de fork, o branch so existe no repositorio de origem.
+          SRC_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         run: |
           set -euo pipefail
           rm -rf ./* .[!.]* ..?* 2>/dev/null || true
           AUTH_HEADER=$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)
           git -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" \
             clone --depth 1 --branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
-            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" .
+            "${GITHUB_SERVER_URL}/${SRC_REPO}.git" .
 
       - uses: actions/setup-go@v5
         with:
@@ -140,13 +146,15 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # Em PR de fork, o branch so existe no repositorio de origem.
+          SRC_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         run: |
           set -euo pipefail
           rm -rf ./* .[!.]* ..?* 2>/dev/null || true
           AUTH_HEADER=$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)
           git -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" \
             clone --depth 1 --branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
-            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" .
+            "${GITHUB_SERVER_URL}/${SRC_REPO}.git" .
 
       - uses: actions/setup-java@v4
         with:
