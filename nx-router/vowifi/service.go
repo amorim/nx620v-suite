@@ -28,8 +28,8 @@ type M = map[string]any
 const (
 	pkgVersion = "0.2.0"
 	pkgTag     = "nx620v-phone-v" + pkgVersion
-	phoneSHA   = "29ce95e19c747f1716d90cbf71b48e4121b1d39549be26192a2eb147666f25d4"
-	wifiSHA    = "38b08ded112be582ce20121900e54bef6136406da14db9735b82c588ebe61115"
+	phoneSHA   = "47976549df0e295c77507aeed0771d4d009e8401badc82638d80133e15c154d0"
+	wifiSHA    = "859482284c3535aea68dfbd9ce60f86d41d2f3260ad0c3667b03aa05868d330f"
 	SourceURL  = "https://github.com/diogosilvan/mdd-sim-gateway"
 )
 
