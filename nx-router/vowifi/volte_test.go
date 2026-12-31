@@ -21,10 +21,7 @@ func programs(t *testing.T, s *Service) []string {
 
 func TestVolteMode(t *testing.T) {
 	s, chip, _ := newTest(t, false)
-	serve(t, s, pack(t, nil))
-	if e := install(t, s); e != "" {
-		t.Fatal(e)
-	}
+	setup(t, s)
 	ims := func() bool { v, _ := chip.getIMS(); return v }
 	marked := func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.cfg.IMSVolte }
 	if _, err := s.Configure(t.Context(), "pt", on(true)); err != nil {
@@ -57,10 +54,7 @@ func TestVolteMode(t *testing.T) {
 func TestVolteKeepsUserIMS(t *testing.T) {
 	s, chip, _ := newTest(t, false)
 	chip.ims = true
-	serve(t, s, pack(t, nil))
-	if e := install(t, s); e != "" {
-		t.Fatal(e)
-	}
+	setup(t, s)
 	yes, volte := true, viaVolte
 	if _, err := s.Configure(t.Context(), "pt", Options{Enabled: &yes, IMSOff: &yes}); err != nil {
 		t.Fatal(err)
@@ -93,10 +87,7 @@ func TestVolteLeftovers(t *testing.T) {
 
 func TestVolteMissing(t *testing.T) {
 	s, _, _ := newTest(t, false)
-	serve(t, s, pack(t, nil))
-	if e := install(t, s); e != "" {
-		t.Fatal(e)
-	}
+	setup(t, s)
 	if err := os.Remove(s.bin(volteBin)); err != nil {
 		t.Fatal(err)
 	}

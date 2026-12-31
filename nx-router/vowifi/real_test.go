@@ -30,10 +30,7 @@ func TestRealPrograms(t *testing.T) {
 		p, _ := filepath.Glob(filepath.Join(dir, filepath.Base(name)+"*"))
 		return exec.Command(p[0], args...)
 	}
-	serve(t, s, pack(t, nil))
-	if e := install(t, s); e != "" {
-		t.Fatal(e)
-	}
+	setup(t, s)
 	if _, err := s.Configure(t.Context(), "pt", on(true)); err != nil {
 		t.Fatal(err)
 	}

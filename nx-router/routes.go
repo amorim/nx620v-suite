@@ -1338,14 +1338,17 @@ func (s *Server) routes(mux *http.ServeMux) {
 		io.WriteString(w, s.vw.License())
 	}))
 	at("POST /api/vowifi/install", func(r *http.Request) (any, error) {
-		var q struct{ Accept bool }
+		var q struct {
+			Accept bool
+			Part   string
+		}
 		if err := decode(r, &q, "accept"); err != nil {
 			return nil, err
 		}
 		if err := vwPIN(r); err != nil {
 			return nil, err
 		}
-		return vwErr(s.vw.Install(r.Context(), vwLang(r), q.Accept))
+		return vwErr(s.vw.Install(r.Context(), vwLang(r), or(q.Part, vowifi.PartPhone), q.Accept))
 	})
 	at("POST /api/vowifi/config", func(r *http.Request) (any, error) {
 		var q vowifi.Options
@@ -1364,7 +1367,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		return vwErr(s.vw.Remove(r.Context(), vwLang(r), purge))
+		return vwErr(s.vw.Remove(r.Context(), vwLang(r), or(r.URL.Query().Get("part"), vowifi.PartPhone), purge))
 	})
 
 	// Gravacoes

@@ -16,10 +16,7 @@ const chipA, chipB = "981011325476981032F4", "981011325476981042F5"
 func started(t *testing.T) (*Service, *sim) {
 	t.Helper()
 	s, chip, _ := newTest(t, false)
-	serve(t, s, pack(t, nil))
-	if e := install(t, s); e != "" {
-		t.Fatal(e)
-	}
+	setup(t, s)
 	s.mu.Lock()
 	s.cfg.Profiles = nil
 	s.mu.Unlock()

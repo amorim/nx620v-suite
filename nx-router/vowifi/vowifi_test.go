@@ -146,11 +146,13 @@ func newTest(t *testing.T, crash bool) (*Service, *sim, context.CancelFunc) {
 	return s, chip, cancel
 }
 
-func pack(t *testing.T, change func(map[string]string)) []byte {
+func pack(t *testing.T, p *pkg, change func(map[string]string)) []byte {
 	t.Helper()
 	files := map[string]string{}
-	for n := range allowed {
-		files[n] = "conteudo de " + n
+	for _, l := range []map[string]int64{p.programs, texts} {
+		for n := range l {
+			files[n] = "conteudo de " + n + " " + p.part
+		}
 	}
 	if change != nil {
 		change(files)
@@ -167,12 +169,12 @@ func pack(t *testing.T, change func(map[string]string)) []byte {
 	return b.Bytes()
 }
 
-func serve(t *testing.T, s *Service, b []byte) {
+func serve(t *testing.T, p *pkg, b []byte) {
 	t.Helper()
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b) }))
 	t.Cleanup(h.Close)
 	sum := sha256.Sum256(b)
-	s.url, s.sum = h.URL, hex.EncodeToString(sum[:])
+	p.url, p.sum = h.URL, hex.EncodeToString(sum[:])
 }
 
 func wait(t *testing.T, what string, ok func() bool) {
@@ -186,9 +188,23 @@ func wait(t *testing.T, what string, ok func() bool) {
 	t.Fatal("nao aconteceu: ", what)
 }
 
-func install(t *testing.T, s *Service) string {
+// setup instala os dois pacotes e deixa a linha no VoWiFi.
+func setup(t *testing.T, s *Service) {
 	t.Helper()
-	if _, err := s.Install(t.Context(), "pt", true); err != nil {
+	for _, p := range s.pkgs {
+		serve(t, p, pack(t, p, nil))
+	}
+	if e := install(t, s, PartWifi); e != "" {
+		t.Fatal(e)
+	}
+	if _, err := s.Configure(t.Context(), "pt", via(viaWifi)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func install(t *testing.T, s *Service, part string) string {
+	t.Helper()
+	if _, err := s.Install(t.Context(), "pt", part, true); err != nil {
 		t.Fatal(err)
 	}
 	wait(t, "fim da instalacao", func() bool { return s.Status(t.Context(), "pt")["installing"] == false })
@@ -201,35 +217,37 @@ func on(v bool) Options { return Options{Enabled: &v} }
 
 func TestInstallRefusesBadPackages(t *testing.T) {
 	s, _, _ := newTest(t, false)
-	if _, err := s.Install(t.Context(), "pt", false); err == nil {
+	base := s.pkgs[0]
+	if _, err := s.Install(t.Context(), "pt", PartPhone, false); err == nil {
 		t.Fatal("instalou sem aceite")
 	}
 	if _, err := s.Configure(t.Context(), "pt", on(true)); err == nil {
 		t.Fatal("ligou sem instalar")
 	}
-	good := pack(t, nil)
-	serve(t, s, good)
-	s.sum = strings.Repeat("0", 64)
-	if e := install(t, s); !strings.Contains(e, "SHA-256") || s.installed() != "" {
+	good := pack(t, base, nil)
+	serve(t, base, good)
+	base.sum = strings.Repeat("0", 64)
+	if e := install(t, s, PartPhone); !strings.Contains(e, "SHA-256") || s.installed() != "" {
 		t.Fatal(e)
 	}
 	for name, change := range map[string]func(map[string]string){
-		"fora da pasta": func(f map[string]string) { f["../x"] = "x" },
-		"arquivo extra": func(f map[string]string) { f["extra"] = "x" },
-		"falta licenca": func(f map[string]string) { delete(f, "SOURCE.txt") },
+		"fora da pasta":   func(f map[string]string) { f["../x"] = "x" },
+		"arquivo extra":   func(f map[string]string) { f["extra"] = "x" },
+		"do outro pacote": func(f map[string]string) { f[engineBin] = "x" },
+		"falta licenca":   func(f map[string]string) { delete(f, "SOURCE.txt") },
 	} {
-		serve(t, s, pack(t, change))
-		if e := install(t, s); e == "" || s.installed() != "" {
+		serve(t, base, pack(t, base, change))
+		if e := install(t, s, PartPhone); e == "" || s.installed() != "" {
 			t.Fatal(name, e)
 		}
 	}
-	serve(t, s, good)
-	if e := install(t, s); e != "" || s.installed() != s.ver {
+	serve(t, base, good)
+	if e := install(t, s, PartPhone); e != "" || s.installed() != s.ver {
 		t.Fatal(e)
 	}
-	serve(t, s, good[:len(good)/2]) // download cortado: o que estava instalado continua
-	s.sum = hex.EncodeToString(make([]byte, 32))
-	if e := install(t, s); e == "" || s.installed() != s.ver {
+	serve(t, base, good[:len(good)/2]) // download cortado: o que estava instalado continua
+	base.sum = hex.EncodeToString(make([]byte, 32))
+	if e := install(t, s, PartPhone); e == "" || s.installed() != s.ver {
 		t.Fatal(e)
 	}
 	left, _ := os.ReadDir(s.dir)
@@ -240,10 +258,7 @@ func TestInstallRefusesBadPackages(t *testing.T) {
 
 func TestLineLifecycle(t *testing.T) {
 	s, chip, cancel := newTest(t, false)
-	serve(t, s, pack(t, nil))
-	if e := install(t, s); e != "" {
-		t.Fatal(e)
-	}
+	setup(t, s)
 	if line(t, s)["state"] != "off" || s.stop != nil {
 		t.Fatal("ligou sem o usuario pedir")
 	}
@@ -310,10 +325,7 @@ func TestLineLifecycle(t *testing.T) {
 
 func TestCrashWaitsLonger(t *testing.T) {
 	s, chip, _ := newTest(t, true)
-	serve(t, s, pack(t, nil))
-	if e := install(t, s); e != "" {
-		t.Fatal(e)
-	}
+	setup(t, s)
 	if _, err := s.Configure(t.Context(), "pt", on(true)); err != nil {
 		t.Fatal(err)
 	}
@@ -328,13 +340,13 @@ func TestCrashWaitsLonger(t *testing.T) {
 	if m, err := s.SMS(false, 10); err != nil || len(m) != 2 || m[0]["text"] != "dois" {
 		t.Fatal(m, err)
 	}
-	if _, err := s.Remove(t.Context(), "pt", false); err != nil || s.installed() != "" || s.stop != nil {
+	if _, err := s.Remove(t.Context(), "pt", PartPhone, false); err != nil || s.installed() != "" || s.stop != nil {
 		t.Fatal(err)
 	}
 	if m, _ := s.SMS(false, 10); len(m) != 2 {
 		t.Fatal("remover apagou os SMS")
 	}
-	if _, err := s.Remove(t.Context(), "pt", true); err != nil {
+	if _, err := s.Remove(t.Context(), "pt", PartPhone, true); err != nil {
 		t.Fatal(err)
 	}
 	if m, _ := s.SMS(false, 10); len(m) != 0 {

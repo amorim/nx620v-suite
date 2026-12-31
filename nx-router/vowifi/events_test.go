@@ -72,10 +72,7 @@ func TestJournal(t *testing.T) {
 
 func TestSettings(t *testing.T) {
 	s, _, _ := newTest(t, false)
-	serve(t, s, pack(t, nil))
-	if e := install(t, s); e != "" {
-		t.Fatal(e)
-	}
+	setup(t, s)
 	str, num := func(v string) *string { return &v }, func(v int) *int { return &v }
 	before := s.cfg
 	for name, q := range map[string]Options{"usuario": {User: str("a b")}, "senha curta": {Password: str("curta")}, "senha com aspas": {Password: str(`abcdefghijkl"m`)},

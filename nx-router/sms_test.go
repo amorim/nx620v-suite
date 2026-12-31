@@ -108,6 +108,20 @@ func TestSMSBoxAndSend(t *testing.T) {
 	r.down = true
 	check("modem fora", "error", "ok", 2)
 	r.down = false
+	if c, o := send("auto"); c != 200 || o["via"] != "modem" || o["note"] != "" {
+		t.Fatal("no VoLTE, o modem e o caminho normal: ", c, o)
+	}
+	if err := os.Mkdir(filepath.Join(wifi, "wifi"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"mdd-vowifi", "mdd-aka-at"} {
+		if err := os.WriteFile(filepath.Join(wifi, "wifi", p), nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c, o := do("POST", "/api/vowifi/config", `{"mode":"vowifi"}`); c != 200 || o["mode"] != "vowifi" {
+		t.Fatal(c, o)
+	}
 	if c, o := send("auto"); c != 200 || o["via"] != "modem" || o["note"] != "unavailable" {
 		t.Fatal("linha parada: ", c, o)
 	}

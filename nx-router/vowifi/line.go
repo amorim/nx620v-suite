@@ -51,6 +51,8 @@ func (s *Service) supervise(ctx context.Context) {
 					err = s.session(ctx, id, true)
 				}
 				s.volteEnd()
+			case !s.wifiReady():
+				err = fault("wifi_missing")
 			default:
 				s.volteEnd() // sobra de uma sessao por VoLTE interrompida: os dois nunca ficam registrados juntos
 				if err = s.waitServer(ctx, id.epdg()); err == nil {

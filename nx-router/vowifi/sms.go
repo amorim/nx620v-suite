@@ -33,11 +33,12 @@ var (
 
 // SMSStored diz se ha algo do VoWiFi para mostrar na caixa de SMS.
 func (s *Service) SMSStored() bool {
-	if s.installed() != "" {
-		return true
+	for _, n := range []string{"sms.jsonl", "sent.jsonl"} {
+		if _, err := os.Stat(filepath.Join(s.dir, n)); err == nil {
+			return true
+		}
 	}
-	_, err := os.Stat(filepath.Join(s.dir, "sms.jsonl"))
-	return err == nil
+	return s.wifiReady()
 }
 
 // SMS devolve as mensagens recebidas ou enviadas, da mais nova para a mais antiga.

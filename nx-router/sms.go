@@ -143,7 +143,7 @@ func (s *Server) sendSMS(ctx context.Context, via, number, text, lang string, wi
 		return nil, badRequest(t("Escreva uma mensagem de até 1500 caracteres.", "Write a message of up to 1500 characters."))
 	}
 	note := ""
-	if via != "modem" && s.vw.SMSStored() {
+	if via != "modem" && s.vw.WifiMode() {
 		to, ok := s.vw.SMSNumber(number)
 		ready, trusted := s.vw.SMSReady(ctx)
 		switch {
@@ -171,7 +171,7 @@ func (s *Server) sendSMS(ctx context.Context, via, number, text, lang string, wi
 			note = "doubt"
 		}
 	} else if via == "vowifi" {
-		return nil, badRequest(t("O VoWiFi não está instalado.", "VoWiFi is not installed."))
+		return nil, badRequest(t("Para enviar pelo VoWiFi, escolha esse caminho na aba Telefone.", "To send over VoWiFi, choose that path in the Phone tab."))
 	}
 	raw, err := s.modem.smsSend(number, text)
 	if err != nil {

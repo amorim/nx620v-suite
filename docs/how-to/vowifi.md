@@ -1,17 +1,17 @@
-# Sua linha no celular: VoWiFi e VoLTE / Your line on a phone: VoWiFi and VoLTE
+# Sua linha no celular: VoLTE e VoWiFi / Your line on a phone: VoLTE and VoWiFi
 
 > **Não serve para emergências.** Números como 190, 192 e 193 são recusados. Tenha sempre outro telefone à mão.
 
 ## Português
 
-A aba **Telefone** registra a linha do seu chip na operadora, por VoWiFi ou VoLTE, e a entrega como um ramal SIP. Você liga e atende por um aplicativo comum, como o Linphone, com o celular no Wi-Fi do roteador.
+A aba **Telefone** registra a linha do seu chip na operadora, por VoLTE ou VoWiFi, e a entrega como um ramal SIP. Você liga e atende por um aplicativo comum, como o Linphone, com o celular no Wi-Fi do roteador.
 
-É um recurso **experimental**, sem vínculo com a operadora. Só foi testado com a Vivo.
+É um recurso **experimental**, sem vínculo com a operadora. Foi testado em poucas redes do Brasil.
 
 ### Usar
 
 1. Defina um PIN em **Config.** Sem ele, a aba não deixa instalar nem ligar a linha.
-2. Na aba **Telefone**, leia os avisos, aceite a licença e toque em **Baixar e instalar**.
+2. Na aba **Telefone**, leia os avisos, aceite a licença e toque em **Baixar e instalar**. Vêm o ramal e o VoLTE; o VoWiFi é opcional e instalado à parte.
 3. Ative **Linha ligada**, autorize o perfil do chip e espere o estado **Registrada**.
 4. Em **Conta para o telefone**, toque em **Mostrar** e copie os dados para o aplicativo SIP.
 5. No aplicativo, use UDP, sem criptografia de mídia, e ponha o G.722 no topo dos codecs.
@@ -19,7 +19,7 @@ A aba **Telefone** registra a linha do seu chip na operadora, por VoWiFi ou VoLT
 ### Bom saber
 
 - **Custo:** as chamadas saem pela sua linha, conforme o seu plano. Quem tiver a senha do ramal pode ligar.
-- **SMS:** com a linha ligada, eles podem chegar por VoWiFi. A aba **Comms** e o bot do Telegram mostram os dois caminhos juntos.
+- **SMS:** no VoLTE, ficam com o modem. No VoWiFi, podem chegar por ele. A aba **Comms** e o bot do Telegram mostram os dois caminhos juntos.
 - **Uma chamada por vez**, e só para números brasileiros comuns: nada de 0800, 0900 ou internacional.
 - **Rede:** o ramal só atende na rede de casa. A voz entre o celular e o roteador não é criptografada.
 - **Tela apagada:** no Android, permita que o aplicativo rode em segundo plano. No iPhone, ele só toca enquanto estiver aberto.
@@ -35,20 +35,22 @@ A aba **Telefone** registra a linha do seu chip na operadora, por VoWiFi ou VoLT
 - **Registro:** o que aconteceu com a linha, os telefones, os SMS e o chip, com filtro, detalhes técnicos e botão para baixar. Fica só na memória e recomeça com o painel.
 - **O telefone não conecta?** Veja o filtro **Telefones**: senha errada aparece ali. Se nada aparecer, o celular não está chegando ao roteador.
 
-### VoWiFi ou VoLTE
+### VoLTE ou VoWiFi
 
-Em **Caminho das chamadas**, escolha por onde a linha sai. O aplicativo do celular não muda: mesmo servidor, usuário e senha.
+**O VoLTE é o recomendado**, e o VoWiFi é a reserva, para quando o modem não registrar ou faltar sinal. Para tê-lo, toque em **Instalar o VoWiFi** e depois escolha-o em **Caminho das chamadas**. O aplicativo do celular não muda: mesmo servidor, usuário e senha.
 
-| | VoWiFi | VoLTE (experimental) |
+| | VoLTE (recomendado) | VoWiFi (reserva) |
 |---|---|---|
-| Caminho | internet, por um túnel com a operadora | rede móvel, pelo próprio modem |
-| Precisa de | internet, por qualquer meio | sinal, e a operadora aceitar o modem |
-| SMS | recebe e envia | ficam com o modem |
+| Caminho | rede móvel, pelo próprio modem | internet, por um túnel com a operadora |
+| Precisa de | sinal, e a operadora aceitar o modem | internet, e a operadora oferecer VoWiFi à linha |
+| SMS | ficam com o modem | recebe e envia |
+| Instalação | vem com o ramal | opcional, à parte |
 
 - **Só um por vez**, para a operadora não dividir as chamadas.
 - **No VoLTE**, o painel liga o IMS do modem enquanto a linha estiver ativa e depois o devolve ao que era. Se faltar energia, ele faz isso quando abrir de novo.
 - **Um telefone na porta analógica** pode tocar junto no VoLTE.
-- **Estado do VoLTE:** uma chamada feita e uma recebida funcionaram com um telefone Android, na Vivo. Uso por várias horas ainda não foi testado.
+- **Estado do VoLTE:** chamadas funcionaram com um telefone Android na Vivo e na rede 724-77; na 724-02, o modem não registrou. Uso por várias horas ainda não foi testado.
+- **Estado do VoWiFi:** funcionou na Vivo; a rede 724-77 recusou a linha.
 - **A troca não é automática:** se um caminho falhar, escolha o outro.
 
 ### VoLTE do modem e telefone analógico
@@ -66,7 +68,7 @@ A aba **Comms** junta os SMS do modem e do VoWiFi e mostra por onde cada um cheg
 
 Para enviar, escolha o caminho:
 
-- **Automático:** usa o VoWiFi se a linha estiver registrada e o destino for um celular do Brasil. Se não der, e nada tiver saído, usa o modem.
+- **Automático:** usa o VoWiFi se a linha estiver registrada por ele e o destino for um celular do Brasil. Se não der, e nada tiver saído, usa o modem.
 - **Modem** ou **VoWiFi:** usa só o caminho escolhido.
 
 A operadora pode aceitar um SMS e recusá-lo segundos depois. A caixa de saída mostra **Entregue** ou **Não entregue** quando esse aviso chega. Depois de uma recusa, o automático usa o modem até um SMS por VoWiFi ser entregue.
@@ -75,20 +77,20 @@ Se a operadora não confirmar um envio por VoWiFi, o painel avisa e **não reenv
 
 ### Remover
 
-Toque em **Remover**. Os programas são apagados; os SMS recebidos só saem se você marcar a opção.
+**Remover o VoWiFi** apaga só a reserva; escolha o VoLTE antes. **Remover**, no fim da página, desliga a linha e apaga tudo; os SMS recebidos só saem se você marcar a opção.
 
 ## English
 
 > **Not for emergencies.** Numbers such as 190, 192 and 193 are refused. Always keep another phone at hand.
 
-The **Phone** tab registers your SIM's line with the carrier, over VoWiFi or VoLTE, and offers it as a SIP extension. You make and answer calls from an ordinary app such as Linphone, with the phone on the router's Wi-Fi.
+The **Phone** tab registers your SIM's line with the carrier, over VoLTE or VoWiFi, and offers it as a SIP extension. You make and answer calls from an ordinary app such as Linphone, with the phone on the router's Wi-Fi.
 
-It is **experimental** and not affiliated with the carrier. It has only been tested with Vivo, in Brazil.
+It is **experimental** and not affiliated with the carrier. It has been tested on few networks, in Brazil.
 
 ### Using it
 
 1. Set a PIN in **Settings**. Without one, the tab will not install the component or turn the line on.
-2. In the **Phone** tab, read the notices, accept the license and tap **Download and install**.
+2. In the **Phone** tab, read the notices, accept the license and tap **Download and install**. It brings the extension and VoLTE; VoWiFi is optional and installed separately.
 3. Turn **Line on**, allow the SIM profile and wait for the **Registered** state.
 4. In **Phone account**, tap **Show** and copy the details into the SIP app.
 5. In the app, use UDP, no media encryption, and put G.722 first in the codec list.
@@ -96,7 +98,7 @@ It is **experimental** and not affiliated with the carrier. It has only been tes
 ### Good to know
 
 - **Cost:** calls go through your line, according to your plan. Anyone with the extension password can call.
-- **SMS:** while the line is on, they may arrive over VoWiFi. The **Comms** tab and the Telegram bot show both paths together.
+- **SMS:** with VoLTE, they stay with the modem. With VoWiFi, they may arrive over it. The **Comms** tab and the Telegram bot show both paths together.
 - **One call at a time**, and only to ordinary Brazilian numbers: no toll-free, premium or international numbers.
 - **Network:** the extension only works on the home network. Voice between the phone and the router is not encrypted.
 - **Screen off:** on Android, let the app run in the background. On iPhone, it rings only while open.
@@ -112,20 +114,22 @@ It is **experimental** and not affiliated with the carrier. It has only been tes
 - **Log:** what happened to the line, phones, SMS and SIM, with filters, technical details and a download button. It stays in memory only and starts over with the panel.
 - **Phone will not connect?** Check the **Phones** filter: a wrong password shows up there. If nothing does, the phone is not reaching the router.
 
-### VoWiFi or VoLTE
+### VoLTE or VoWiFi
 
-Under **Path for the calls**, choose how the line goes out. The phone app stays the same: same server, user and password.
+**VoLTE is the recommended path**, and VoWiFi is the backup, for when the modem does not register or there is no signal. To have it, tap **Install VoWiFi** and then choose it under **Path for the calls**. The phone app stays the same: same server, user and password.
 
-| | VoWiFi | VoLTE (experimental) |
+| | VoLTE (recommended) | VoWiFi (backup) |
 |---|---|---|
-| Path | internet, through a tunnel to the carrier | mobile network, through the modem itself |
-| Needs | any internet connection | signal, and a carrier that accepts the modem |
-| SMS | receives and sends | stay with the modem |
+| Path | mobile network, through the modem itself | internet, through a tunnel to the carrier |
+| Needs | signal, and a carrier that accepts the modem | internet, and a carrier that offers VoWiFi for the line |
+| SMS | stay with the modem | receives and sends |
+| Installation | comes with the extension | optional, separate |
 
 - **Only one at a time**, so the carrier does not split the calls.
 - **With VoLTE**, the panel turns the modem's IMS on while the line is active and then puts it back. After a power cut, it does so when it runs again.
 - **A phone on the analog port** may ring too with VoLTE.
-- **State of VoLTE:** one outgoing and one incoming call worked with an Android phone, on Vivo. Use for several hours has not been tested.
+- **State of VoLTE:** calls worked with an Android phone on Vivo and on network 724-77; on 724-02 the modem did not register. Use for several hours has not been tested.
+- **State of VoWiFi:** it worked on Vivo; network 724-77 refused the line.
 - **There is no automatic switch:** if one path fails, choose the other.
 
 ### Modem VoLTE and the analog phone
@@ -143,7 +147,7 @@ The **Comms** tab joins the modem and VoWiFi SMS and shows how each one arrived.
 
 To send, choose the path:
 
-- **Automatic:** uses VoWiFi if the line is registered and the number is a Brazilian mobile. If that is not possible, and nothing went out, it uses the modem.
+- **Automatic:** uses VoWiFi if the line is registered over it and the number is a Brazilian mobile. If that is not possible, and nothing went out, it uses the modem.
 - **Modem** or **VoWiFi:** uses only the chosen path.
 
 The carrier may accept an SMS and refuse it seconds later. The outbox shows **Delivered** or **Not delivered** when that report arrives. After a refusal, automatic uses the modem until an SMS over VoWiFi is delivered.
@@ -152,4 +156,4 @@ If the carrier does not confirm an SMS over VoWiFi, the panel tells you and **do
 
 ### Removing it
 
-Tap **Remove**. The programs are deleted; received SMS go too only if you tick the option.
+**Remove VoWiFi** deletes only the backup; choose VoLTE first. **Remove**, at the end of the page, turns the line off and deletes everything; received SMS go too only if you tick the option.

@@ -23,13 +23,36 @@ import (
 
 type M = map[string]any
 
-// Pacote que esta versao do painel aceita. Trocar os tres juntos.
+// Pacotes que esta versao do painel aceita, sempre da mesma versao: o basico, com VoLTE e o ramal, e o VoWiFi, opcional.
+// Trocar a versao e os dois SHA-256 juntos.
 const (
-	pkgVersion = "0.1.0"
-	pkgURL     = "https://github.com/diogosilvan/mdd-sim-gateway/releases/download/nx620v-vowifi-v" + pkgVersion + "/nx620v-vowifi-" + pkgVersion + "-arm64.tar.gz"
-	pkgSHA256  = "60d7d4a8cc2bddb9bb36120277181d63917822afdda720a2578f99deb9ae7b54"
+	pkgVersion = "0.2.0"
+	pkgTag     = "nx620v-phone-v" + pkgVersion
+	phoneSHA   = "29ce95e19c747f1716d90cbf71b48e4121b1d39549be26192a2eb147666f25d4"
+	wifiSHA    = "38b08ded112be582ce20121900e54bef6136406da14db9735b82c588ebe61115"
 	SourceURL  = "https://github.com/diogosilvan/mdd-sim-gateway"
 )
+
+const (
+	PartPhone = "phone"
+	PartWifi  = "vowifi"
+)
+
+// pkg e um dos downloads. Cada um fica na propria pasta e e trocado por inteiro.
+type pkg struct {
+	part, dir, url, sum string
+	programs            map[string]int64 // tamanho maximo de cada um
+}
+
+func packages() []*pkg {
+	url := func(name string) string {
+		return SourceURL + "/releases/download/" + pkgTag + "/nx620v-" + name + "-" + pkgVersion + "-arm64.tar.gz"
+	}
+	return []*pkg{
+		{PartPhone, "bin", url(PartPhone), phoneSHA, map[string]int64{phoneBin: 24 << 20, volteBin: 24 << 20}},
+		{PartWifi, "wifi", url(PartWifi), wifiSHA, map[string]int64{engineBin: 48 << 20, bridgeBin: 24 << 20}},
+	}
+}
 
 const (
 	engineAddr  = "127.0.0.1:39001"
@@ -67,7 +90,7 @@ type Config struct {
 	AreaCode string              `json:"area_code"`
 	Port     int                 `json:"port,omitempty"`             // 0: a porta padrao
 	MaxCall  int                 `json:"max_call_minutes,omitempty"` // 0: 120 minutos
-	Mode     string              `json:"mode,omitempty"`             // vazio: VoWiFi
+	Mode     string              `json:"mode,omitempty"`             // vazio: VoLTE
 	IMSVolte bool                `json:"ims_volte,omitempty"`        // a linha por VoLTE ligou o IMS e o painel precisa desligar
 	IMSOff   bool                `json:"ims_off,omitempty"`          // desligar o VoLTE do modem enquanto a linha estiver registrada
 	IMSSaved bool                `json:"ims_saved,omitempty"`        // o painel desligou o VoLTE e precisa devolver
@@ -83,10 +106,10 @@ func (c Config) port() int {
 }
 
 func (c Config) mode() string {
-	if c.Mode == viaVolte {
-		return viaVolte
+	if c.Mode == viaWifi {
+		return viaWifi
 	}
-	return viaWifi
+	return viaVolte
 }
 
 func (c Config) maxCall() int {
@@ -113,7 +136,8 @@ type Service struct {
 	mu                sync.Mutex
 	d                 Deps
 	cfgPath, dir, run string // configuracao, componente e arquivos temporarios (RAM)
-	url, sum, ver     string
+	ver               string
+	pkgs              []*pkg
 	t                 timing
 	command           func(name string, args ...string) *exec.Cmd
 	cfg               Config
@@ -145,7 +169,7 @@ type Service struct {
 // New le a configuracao; nada roda ate Start. dir e a pasta do painel.
 func New(dir string, d Deps) *Service {
 	s := &Service{d: d, cfgPath: filepath.Join(dir, "vowifi.json"), dir: filepath.Join(filepath.Dir(dir), "nx-vowifi"), run: filepath.Join(os.TempDir(), "nx-vowifi"),
-		url: pkgURL, sum: pkgSHA256, ver: pkgVersion, t: normal, command: exec.Command, lookup: hostExists, kick: make(chan struct{}, 1), phase: "off",
+		pkgs: packages(), ver: pkgVersion, t: normal, command: exec.Command, lookup: hostExists, kick: make(chan struct{}, 1), phase: "off",
 		cfg: Config{User: "casa"}, api: &http.Client{Timeout: 3 * time.Second}}
 	b, err := os.ReadFile(s.cfgPath)
 	if err == nil {
@@ -189,17 +213,43 @@ func writeFile(path string, b []byte, perm os.FileMode) error {
 	return err
 }
 
-func (s *Service) bin(name string) string { return filepath.Join(s.dir, "bin", name) }
-
-// volteReady: pacotes antigos nao trazem o programa de VoLTE.
-func (s *Service) volteReady() bool {
-	st, err := os.Stat(s.bin(volteBin))
+func isFile(path string) bool {
+	st, err := os.Stat(path)
 	return err == nil && st.Mode().IsRegular()
 }
 
-func (s *Service) installed() string {
-	b, _ := os.ReadFile(filepath.Join(s.dir, "bin", "VERSION"))
+// bin acha um programa. Antes da divisao em dois pacotes, os do VoWiFi ficavam junto com os outros.
+func (s *Service) bin(name string) string {
+	if name == engineBin || name == bridgeBin {
+		if p := filepath.Join(s.dir, "wifi", name); isFile(p) {
+			return p
+		}
+	}
+	return filepath.Join(s.dir, "bin", name)
+}
+
+// volteReady: pacotes antigos nao trazem o programa de VoLTE.
+func (s *Service) volteReady() bool { return isFile(s.bin(volteBin)) }
+
+func (s *Service) wifiReady() bool { return isFile(s.bin(engineBin)) && isFile(s.bin(bridgeBin)) }
+
+func (s *Service) version(dir string) string {
+	b, _ := os.ReadFile(filepath.Join(s.dir, dir, "VERSION"))
 	return strings.TrimSpace(string(b))
+}
+
+func (s *Service) installed() string { return s.version("bin") }
+
+// outdated: algum pacote instalado nao e o desta versao do painel. Os programas so funcionam juntos na mesma versao.
+func (s *Service) outdated() bool {
+	return s.installed() != "" && s.installed() != s.ver || s.wifiReady() && s.version(filepath.Base(filepath.Dir(s.bin(engineBin)))) != s.ver
+}
+
+// WifiMode diz se a linha usa o VoWiFi. No VoLTE, os SMS sao do modem.
+func (s *Service) WifiMode() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.mode() == viaWifi && s.wifiReady()
 }
 
 // Start liga a linha, se estiver ativada, e a encerra quando ctx acabar.
@@ -269,7 +319,7 @@ func (s *Service) Status(ctx context.Context, lang string) M {
 	c, phase, fault, token, running := s.cfg, s.phase, s.fault, s.token, s.stop != nil
 	since, network, pids := s.since, s.network, s.pids
 	o := M{"installed": s.installed(), "available": s.ver, "installing": s.installing, "got": s.got, "total": s.total, "install_error": s.installErr,
-		"enabled": c.Enabled, "area_code": c.AreaCode, "user": c.User, "port": c.port(), "max_call_minutes": c.maxCall(), "mode": c.mode(), "volte_ready": s.volteReady(), "ims_off": c.IMSOff, "ims_changed": c.IMSSaved, "source_url": SourceURL + "/tree/nx620v-vowifi-v" + s.ver}
+		"enabled": c.Enabled, "area_code": c.AreaCode, "user": c.User, "port": c.port(), "max_call_minutes": c.maxCall(), "mode": c.mode(), "volte_ready": s.volteReady(), "wifi_ready": s.wifiReady(), "outdated": s.outdated(), "ims_off": c.IMSOff, "ims_changed": c.IMSSaved, "source_url": SourceURL + "/tree/" + pkgTag}
 	o["profile"], o["profiles"] = s.profilesLocked()
 	s.mu.Unlock()
 	line := M{"state": "off", "code": fault, "voice": false, "sms": false, "in_call": false, "expires_at": nil}
@@ -388,6 +438,10 @@ func (s *Service) Configure(ctx context.Context, lang string, q Options) (M, err
 	if q.Mode != nil && c.mode() == viaVolte && !s.volteReady() {
 		s.mu.Unlock()
 		return nil, UserError(tr(lang, "O componente instalado não traz o VoLTE. Atualize-o antes.", "The installed component does not include VoLTE. Update it first."))
+	}
+	if q.Mode != nil && c.mode() == viaWifi && !s.wifiReady() {
+		s.mu.Unlock()
+		return nil, UserError(tr(lang, "Instale o VoWiFi antes.", "Install VoWiFi first."))
 	}
 	if q.Enabled != nil {
 		if c.Enabled = *q.Enabled; c.Enabled && s.installed() == "" {
@@ -536,7 +590,9 @@ func explain(lang string, state, code any) string {
 	case "volte_switch_unavailable", "volte_switch_failed", "voice_path_unavailable":
 		return tr(lang, "O firmware não ligou o VoLTE ou a voz do modem. O painel tenta de novo.", "The firmware did not turn on VoLTE or the modem's voice. The panel tries again.")
 	case "volte_missing":
-		return tr(lang, "O componente instalado não traz o VoLTE. Atualize-o ou volte para o VoWiFi.", "The installed component does not include VoLTE. Update it or go back to VoWiFi.")
+		return tr(lang, "O componente instalado não traz o VoLTE. Atualize-o.", "The installed component does not include VoLTE. Update it.")
+	case "wifi_missing":
+		return tr(lang, "O VoWiFi não está instalado. Instale-o ou escolha o VoLTE.", "VoWiFi is not installed. Install it or choose VoLTE.")
 	case "component_stopped", "component_not_ready":
 		return tr(lang, "Um programa do componente parou. O painel tenta de novo sozinho.", "A component program stopped. The panel will try again by itself.")
 	}
