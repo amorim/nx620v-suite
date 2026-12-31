@@ -40,6 +40,15 @@ import com.nx620v.suite.data.LockState
 import com.nx620v.suite.data.NetloadState
 import com.nx620v.suite.data.OoklaServer
 import com.nx620v.suite.data.OoklaStatus
+import com.nx620v.suite.data.PhoneAccount
+import com.nx620v.suite.data.PhoneCallRecord
+import com.nx620v.suite.data.PhoneConnectedDevice
+import com.nx620v.suite.data.PhoneJournal
+import com.nx620v.suite.data.PhoneLineInfo
+import com.nx620v.suite.data.PhoneLogEvent
+import com.nx620v.suite.data.PhoneProfile
+import com.nx620v.suite.data.PhoneRuntimeInfo
+import com.nx620v.suite.data.PhoneStatus
 import com.nx620v.suite.data.PowerRailInfo
 import com.nx620v.suite.data.PowerTelemetry
 import com.nx620v.suite.data.PrivacyStatus
@@ -51,13 +60,18 @@ import com.nx620v.suite.data.RfSessionInfo
 import com.nx620v.suite.data.RouterAcsStatus
 import com.nx620v.suite.data.RouterUpdateStatus
 import com.nx620v.suite.data.SimInfo
+import com.nx620v.suite.data.SmsSendResult
 import com.nx620v.suite.data.SpeedtestHistoryItem
 import com.nx620v.suite.data.StarlinkPassRecord
 import com.nx620v.suite.data.StarlinkStatus
 import com.nx620v.suite.data.StorageMount
 import com.nx620v.suite.data.SystemMetrics
+import com.nx620v.suite.data.TelegramPairing
+import com.nx620v.suite.data.TelegramStatus
 import com.nx620v.suite.data.TelemetrySnapshot
 import com.nx620v.suite.data.ThrottlingInfo
+import com.nx620v.suite.data.UnifiedSmsInbox
+import com.nx620v.suite.data.UnifiedSmsMessage
 import com.nx620v.suite.data.WifiBase2Status
 import com.nx620v.suite.data.WifiClientInfo
 import com.nx620v.suite.data.WifiFullState
@@ -1452,6 +1466,174 @@ object NxRouterJsonMapper {
                     ),
                 )
             },
+        )
+    }
+
+    // --- Telefone (VoLTE / VoWiFi) ---
+
+    private fun parsePhoneProfile(p: JsonObject): PhoneProfile = PhoneProfile(
+        id = p.strOr("id"),
+        tail = p.strOr("tail"),
+        name = p.strOr("name"),
+        network = p.strOr("network"),
+        state = p.strOr("state", "new"),
+        active = p.boolNull("active") ?: false,
+        server = p.strOr("server", "unknown"),
+    )
+
+    fun parsePhoneStatus(o: JsonObject): PhoneStatus {
+        val lineObj = o.obj("line")
+        val infoObj = o.obj("info")
+        val profObj = o.obj("profile")
+        return PhoneStatus(
+            loaded = true,
+            profile = profObj?.takeIf { it.strOr("id").isNotBlank() }?.let { parsePhoneProfile(it) },
+            profiles = o.arr("profiles").map { parsePhoneProfile(it) },
+            mode = o.strOr("mode", "volte").ifBlank { "volte" },
+            volteReady = o.boolNull("volte_ready") ?: false,
+            wifiReady = o.boolNull("wifi_ready") ?: false,
+            outdated = o.boolNull("outdated") ?: false,
+            imsOff = o.boolNull("ims_off") ?: false,
+            imsChanged = o.boolNull("ims_changed") ?: false,
+            installed = o.strOr("installed"),
+            available = o.strOr("available"),
+            installing = o.boolNull("installing") ?: false,
+            got = o.longNull("got") ?: 0L,
+            total = o.longNull("total") ?: 0L,
+            installError = o.strOr("install_error"),
+            enabled = o.boolNull("enabled") ?: false,
+            areaCode = o.strOr("area_code"),
+            user = o.strOr("user"),
+            port = o.intNull("port") ?: 5062,
+            maxCallMinutes = o.intNull("max_call_minutes") ?: 120,
+            restarts = o.intNull("restarts") ?: 0,
+            nextAttempt = o.longNull("next_attempt"),
+            info = infoObj?.let { inf ->
+                PhoneRuntimeInfo(
+                    since = inf.longNull("since") ?: 0L,
+                    network = inf.strOr("network"),
+                    tunnel = inf.strOr("tunnel"),
+                    memoryKb = inf.longNull("memory_kb") ?: 0L,
+                    aliveAt = inf.longNull("alive_at"),
+                )
+            },
+            sourceUrl = o.strOr("source_url"),
+            line = PhoneLineInfo(
+                state = lineObj.strOr("state", "off").ifBlank { "off" },
+                code = lineObj.strOr("code"),
+                message = lineObj.strOr("message"),
+                voice = lineObj.boolNull("voice") ?: false,
+                sms = lineObj.boolNull("sms") ?: false,
+                inCall = lineObj.boolNull("in_call") ?: false,
+                expiresAt = lineObj.longNull("expires_at"),
+            ),
+        )
+    }
+
+    fun parsePhoneAccount(o: JsonObject): PhoneAccount {
+        val codecs = (o["codecs"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            .orEmpty()
+        return PhoneAccount(
+            server = o.strOr("server"),
+            port = o.intNull("port") ?: 5062,
+            transport = o.strOr("transport", "UDP"),
+            user = o.strOr("user"),
+            password = o.strOr("password"),
+            codecs = codecs,
+        )
+    }
+
+    fun parsePhoneJournal(o: JsonObject): PhoneJournal = PhoneJournal(
+        events = o.arr("events").map { e ->
+            PhoneLogEvent(
+                at = e.longNull("at") ?: 0L,
+                kind = e.strOr("kind", "line"),
+                level = e.strOr("level", "info"),
+                text = e.strOr("text"),
+                raw = e.strOr("raw"),
+                count = e.intNull("count") ?: 1,
+            )
+        },
+        calls = o.arr("calls").map { c ->
+            PhoneCallRecord(
+                at = c.longNull("at") ?: 0L,
+                incoming = c.boolNull("incoming") ?: false,
+                codec = c.strOr("codec"),
+                carrierCodec = c.strOr("carrier_codec"),
+                seconds = c.intNull("seconds") ?: 0,
+                endedBy = c.strOr("ended_by"),
+                received = c.longNull("received") ?: 0L,
+                sent = c.longNull("sent") ?: 0L,
+                lost = c.longNull("lost"),
+            )
+        },
+        phones = o.arr("phones").map { p ->
+            PhoneConnectedDevice(
+                ip = p.strOr("ip"),
+                at = p.longNull("at") ?: 0L,
+            )
+        },
+    )
+
+    // --- SMS Unificado ---
+
+    fun parseUnifiedSmsInbox(o: JsonObject): UnifiedSmsInbox {
+        val src = o.obj("sources")
+        fun JsonObject.strArr(key: String): List<String> =
+            (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        return UnifiedSmsInbox(
+            box = o.intNull("box") ?: 0,
+            messages = o.arr("messages").map { m ->
+                UnifiedSmsMessage(
+                    ids = m.strArr("ids"),
+                    via = m.strArr("via"),
+                    peer = m.strOr("peer"),
+                    text = m.strOr("text"),
+                    time = m.strOr("time"),
+                    unconfirmed = m.boolNull("unconfirmed") ?: false,
+                    delivery = m.strOr("delivery"),
+                )
+            },
+            modemSource = src.strOr("modem", "ok"),
+            vowifiSource = src.strOr("vowifi", "off"),
+        )
+    }
+
+    fun parseSmsSendResult(o: JsonObject): SmsSendResult = SmsSendResult(
+        via = o.strOr("via", "modem"),
+        state = o.strOr("state", "sent"),
+        note = o.strOr("note"),
+    )
+
+    // --- Bot do Telegram ---
+
+    fun parseTelegramStatus(o: JsonObject): TelegramStatus {
+        val pairObj = o.obj("pairing")
+        return TelegramStatus(
+            loaded = true,
+            configured = o.boolNull("configured") ?: false,
+            enabled = o.boolNull("enabled") ?: false,
+            running = o.boolNull("running") ?: false,
+            online = o.boolNull("online") ?: false,
+            busy = o.boolNull("busy") ?: false,
+            error = o.strOr("error"),
+            pairing = pairObj?.takeIf { it.strOr("code").isNotBlank() || it.strOr("link").isNotBlank() }?.let { p ->
+                TelegramPairing(
+                    link = p.strOr("link"),
+                    code = p.strOr("code"),
+                    expiresAt = p.longNull("expires_at") ?: 0L,
+                )
+            },
+            lang = o.strOr("lang", "pt").ifBlank { "pt" },
+            botUsername = o.strOr("bot_username"),
+            ownerName = o.strOr("owner_name"),
+            alerts = o.boolNull("alerts") ?: false,
+            tempMax = o.dblNull("temp_max") ?: 80.0,
+            smsAlert = o.boolNull("sms_alert") ?: false,
+            smsText = o.boolNull("sms_text") ?: false,
+            smsPush = o.boolNull("sms_push") ?: false,
+            importable = o.boolNull("importable") ?: false,
         )
     }
 }

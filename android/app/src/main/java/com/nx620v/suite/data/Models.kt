@@ -1123,3 +1123,155 @@ data class DdnsStatus(
     val lastDnsMatches: Boolean? = null,
     val lastDnsError: String = "",
 )
+
+// --- Telefone (VoLTE / VoWiFi SIP) ---
+
+data class PhoneProfile(
+    val id: String,
+    val tail: String = "",
+    val name: String = "",
+    val network: String = "",
+    val state: String = "new", // "new", "allowed", "denied"
+    val active: Boolean = false,
+    val server: String = "unknown", // "yes", "no", "unknown"
+)
+
+data class PhoneLineInfo(
+    val state: String = "off", // off, starting, registering, registered, recovering, failed, blocked
+    val code: String = "",
+    val message: String = "",
+    val voice: Boolean = false,
+    val sms: Boolean = false,
+    val inCall: Boolean = false,
+    val expiresAt: Long? = null,
+)
+
+data class PhoneRuntimeInfo(
+    val since: Long = 0L,
+    val network: String = "",
+    val tunnel: String = "",
+    val memoryKb: Long = 0L,
+    val aliveAt: Long? = null,
+)
+
+data class PhoneStatus(
+    val loaded: Boolean = false,
+    val profile: PhoneProfile? = null,
+    val profiles: List<PhoneProfile> = emptyList(),
+    val mode: String = "volte", // "volte" | "vowifi"
+    val volteReady: Boolean = false,
+    val wifiReady: Boolean = false,
+    val outdated: Boolean = false,
+    val imsOff: Boolean = false,
+    val imsChanged: Boolean = false,
+    val installed: String = "",
+    val available: String = "",
+    val installing: Boolean = false,
+    val got: Long = 0L,
+    val total: Long = 0L,
+    val installError: String = "",
+    val enabled: Boolean = false,
+    val areaCode: String = "",
+    val user: String = "",
+    val port: Int = 5062,
+    val maxCallMinutes: Int = 120,
+    val restarts: Int = 0,
+    val nextAttempt: Long? = null,
+    val info: PhoneRuntimeInfo? = null,
+    val sourceUrl: String = "",
+    val line: PhoneLineInfo = PhoneLineInfo(),
+)
+
+data class PhoneAccount(
+    val server: String = "",
+    val port: Int = 5062,
+    val transport: String = "UDP",
+    val user: String = "",
+    val password: String = "",
+    val codecs: List<String> = emptyList(),
+)
+
+data class PhoneLogEvent(
+    val at: Long = 0L,
+    val kind: String = "line",
+    val level: String = "info",
+    val text: String = "",
+    val raw: String = "",
+    val count: Int = 1,
+)
+
+data class PhoneCallRecord(
+    val at: Long = 0L,
+    val incoming: Boolean = false,
+    val codec: String = "",
+    val carrierCodec: String = "",
+    val seconds: Int = 0,
+    val endedBy: String = "",
+    val received: Long = 0L,
+    val sent: Long = 0L,
+    val lost: Long? = null,
+)
+
+data class PhoneConnectedDevice(
+    val ip: String = "",
+    val at: Long = 0L,
+)
+
+data class PhoneJournal(
+    val events: List<PhoneLogEvent> = emptyList(),
+    val calls: List<PhoneCallRecord> = emptyList(),
+    val phones: List<PhoneConnectedDevice> = emptyList(),
+)
+
+// --- SMS Unificado (Modem + VoWiFi) ---
+
+data class UnifiedSmsMessage(
+    val ids: List<String> = emptyList(),
+    val via: List<String> = emptyList(),
+    val peer: String = "",
+    val text: String = "",
+    val time: String = "",
+    val unconfirmed: Boolean = false,
+    val delivery: String = "", // "", "delivered", "failed"
+)
+
+data class UnifiedSmsInbox(
+    val box: Int = 0,
+    val messages: List<UnifiedSmsMessage> = emptyList(),
+    val modemSource: String = "ok", // "ok", "off", "error"
+    val vowifiSource: String = "off",
+)
+
+data class SmsSendResult(
+    val via: String = "modem",
+    val state: String = "sent", // "sent", "delivered", "failed", "unknown"
+    val note: String = "", // "", "unavailable", "doubt"
+)
+
+// --- Bot do Telegram ---
+
+data class TelegramPairing(
+    val link: String = "",
+    val code: String = "",
+    val expiresAt: Long = 0L,
+)
+
+data class TelegramStatus(
+    val loaded: Boolean = false,
+    val configured: Boolean = false,
+    val enabled: Boolean = false,
+    val running: Boolean = false,
+    val online: Boolean = false,
+    val busy: Boolean = false,
+    val error: String = "",
+    val pairing: TelegramPairing? = null,
+    val lang: String = "pt",
+    val botUsername: String = "",
+    val ownerName: String = "",
+    val alerts: Boolean = false,
+    val tempMax: Double = 80.0,
+    val smsAlert: Boolean = false,
+    val smsText: Boolean = false,
+    val smsPush: Boolean = false,
+    val importable: Boolean = false,
+)

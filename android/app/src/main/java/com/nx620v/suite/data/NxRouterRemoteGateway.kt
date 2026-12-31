@@ -848,6 +848,9 @@ class NxRouterRemoteGateway(
     fun readSms(box: Int): String =
         client.getJson("/api/sms/list?box=$box").str("raw")
 
+    fun readUnifiedSms(box: Int): UnifiedSmsInbox =
+        NxRouterJsonMapper.parseUnifiedSmsInbox(client.getJson("/api/sms/inbox?box=$box", timeoutSec = 25L))
+
     fun sendSms(number: String, text: String): String =
         client.postJson(
             "/api/sms/send",
@@ -856,6 +859,19 @@ class NxRouterRemoteGateway(
                 put("text", JsonPrimitive(text))
             },
         ).str("raw")
+
+    fun sendUnifiedSms(number: String, text: String, via: String, lang: String = "pt"): SmsSendResult =
+        NxRouterJsonMapper.parseSmsSendResult(
+            client.postJson(
+                "/api/sms/send?lang=${enc(lang)}",
+                buildJsonObject {
+                    put("number", JsonPrimitive(number.trim()))
+                    put("text", JsonPrimitive(text.trim()))
+                    put("via", JsonPrimitive(via))
+                },
+                timeoutSec = 45L,
+            ),
+        )
 
     fun sendUssd(code: String): String =
         client.postJson("/api/ussd/send?code=${enc(code)}", timeoutSec = 30L).str("raw")
@@ -1229,4 +1245,99 @@ class NxRouterRemoteGateway(
 
     fun deleteDdnsProfile(id: String): DdnsStatus =
         NxRouterJsonMapper.parseDdnsStatus(client.deleteJson("/api/ddns/profiles/$id", timeoutSec = 15L))
+
+    // --- Telefone (VoLTE / VoWiFi SIP) ---
+
+    fun getPhoneStatus(lang: String = "pt"): PhoneStatus =
+        NxRouterJsonMapper.parsePhoneStatus(client.getJson("/api/vowifi/status?lang=${enc(lang)}", timeoutSec = 15L))
+
+    fun getPhoneAccount(): PhoneAccount =
+        NxRouterJsonMapper.parsePhoneAccount(client.getJson("/api/vowifi/account", timeoutSec = 15L))
+
+    fun getPhoneJournal(lang: String = "pt"): PhoneJournal =
+        NxRouterJsonMapper.parsePhoneJournal(client.getJson("/api/vowifi/log?lang=${enc(lang)}", timeoutSec = 15L))
+
+    fun clearPhoneLog() {
+        client.deleteJson("/api/vowifi/log", timeoutSec = 15L)
+    }
+
+    fun getPhoneLicense(): String =
+        client.getText("/api/vowifi/license", timeoutSec = 15L).second
+
+    fun installPhone(part: String = "phone", accept: Boolean = true, lang: String = "pt"): PhoneStatus =
+        NxRouterJsonMapper.parsePhoneStatus(
+            client.postJson(
+                "/api/vowifi/install?lang=${enc(lang)}",
+                buildJsonObject {
+                    put("accept", JsonPrimitive(accept))
+                    put("part", JsonPrimitive(part))
+                },
+                timeoutSec = 30L,
+            ),
+        )
+
+    fun configurePhone(body: JsonObject, lang: String = "pt"): PhoneStatus =
+        NxRouterJsonMapper.parsePhoneStatus(
+            client.postJson("/api/vowifi/config?lang=${enc(lang)}", body, timeoutSec = 25L),
+        )
+
+    fun approvePhoneProfile(id: String, allow: Boolean?, lang: String = "pt"): PhoneStatus =
+        NxRouterJsonMapper.parsePhoneStatus(
+            client.postJson(
+                "/api/vowifi/profile?lang=${enc(lang)}",
+                buildJsonObject {
+                    put("id", JsonPrimitive(id))
+                    if (allow != null) put("allow", JsonPrimitive(allow))
+                },
+                timeoutSec = 20L,
+            ),
+        )
+
+    fun restartPhoneLine(lang: String = "pt"): PhoneStatus =
+        NxRouterJsonMapper.parsePhoneStatus(
+            client.postJson("/api/vowifi/restart?lang=${enc(lang)}", timeoutSec = 25L),
+        )
+
+    fun removePhone(part: String = "phone", purge: Boolean = false, lang: String = "pt"): PhoneStatus =
+        NxRouterJsonMapper.parsePhoneStatus(
+            client.deleteJson("/api/vowifi?purge=$purge&part=${enc(part)}&lang=${enc(lang)}", timeoutSec = 25L),
+        )
+
+    // --- Bot do Telegram ---
+
+    fun getTelegramStatus(lang: String = "pt"): TelegramStatus =
+        NxRouterJsonMapper.parseTelegramStatus(client.getJson("/api/telegram/status?lang=${enc(lang)}", timeoutSec = 15L))
+
+    fun setupTelegram(token: String, lang: String = "pt"): TelegramStatus =
+        NxRouterJsonMapper.parseTelegramStatus(
+            client.postJson(
+                "/api/telegram/setup?lang=${enc(lang)}",
+                buildJsonObject { put("token", JsonPrimitive(token.trim())) },
+                timeoutSec = 25L,
+            ),
+        )
+
+    fun cancelTelegramPairing(lang: String = "pt"): TelegramStatus =
+        NxRouterJsonMapper.parseTelegramStatus(
+            client.postJson("/api/telegram/cancel?lang=${enc(lang)}", timeoutSec = 15L),
+        )
+
+    fun configureTelegram(body: JsonObject, lang: String = "pt"): TelegramStatus =
+        NxRouterJsonMapper.parseTelegramStatus(
+            client.postJson("/api/telegram/config?lang=${enc(lang)}", body, timeoutSec = 20L),
+        )
+
+    fun testTelegram(lang: String = "pt") {
+        client.postJson("/api/telegram/test?lang=${enc(lang)}", timeoutSec = 20L)
+    }
+
+    fun importTelegram(lang: String = "pt"): TelegramStatus =
+        NxRouterJsonMapper.parseTelegramStatus(
+            client.postJson("/api/telegram/import?lang=${enc(lang)}", timeoutSec = 25L),
+        )
+
+    fun unlinkTelegram(lang: String = "pt"): TelegramStatus =
+        NxRouterJsonMapper.parseTelegramStatus(
+            client.deleteJson("/api/telegram?lang=${enc(lang)}", timeoutSec = 20L),
+        )
 }

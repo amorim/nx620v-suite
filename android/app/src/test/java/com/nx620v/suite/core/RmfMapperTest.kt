@@ -158,4 +158,92 @@ class RmfMapperTest {
         assertEquals("Campo 5G", profiles[0].name)
         assertEquals(listOf("Rádio", "Hardware", "Wi-Fi"), profiles[0].sections)
     }
+
+    @Test
+    fun parsesPhoneSmsAndTelegramPayloads() {
+        val phoneRaw = """
+            {
+              "mode": "volte",
+              "volte_ready": true,
+              "wifi_ready": false,
+              "outdated": false,
+              "installed": "0.2.1",
+              "available": "0.2.1",
+              "installing": false,
+              "enabled": true,
+              "area_code": "11",
+              "user": "nx",
+              "port": 5062,
+              "max_call_minutes": 120,
+              "restarts": 1,
+              "source_url": "https://github.com/diogosilvan/nx620v-phone",
+              "profile": {"id": "p1", "tail": "1234", "name": "TIM", "network": "724-02", "state": "allowed", "active": true},
+              "profiles": [{"id": "p1", "tail": "1234", "name": "TIM", "network": "724-02", "state": "allowed", "active": true}],
+              "info": {"since": 1700000000, "network": "724-02", "memory_kb": 18432},
+              "line": {"state": "registered", "code": "", "message": "", "voice": true, "sms": false, "in_call": false, "expires_at": 1700003600}
+            }
+        """.trimIndent()
+        val ph = NxRouterJsonMapper.parsePhoneStatus(Json.parseToJsonElement(phoneRaw).jsonObject)
+        assertTrue(ph.loaded)
+        assertEquals("volte", ph.mode)
+        assertEquals("0.2.1", ph.installed)
+        assertTrue(ph.volteReady)
+        assertEquals("registered", ph.line.state)
+        assertTrue(ph.line.voice)
+        assertEquals("724-02", ph.profile?.network)
+        assertEquals(18432L, ph.info?.memoryKb)
+
+        val journalRaw = """
+            {
+              "events": [{"at": 1700000100, "kind": "line", "level": "ok", "text": "Registrada", "raw": "SIP 200", "count": 2}],
+              "calls": [{"at": 1700000200, "incoming": false, "codec": "G.722", "carrier_codec": "AMR-WB", "seconds": 45, "ended_by": "phone", "lost": 0}],
+              "phones": [{"ip": "192.168.1.50", "at": 1700000050}]
+            }
+        """.trimIndent()
+        val j = NxRouterJsonMapper.parsePhoneJournal(Json.parseToJsonElement(journalRaw).jsonObject)
+        assertEquals(1, j.events.size)
+        assertEquals(2, j.events[0].count)
+        assertEquals(1, j.calls.size)
+        assertEquals("G.722", j.calls[0].codec)
+        assertEquals("192.168.1.50", j.phones[0].ip)
+
+        val inboxRaw = """
+            {
+              "box": 0,
+              "sources": {"modem": "ok", "vowifi": "off"},
+              "messages": [
+                {"ids": ["m1"], "via": ["modem", "vowifi"], "peer": "+5511999990000", "text": "Teste", "time": "12:00", "delivery": "delivered"}
+              ]
+            }
+        """.trimIndent()
+        val inbox = NxRouterJsonMapper.parseUnifiedSmsInbox(Json.parseToJsonElement(inboxRaw).jsonObject)
+        assertEquals(0, inbox.box)
+        assertEquals("ok", inbox.modemSource)
+        assertEquals(1, inbox.messages.size)
+        assertEquals(listOf("modem", "vowifi"), inbox.messages[0].via)
+        assertEquals("delivered", inbox.messages[0].delivery)
+
+        val tgRaw = """
+            {
+              "configured": true,
+              "enabled": true,
+              "running": true,
+              "online": true,
+              "lang": "pt",
+              "bot_username": "nx620v_bot",
+              "owner_name": "Arthur",
+              "alerts": true,
+              "temp_max": 82.0,
+              "sms_alert": true,
+              "sms_push": true,
+              "sms_text": false
+            }
+        """.trimIndent()
+        val tg = NxRouterJsonMapper.parseTelegramStatus(Json.parseToJsonElement(tgRaw).jsonObject)
+        assertTrue(tg.configured)
+        assertTrue(tg.smsAlert)
+        assertTrue(tg.smsPush)
+        assertFalse(tg.smsText)
+        assertEquals("nx620v_bot", tg.botUsername)
+    }
 }

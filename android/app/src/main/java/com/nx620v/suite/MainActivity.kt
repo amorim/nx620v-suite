@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
@@ -136,9 +137,11 @@ import com.nx620v.suite.ui.screens.EngineeringScreen
 import com.nx620v.suite.ui.screens.EsimScreen
 import com.nx620v.suite.ui.screens.HardwareScreen
 import com.nx620v.suite.ui.screens.OverviewScreen
+import com.nx620v.suite.ui.screens.PhoneScreen
 import com.nx620v.suite.ui.screens.RadioScreen
 import com.nx620v.suite.ui.screens.SpeedtestScreen
 import com.nx620v.suite.ui.screens.StarlinkScreen
+import com.nx620v.suite.ui.screens.TelegramScreen
 import com.nx620v.suite.ui.screens.WifiScreen
 import com.nx620v.suite.ui.screens.WireguardScreen
 import com.nx620v.suite.ui.theme.LocalNxSemanticColors
@@ -208,15 +211,17 @@ private fun Destination.icon(): ImageVector = when (this) {
     Destination.SPEEDTEST -> Icons.Filled.Speed
     Destination.STARLINK -> Icons.Filled.SatelliteAlt
     Destination.ESIM -> Icons.Filled.SimCard
+    Destination.PHONE -> Icons.Filled.PhoneInTalk
     Destination.COMMS -> Icons.Filled.Sms
+    Destination.TELEGRAM -> Icons.AutoMirrored.Filled.Send
     Destination.ENGINEERING -> Icons.Filled.Terminal
     Destination.APP -> Icons.Filled.Info
 }
 
 private val DRAWER_SECTIONS: List<Pair<String, List<Destination>>> = listOf(
     "Monitoramento" to listOf(Destination.OVERVIEW, Destination.SPEEDTEST),
-    "Celular & Rádio" to listOf(Destination.RADIO, Destination.ANATEL, Destination.ANTENNA, Destination.STARLINK, Destination.ESIM, Destination.COMMS),
-    "Rede & Sistema" to listOf(Destination.WIFI, Destination.WIREGUARD, Destination.DDNS, Destination.HARDWARE, Destination.ENGINEERING),
+    "Celular & Rádio" to listOf(Destination.RADIO, Destination.ANATEL, Destination.ANTENNA, Destination.STARLINK, Destination.ESIM, Destination.PHONE, Destination.COMMS),
+    "Rede & Sistema" to listOf(Destination.WIFI, Destination.WIREGUARD, Destination.DDNS, Destination.TELEGRAM, Destination.HARDWARE, Destination.ENGINEERING),
 )
 
 private const val TELEGRAM_INVITE_URL =
@@ -1179,6 +1184,8 @@ fun NX620vApp(
                                         Destination.DDNS -> vm.refreshDdns()
                                         Destination.HARDWARE -> vm.refreshHardware()
                                         Destination.ESIM -> vm.loadEsim()
+                                        Destination.PHONE -> vm.refreshPhone(includeLog = true)
+                                        Destination.TELEGRAM -> vm.refreshTelegram()
                                         Destination.ANATEL -> vm.refreshAnatelAll()
                                         Destination.SPEEDTEST -> {
                                             vm.checkOoklaStatus()
@@ -1316,7 +1323,9 @@ fun NX620vApp(
                     Destination.SPEEDTEST -> SpeedtestScreen(state, vm)
                     Destination.STARLINK -> StarlinkScreen(state, vm)
                     Destination.ESIM -> EsimScreen(state, vm)
+                    Destination.PHONE -> PhoneScreen(state, vm)
                     Destination.COMMS -> CommsScreen(state, vm)
+                    Destination.TELEGRAM -> TelegramScreen(state, vm)
                     Destination.ENGINEERING -> EngineeringScreen(state, vm)
                     Destination.APP -> AppInfoScreen(
                         state = state,

@@ -36,6 +36,9 @@ import com.nx620v.suite.data.NetloadState
 import com.nx620v.suite.data.NxRouterRemoteGateway
 import com.nx620v.suite.data.OoklaServer
 import com.nx620v.suite.data.OoklaStatus
+import com.nx620v.suite.data.PhoneAccount
+import com.nx620v.suite.data.PhoneJournal
+import com.nx620v.suite.data.PhoneStatus
 import com.nx620v.suite.data.RankDistribution
 import com.nx620v.suite.data.RebootPromptState
 import com.nx620v.suite.data.RfModRankSample
@@ -45,17 +48,22 @@ import com.nx620v.suite.data.RouterAcsStatus
 import com.nx620v.suite.data.RouterUpdateStatus
 import com.nx620v.suite.data.SignalSample
 import com.nx620v.suite.data.SimInfo
+import com.nx620v.suite.data.SmsSendResult
 import com.nx620v.suite.data.SpeedtestHistoryItem
 import com.nx620v.suite.data.SpeedtestLiveState
 import com.nx620v.suite.data.StarlinkStatus
+import com.nx620v.suite.data.TelegramStatus
 import com.nx620v.suite.data.TelemetrySnapshot
 import com.nx620v.suite.data.UiCatalogs
+import com.nx620v.suite.data.UnifiedSmsInbox
 import com.nx620v.suite.data.UpdateRelease
 import com.nx620v.suite.data.UpdateStatus
 import com.nx620v.suite.data.WifiFullState
 import com.nx620v.suite.data.WgPeerExport
 import com.nx620v.suite.data.WgStatus
 import com.nx620v.suite.update.AppUpdater
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -88,7 +96,9 @@ enum class Destination(val label: String) {
     SPEEDTEST("Speedtest"),
     STARLINK("Starlink D2D"),
     ESIM("eSIM"),
+    PHONE("Telefone"),
     COMMS("Comms"),
+    TELEGRAM("Bot Telegram"),
     ENGINEERING("Engenharia"),
     APP("Aplicativo"),
 }
@@ -173,8 +183,17 @@ data class AppUiState(
     val antennaLon: String = "",
     val rrcState: String = "",
     val smsOutput: String = "",
+    val smsInbox: UnifiedSmsInbox? = null,
+    val smsSendResult: SmsSendResult? = null,
     val ussdOutput: String = "",
     val simInfo: SimInfo? = null,
+    val phoneStatus: PhoneStatus = PhoneStatus(),
+    val phoneAccount: PhoneAccount? = null,
+    val phoneJournal: PhoneJournal? = null,
+    val phoneLicense: String? = null,
+    val phoneBusy: Boolean = false,
+    val telegramStatus: TelegramStatus = TelegramStatus(),
+    val telegramBusy: Boolean = false,
     val atOutput: String = "",
     val shellOutput: String = "",
     val logsOutput: String = "",
@@ -311,7 +330,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         checkOoklaStatus()
                         startNetloadPolling()
                     }
-                    Destination.COMMS -> if (cur.simInfo == null) loadSimInfo()
+                    Destination.COMMS -> {
+                        if (cur.simInfo == null) loadSimInfo()
+                        refreshPhone(silent = true)
+                    }
+                    Destination.PHONE -> refreshPhone(includeLog = true)
+                    Destination.TELEGRAM -> refreshTelegram()
                     else -> Unit
                 }
             }
@@ -737,7 +761,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 checkOoklaStatus()
                 startNetloadPolling()
             }
-            Destination.COMMS -> if (_state.value.simInfo == null) loadSimInfo()
+            Destination.COMMS -> {
+                if (_state.value.simInfo == null) loadSimInfo()
+                refreshPhone(silent = true)
+            }
+            Destination.PHONE -> refreshPhone(includeLog = true)
+            Destination.TELEGRAM -> refreshTelegram()
             Destination.APP -> {
                 refreshRouterUpdateStatus()
                 refreshRouterAcsStatus()
@@ -890,6 +919,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Destination.WIFI -> "wifi"
         Destination.SPEEDTEST -> "speedtest"
         Destination.STARLINK -> "starlink"
+        Destination.PHONE -> "vowifi"
+        Destination.TELEGRAM -> "telegram"
         Destination.ENGINEERING -> "eng"
         Destination.ESIM, Destination.COMMS, Destination.APP -> "live"
     }
@@ -951,9 +982,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             "esim" -> if (dest == Destination.ESIM) loadEsim()
+            "vowifi" -> if (dest == Destination.PHONE || dest == Destination.COMMS) refreshPhone(includeLog = dest == Destination.PHONE, silent = true)
+            "telegram" -> if (dest == Destination.TELEGRAM) refreshTelegram(silent = true)
             "updater" -> refreshRouterUpdateStatus()
             "acs" -> refreshRouterAcsStatus()
-            else -> if (scope.contains("wireguard") && dest == Destination.WIREGUARD) refreshWireguard()
+            else -> {
+                if (scope.contains("wireguard") && dest == Destination.WIREGUARD) refreshWireguard()
+                if (scope.contains("vowifi") && (dest == Destination.PHONE || dest == Destination.COMMS)) {
+                    refreshPhone(includeLog = dest == Destination.PHONE, silent = true)
+                }
+                if (scope.contains("telegram") && dest == Destination.TELEGRAM) refreshTelegram(silent = true)
+            }
         }
     }
 
@@ -2282,20 +2321,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
-            val res = withContext(Dispatchers.IO) { runCatching { remoteGateway.readSms(box) } }
-            res.onSuccess { out -> _state.update { it.copy(busy = false, smsOutput = out.ifBlank { "(empty)" }) } }
-                .onFailure { err -> _state.update { it.copy(busy = false, snackbarMessage = "SMS read failed: ${err.message}") } }
+            val res = withContext(Dispatchers.IO) { runCatching { remoteGateway.readUnifiedSms(box) } }
+            res.onSuccess { inbox ->
+                _state.update { it.copy(busy = false, smsInbox = inbox) }
+            }.onFailure { err ->
+                // Fallback legado se o roteador rodar versao antiga sem /api/sms/inbox
+                val legacy = withContext(Dispatchers.IO) { runCatching { remoteGateway.readSms(box) } }
+                legacy.onSuccess { out ->
+                    _state.update { it.copy(busy = false, smsOutput = out.ifBlank { "(vazio)" }) }
+                }.onFailure {
+                    _state.update { it.copy(busy = false, snackbarMessage = "Falha ao ler SMS: ${err.message}") }
+                }
+            }
         }
     }
 
-    fun sendSms(number: String, text: String) {
+    fun sendSms(number: String, text: String, via: String = "modem") {
         if (!hasLocalNetworkAccess()) return
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true) }
-            val res = withContext(Dispatchers.IO) { runCatching { remoteGateway.sendSms(number, text) } }
-            res.onSuccess { out -> _state.update { it.copy(busy = false, smsOutput = out, snackbarMessage = "SMS sent") } }
-                .onFailure { err -> _state.update { it.copy(busy = false, snackbarMessage = "SMS failed: ${err.message}") } }
+        if (number.isBlank() || text.isBlank()) {
+            _state.update { it.copy(snackbarMessage = "Informe o número e a mensagem do SMS.") }
+            return
         }
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, smsSendResult = null) }
+            val res = withContext(Dispatchers.IO) {
+                runCatching { remoteGateway.sendUnifiedSms(number, text, via, "pt") }
+            }
+            res.onSuccess { sent ->
+                _state.update { it.copy(busy = false, smsSendResult = sent) }
+                if (_state.value.smsInbox?.box == 1) readSms(1)
+            }.onFailure { err ->
+                _state.update { it.copy(busy = false, snackbarMessage = err.message ?: "Falha ao enviar SMS") }
+            }
+        }
+    }
+
+    fun clearSmsSendResult() {
+        _state.update { it.copy(smsSendResult = null) }
     }
 
     fun sendUssd(code: String) {
@@ -3502,6 +3564,323 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 endBusy()
+            }
+        }
+    }
+
+    // --- Telefone (VoLTE / VoWiFi SIP) ---
+
+    fun refreshPhone(includeLog: Boolean = false, silent: Boolean = false) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            if (!silent) _state.update { it.copy(phoneBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getPhoneStatus("pt") } }
+            res.onSuccess { st ->
+                _state.update { it.copy(phoneStatus = st, phoneBusy = false) }
+                if (includeLog && st.installed.isNotBlank()) {
+                    loadPhoneLog(silent = true)
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        phoneBusy = false,
+                        snackbarMessage = if (silent) it.snackbarMessage else (err.message ?: "Erro ao ler Telefone"),
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadPhoneLog(silent: Boolean = false) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getPhoneJournal("pt") } }
+            res.onSuccess { j ->
+                _state.update { it.copy(phoneJournal = j) }
+            }.onFailure { err ->
+                if (!silent) _state.update { it.copy(snackbarMessage = err.message ?: "Erro ao ler registro") }
+            }
+        }
+    }
+
+    fun clearPhoneLog() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(phoneBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.clearPhoneLog() } }
+            res.onSuccess {
+                _state.update { it.copy(phoneBusy = false, snackbarMessage = "Registro limpo.") }
+                loadPhoneLog(silent = true)
+            }.onFailure { err ->
+                _state.update { it.copy(phoneBusy = false, snackbarMessage = err.message ?: "Erro ao limpar registro") }
+            }
+        }
+    }
+
+    fun loadPhoneAccount() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(phoneBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getPhoneAccount() } }
+            res.onSuccess { acc ->
+                _state.update { it.copy(phoneBusy = false, phoneAccount = acc) }
+            }.onFailure { err ->
+                _state.update { it.copy(phoneBusy = false, snackbarMessage = err.message ?: "Erro ao obter conta SIP") }
+            }
+        }
+    }
+
+    fun hidePhoneAccount() {
+        _state.update { it.copy(phoneAccount = null) }
+    }
+
+    fun loadPhoneLicense() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(phoneBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getPhoneLicense() } }
+            res.onSuccess { txt ->
+                _state.update { it.copy(phoneBusy = false, phoneLicense = txt) }
+            }.onFailure { err ->
+                _state.update { it.copy(phoneBusy = false, snackbarMessage = err.message ?: "Erro ao ler licenças") }
+            }
+        }
+    }
+
+    fun dismissPhoneLicense() {
+        _state.update { it.copy(phoneLicense = null) }
+    }
+
+    fun installPhone(part: String = "phone") {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(phoneBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.installPhone(part, true, "pt") } }
+            res.onSuccess { st ->
+                _state.update { it.copy(phoneStatus = st, phoneBusy = false) }
+            }.onFailure { err ->
+                _state.update { it.copy(phoneBusy = false, snackbarMessage = err.message ?: "Erro ao iniciar instalação") }
+            }
+        }
+    }
+
+    fun configurePhone(
+        enabled: Boolean? = null,
+        mode: String? = null,
+        user: String? = null,
+        password: String? = null,
+        newPassword: Boolean? = null,
+        port: Int? = null,
+        areaCode: String? = null,
+        maxCallMinutes: Int? = null,
+        imsOff: Boolean? = null,
+        doneMessage: String? = null,
+        reloadAccountAfter: Boolean = false,
+    ) {
+        if (!hasLocalNetworkAccess()) return
+        val body = buildJsonObject {
+            if (enabled != null) put("enabled", JsonPrimitive(enabled))
+            if (mode != null) put("mode", JsonPrimitive(mode))
+            if (user != null) put("user", JsonPrimitive(user))
+            if (password != null) put("password", JsonPrimitive(password))
+            if (newPassword == true) put("new_password", JsonPrimitive(true))
+            if (port != null) put("port", JsonPrimitive(port))
+            if (areaCode != null) put("area_code", JsonPrimitive(areaCode))
+            if (maxCallMinutes != null) put("max_call_minutes", JsonPrimitive(maxCallMinutes))
+            if (imsOff != null) put("ims_off", JsonPrimitive(imsOff))
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(phoneBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.configurePhone(body, "pt") } }
+            res.onSuccess { st ->
+                _state.update {
+                    it.copy(
+                        phoneStatus = st,
+                        phoneBusy = false,
+                        snackbarMessage = doneMessage ?: it.snackbarMessage,
+                    )
+                }
+                if (reloadAccountAfter || _state.value.phoneAccount != null) {
+                    loadPhoneAccount()
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(phoneBusy = false, snackbarMessage = err.message ?: "Erro ao configurar Telefone") }
+            }
+        }
+    }
+
+    fun approvePhoneProfile(id: String, allow: Boolean?, doneMessage: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(phoneBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.approvePhoneProfile(id, allow, "pt") } }
+            res.onSuccess { st ->
+                _state.update { it.copy(phoneStatus = st, phoneBusy = false, snackbarMessage = doneMessage) }
+            }.onFailure { err ->
+                _state.update { it.copy(phoneBusy = false, snackbarMessage = err.message ?: "Erro ao atualizar perfil") }
+            }
+        }
+    }
+
+    fun restartPhoneLine() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(phoneBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.restartPhoneLine("pt") } }
+            res.onSuccess { st ->
+                _state.update { it.copy(phoneStatus = st, phoneBusy = false, snackbarMessage = "Reiniciando a linha.") }
+            }.onFailure { err ->
+                _state.update { it.copy(phoneBusy = false, snackbarMessage = err.message ?: "Erro ao reiniciar linha") }
+            }
+        }
+    }
+
+    fun removePhone(part: String = "phone", purge: Boolean = false) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(phoneBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.removePhone(part, purge, "pt") } }
+            res.onSuccess { st ->
+                _state.update {
+                    it.copy(
+                        phoneStatus = st,
+                        phoneAccount = if (part == "phone") null else it.phoneAccount,
+                        phoneJournal = if (part == "phone") null else it.phoneJournal,
+                        phoneBusy = false,
+                        snackbarMessage = "Componente removido.",
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(phoneBusy = false, snackbarMessage = err.message ?: "Erro ao remover componente") }
+            }
+        }
+    }
+
+    // --- Bot do Telegram ---
+
+    fun refreshTelegram(silent: Boolean = false) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            if (!silent) _state.update { it.copy(telegramBusy = true) }
+            val wasPairing = _state.value.telegramStatus.pairing != null
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getTelegramStatus("pt") } }
+            res.onSuccess { st ->
+                val justLinked = wasPairing && st.pairing == null && st.configured && st.running
+                _state.update {
+                    it.copy(
+                        telegramStatus = st,
+                        telegramBusy = false,
+                        snackbarMessage = if (justLinked) "Pronto: só você controla o bot." else it.snackbarMessage,
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        telegramBusy = false,
+                        snackbarMessage = if (silent) it.snackbarMessage else (err.message ?: "Erro ao ler Bot Telegram"),
+                    )
+                }
+            }
+        }
+    }
+
+    fun setupTelegram(token: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(telegramBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.setupTelegram(token, "pt") } }
+            res.onSuccess { st ->
+                _state.update { it.copy(telegramStatus = st, telegramBusy = false) }
+            }.onFailure { err ->
+                _state.update { it.copy(telegramBusy = false, snackbarMessage = err.message ?: "Erro ao vincular bot") }
+            }
+        }
+    }
+
+    fun cancelTelegramPairing() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(telegramBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.cancelTelegramPairing("pt") } }
+            res.onSuccess { st ->
+                _state.update { it.copy(telegramStatus = st, telegramBusy = false) }
+            }.onFailure { err ->
+                _state.update { it.copy(telegramBusy = false, snackbarMessage = err.message ?: "Erro ao cancelar pareamento") }
+            }
+        }
+    }
+
+    fun configureTelegram(
+        enabled: Boolean? = null,
+        lang: String? = null,
+        alerts: Boolean? = null,
+        tempMax: Double? = null,
+        smsAlert: Boolean? = null,
+        smsPush: Boolean? = null,
+        smsText: Boolean? = null,
+    ) {
+        if (!hasLocalNetworkAccess()) return
+        val body = buildJsonObject {
+            if (enabled != null) put("enabled", JsonPrimitive(enabled))
+            if (lang != null) put("lang", JsonPrimitive(lang))
+            if (alerts != null) put("alerts", JsonPrimitive(alerts))
+            if (tempMax != null) put("temp_max", JsonPrimitive(tempMax))
+            if (smsAlert != null) put("sms_alert", JsonPrimitive(smsAlert))
+            if (smsPush != null) put("sms_push", JsonPrimitive(smsPush))
+            if (smsText != null) put("sms_text", JsonPrimitive(smsText))
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(telegramBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.configureTelegram(body, "pt") } }
+            res.onSuccess { st ->
+                _state.update { it.copy(telegramStatus = st, telegramBusy = false, snackbarMessage = "Salvo.") }
+            }.onFailure { err ->
+                _state.update { it.copy(telegramBusy = false, snackbarMessage = err.message ?: "Erro ao salvar Bot Telegram") }
+            }
+        }
+    }
+
+    fun testTelegram() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(telegramBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.testTelegram("pt") } }
+            res.onSuccess {
+                _state.update { it.copy(telegramBusy = false, snackbarMessage = "Mensagem enviada. Confira no Telegram.") }
+            }.onFailure { err ->
+                _state.update { it.copy(telegramBusy = false, snackbarMessage = err.message ?: "Erro ao enviar teste") }
+            }
+        }
+    }
+
+    fun importTelegram() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(telegramBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.importTelegram("pt") } }
+            res.onSuccess { st ->
+                _state.update {
+                    it.copy(
+                        telegramStatus = st,
+                        telegramBusy = false,
+                        snackbarMessage = "nx-bot importado. O bot agora roda dentro do painel.",
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(telegramBusy = false, snackbarMessage = err.message ?: "Erro ao importar nx-bot") }
+            }
+        }
+    }
+
+    fun unlinkTelegram() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(telegramBusy = true) }
+            val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.unlinkTelegram("pt") } }
+            res.onSuccess { st ->
+                _state.update { it.copy(telegramStatus = st, telegramBusy = false, snackbarMessage = "Bot desvinculado.") }
+            }.onFailure { err ->
+                _state.update { it.copy(telegramBusy = false, snackbarMessage = err.message ?: "Erro ao desvincular bot") }
             }
         }
     }
