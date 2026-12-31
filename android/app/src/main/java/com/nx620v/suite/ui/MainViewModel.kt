@@ -26,6 +26,7 @@ import com.nx620v.suite.core.TPLinkGdprClient
 import com.nx620v.suite.data.AnatelSite
 import com.nx620v.suite.data.AnatelStatus
 import com.nx620v.suite.data.BandScanEntry
+import com.nx620v.suite.data.ConfigProfileItem
 import com.nx620v.suite.data.DdnsStatus
 import com.nx620v.suite.data.EsimInfo
 import com.nx620v.suite.data.HardwareOverview
@@ -126,6 +127,7 @@ data class AppUiState(
     val txpDrop2gDbm: Int? = null,
     val rfPerf: RfPerfProfile? = null,
     val rfPerfPendingRenegotiation: Boolean = false,
+    val configProfiles: List<ConfigProfileItem> = emptyList(),
     val rebootPrompt: RebootPromptState = RebootPromptState(),
     val bootProfileDialogOpen: Boolean = false,
     val bootProfileBusy: Boolean = false,
@@ -720,7 +722,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (dest != Destination.SPEEDTEST) stopNetloadPolling()
         if (!hasLocalNetworkAccess()) return
         when (dest) {
-            Destination.RADIO -> loadRfPerfProfile()
+            Destination.RADIO -> {
+                loadRfPerfProfile()
+                refreshConfigProfiles()
+            }
             Destination.ANATEL -> refreshAnatelAll()
             Destination.ANTENNA -> refreshAntennaPage()
             Destination.HARDWARE -> refreshHardware()
@@ -1565,6 +1570,157 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun revertWifi160Mhz() {
         runAction("Revert 160 MHz", refreshAfter = false, afterAction = { startWifi160AutoPoll() }) {
             remoteGateway.revertWifi160Mhz()
+        }
+    }
+
+    // --- Perfis de Configuração (Snapshots operacionais sem segredos) ---
+
+    fun refreshConfigProfiles() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            val res = runCatchingNonCancel {
+                withContext(Dispatchers.IO) { remoteGateway.getConfigProfiles() }
+            }
+            res.onSuccess { list ->
+                _state.update { it.copy(configProfiles = list) }
+            }
+        }
+    }
+
+    fun captureConfigProfile(
+        name: String,
+        description: String,
+        includeRadio: Boolean,
+        includeHardware: Boolean,
+        includeWifi: Boolean,
+        onDone: () -> Unit = {},
+    ) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) {
+                        remoteGateway.captureConfigProfile(name, description, includeRadio, includeHardware, includeWifi)
+                    }
+                }
+                res.onSuccess { list ->
+                    _state.update { it.copy(configProfiles = list, snackbarMessage = "Perfil \"$name\" salvo.") }
+                    onDone()
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao capturar perfil: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun importConfigProfile(rawJson: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.importConfigProfile(rawJson) }
+                }
+                res.onSuccess { list ->
+                    _state.update { it.copy(configProfiles = list, snackbarMessage = "Perfil importado com sucesso.") }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao importar perfil: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun applyConfigProfile(id: Int) {
+        runAction("Aplicar perfil", refreshAfter = true) {
+            remoteGateway.applyConfigProfile(id)
+        }
+    }
+
+    fun deleteConfigProfile(id: Int) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.deleteConfigProfile(id) }
+                }
+                res.onSuccess { list ->
+                    _state.update { it.copy(configProfiles = list, snackbarMessage = "Perfil removido.") }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao remover perfil: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun exportConfigProfile(context: Context, id: Int) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) {
+                        val (filename, jsonText) = remoteGateway.exportConfigProfileJson(id)
+                        val safeName = filename.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "nx620v-profile-$id.json" }
+                        val dir = File(context.cacheDir, "reports").apply { mkdirs() }
+                        val cacheFile = File(dir, safeName)
+                        cacheFile.writeText(jsonText, Charsets.UTF_8)
+                        var savedToDownloads = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            runCatching {
+                                val values = ContentValues().apply {
+                                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                                    put(MediaStore.Downloads.MIME_TYPE, "application/json")
+                                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                                }
+                                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                                if (uri != null) {
+                                    context.contentResolver.openOutputStream(uri)?.use {
+                                        it.write(jsonText.toByteArray(Charsets.UTF_8))
+                                    }
+                                    savedToDownloads = true
+                                }
+                            }
+                        }
+                        Triple(safeName, cacheFile, savedToDownloads)
+                    }
+                }
+                res.onSuccess { (safeName, cacheFile, savedToDownloads) ->
+                    _state.update {
+                        it.copy(
+                            snackbarMessage = if (savedToDownloads) {
+                                "Perfil salvo em Downloads/$safeName"
+                            } else {
+                                "Perfil pronto para compartilhar ($safeName)"
+                            },
+                        )
+                    }
+                    runCatching {
+                        val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cacheFile)
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/json"
+                            putExtra(Intent.EXTRA_STREAM, shareUri)
+                            putExtra(Intent.EXTRA_SUBJECT, safeName)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(
+                            Intent.createChooser(sendIntent, "Exportar perfil NX620v (.json)")
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro ao exportar perfil: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
         }
     }
 
@@ -2936,6 +3092,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         blockIpv6Leak: Boolean,
         forceTunnelDns: Boolean,
         killSwitch: Boolean,
+        requireTunnelInternet: Boolean = false,
         connect: Boolean,
         onDone: () -> Unit = {},
     ) {
@@ -2954,6 +3111,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             blockIpv6Leak = blockIpv6Leak,
                             forceTunnelDns = forceTunnelDns,
                             killSwitch = killSwitch,
+                            requireTunnelInternet = requireTunnelInternet,
                             connect = connect,
                         )
                     }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.DeviceThermostat
@@ -298,6 +299,45 @@ fun HardwareScreen(
                         color = SignalPoor,
                         style = MaterialTheme.typography.labelMedium,
                     )
+                }
+            }
+        }
+
+        // PMIC & Real Voltages (MT635x AUXADC + DVFS regulators, shown only when hardware exposes them)
+        val pwr = if (t.power.available && t.power.rails.isNotEmpty()) t.power else hw.power
+        if (pwr.available && pwr.rails.isNotEmpty()) {
+            item {
+                SectionCard(
+                    title = "PMIC & Tensões Reais (MT635x)",
+                    icon = Icons.Filled.Bolt,
+                    helpTip = "Tensões medidas diretamente do PMIC MT635x (VSYS via AUXADC e trilhos DVFS da CPU, modem 5G e DRAM).",
+                    trailing = {
+                        pwr.vsysMv?.let { mv ->
+                            StatusPill(
+                                text = String.format(Locale.US, "VSYS %.3f V", mv / 1000.0),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    },
+                ) {
+                    pwr.rails.chunked(3).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { rail ->
+                                val isVolts = rail.mv >= 1000.0
+                                MetricTile(
+                                    label = rail.label.take(14),
+                                    value = if (isVolts) {
+                                        String.format(Locale.US, "%.3f", rail.v)
+                                    } else {
+                                        String.format(Locale.US, "%.0f", rail.mv)
+                                    },
+                                    unit = if (isVolts) "V" else "mV",
+                                    accent = if (rail.group == "input") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

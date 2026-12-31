@@ -1,0 +1,226 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestParseEcellTacDecimal(t *testing.T) {
+	// 1 celula LTE com TAC hexadecimal C58F (50575 decimal)
+	raw := `+ECELL: 1,7,"01A2B3C4","C58F","724","10",123,45,10,-360,-40,20,0,0,0,1850`
+	cells := parseEcell(raw)
+	if len(cells) != 1 {
+		t.Fatalf("expected 1 cell, got %d", len(cells))
+	}
+	if got := str(cells[0]["tac"]); got != "C58F" {
+		t.Fatalf("expected tac C58F, got %q", got)
+	}
+	if got := integer(cells[0]["tac_dec"]); got != 50575 {
+		t.Fatalf("expected tac_dec 50575, got %v", cells[0]["tac_dec"])
+	}
+}
+
+func TestParseCAUlcaActive(t *testing.T) {
+	rawCA := "+EDMFAPP: 6,4,\"LTE PCC\",3,100,1850,5,5,2,1,2,3,0,0,10,15,12,0,0,12,0,50\n" +
+		"+EDMFAPP: 6,4,\"LTE SCC1\",2,2,28,101,9460,3,3\n" +
+		"+EDMFAPP: 6,4,\"LTE SCC2\",2,0,7,102,3100,5,0\n"
+	ca := parseCA(rawCA, "")
+	if !boolean(ca["is_ulca"]) {
+		t.Fatalf("expected is_ulca=true, got %+v", ca)
+	}
+	if got := integer(ca["ul_carrier_count"]); got != 2 {
+		t.Fatalf("expected ul_carrier_count=2, got %d", got)
+	}
+	if got := str(ca["ul_combo"]); got != "B3+B28" {
+		t.Fatalf("expected ul_combo B3+B28, got %q", got)
+	}
+	if got, _ := toFloat(ca["active_ul_bw_mhz"]); got != 30 {
+		t.Fatalf("expected active_ul_bw_mhz=30, got %v", ca["active_ul_bw_mhz"])
+	}
+}
+
+func TestReadPowerTelemetrySysfs(t *testing.T) {
+	root := t.TempDir()
+	iio := filepath.Join(root, "bus", "iio", "devices", "iio_device0")
+	if err := os.MkdirAll(iio, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(iio, "name"), []byte("mt635x-auxadc\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage0_BATADC_input"), []byte("3887\n"), 0o644)
+
+	mkReg := func(id, name, st, uv string) {
+		d := filepath.Join(root, "class", "regulator", "regulator."+id)
+		_ = os.MkdirAll(d, 0o755)
+		_ = os.WriteFile(filepath.Join(d, "name"), []byte(name+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(d, "state"), []byte(st+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(d, "microvolts"), []byte(uv+"\n"), 0o644)
+	}
+	mkReg("0", "regulator-dummy", "", "0")
+	mkReg("5", "5_VBUCK1", "enabled", "856250")
+	mkReg("12", "vmd11", "enabled", "600000")
+	mkReg("16", "vsim1", "enabled", "1800000")
+	mkReg("33", "vrf18", "disabled", "1800000") // disabled RF secondary rail should be hidden
+
+	pwr := readPowerTelemetry(root)
+	if !boolean(pwr["available"]) {
+		t.Fatalf("expected available=true, got %+v", pwr)
+	}
+	if vsys, _ := toFloat(pwr["vsys_mv"]); vsys != 3887 {
+		t.Fatalf("expected vsys_mv=3887, got %v", pwr["vsys_mv"])
+	}
+	rails, _ := pwr["rails"].([]M)
+	if len(rails) != 4 {
+		t.Fatalf("expected 4 rails (vsys + 5_VBUCK1 + vmd11 + vsim1), got %d: %+v", len(rails), rails)
+	}
+	if str(rails[0]["id"]) != "vsys" || str(rails[1]["id"]) != "5_VBUCK1" || str(rails[2]["id"]) != "vmd11" || str(rails[3]["id"]) != "vsim1" {
+		t.Fatalf("unexpected rail order: %+v", rails)
+	}
+}
+
+func TestWireGuardLanConflictAndHealthCheckFailover(t *testing.T) {
+	if err := checkLanConflictV4("192.168.1.1/24", "192.168.1.0/24"); err == nil {
+		t.Fatal("expected LAN subnet conflict error")
+	}
+	if err := checkLanConflictV4("10.66.66.1/24", "192.168.1.0/24"); err != nil {
+		t.Fatalf("unexpected conflict error: %v", err)
+	}
+
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh := &wgMockShell{}
+	w := NewWireGuard(sh, st, dir)
+	w.eng = &fakeWGEngine{}
+	w.healthInitialDelay = 15 * time.Millisecond
+	w.healthInterval = 20 * time.Millisecond
+
+	var probeOK atomic.Bool
+	probeOK.Store(false)
+	w.probeFn = func(localIPv4, dnsCSV string) bool {
+		return probeOK.Load()
+	}
+
+	priv, _, _ := wgGenerateKeyPair()
+	_, peerPub, _ := wgGenerateKeyPair()
+	conf := "[Interface]\nPrivateKey = " + priv + "\nAddress = 10.77.77.2/32\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = " + peerPub + "\nEndpoint = 203.0.113.10:51820\nAllowedIPs = 0.0.0.0/0\n"
+	reqTrue := true
+	name := "HealthVPN"
+	status, err := w.AddClientProfile(wgClientConfigReq{
+		Conf:                  &conf,
+		Name:                  &name,
+		Connect:               &reqTrue,
+		RequireTunnelInternet: &reqTrue,
+	})
+	if err != nil {
+		t.Fatalf("AddClientProfile failed: %v", err)
+	}
+	defer w.Stop()
+
+	cli := status["client"].(M)
+	if str(cli["tunnel_health"]) != "probing" || boolean(cli["tunnel_routing_active"]) {
+		t.Fatalf("expected initial probing with routing inactive, got health=%v active=%v", cli["tunnel_health"], cli["tunnel_routing_active"])
+	}
+
+	// Tunnel comes online -> routing activates
+	probeOK.Store(true)
+	deadline := time.Now().Add(800 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		c := w.Status()["client"].(M)
+		if str(c["tunnel_health"]) == "ok" && boolean(c["tunnel_routing_active"]) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	c := w.Status()["client"].(M)
+	if str(c["tunnel_health"]) != "ok" || !boolean(c["tunnel_routing_active"]) {
+		t.Fatalf("expected tunnel_health=ok & routing active, got %v / %v", c["tunnel_health"], c["tunnel_routing_active"])
+	}
+
+	// Tunnel drops -> after 3 failures, fallback to WAN
+	probeOK.Store(false)
+	deadline = time.Now().Add(1200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		c = w.Status()["client"].(M)
+		if str(c["tunnel_health"]) == "fallback" && !boolean(c["tunnel_routing_active"]) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	c = w.Status()["client"].(M)
+	if str(c["tunnel_health"]) != "fallback" || boolean(c["tunnel_routing_active"]) {
+		t.Fatalf("expected fallback with routing inactive, got %v / %v", c["tunnel_health"], c["tunnel_routing_active"])
+	}
+
+	// Tunnel recovers -> routing re-activates automatically
+	probeOK.Store(true)
+	deadline = time.Now().Add(800 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		c = w.Status()["client"].(M)
+		if str(c["tunnel_health"]) == "ok" && boolean(c["tunnel_routing_active"]) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	c = w.Status()["client"].(M)
+	if str(c["tunnel_health"]) != "ok" || !boolean(c["tunnel_routing_active"]) {
+		t.Fatalf("expected auto-recovery to ok, got %v / %v", c["tunnel_health"], c["tunnel_routing_active"])
+	}
+}
+
+func TestSanitizeImportedProfileStripsSecrets(t *testing.T) {
+	p, err := sanitizeImportedProfile(importProfileReq{
+		Schema:      profileExportSchema,
+		Name:        "Perfil Campo",
+		Description: "5G+4G otimizado",
+		Config: M{
+			"type": "profile",
+			"radio": M{
+				"rat":        "5g4g",
+				"sa_enabled": true,
+				"lte":        []any{"B1", "B3", "B28"},
+				"nr":         []any{"N78"},
+				"secret_key": "should-be-dropped",
+			},
+			"hardware": M{
+				"fan_mode":      "curve",
+				"cpu_governor":  "schedutil",
+				"hwnat_enabled": true,
+				"password":      "should-be-dropped",
+			},
+			"wifi": M{
+				"wifi_160_enabled": false,
+				"txp_5g":           75,
+				"ssid_password":    "should-be-dropped",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("sanitizeImportedProfile failed: %v", err)
+	}
+	env := exportProfileEnvelope(p)
+	if str(env["schema"]) != profileExportSchema {
+		t.Fatalf("unexpected schema: %v", env["schema"])
+	}
+	rawJSON := string(toJSON(env))
+	if containsAny(rawJSON, "should-be-dropped", "secret_key", "ssid_password") {
+		t.Fatalf("secrets were not stripped from imported profile: %s", rawJSON)
+	}
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if len(sub) > 0 && len(s) >= len(sub) {
+			for i := 0; i <= len(s)-len(sub); i++ {
+				if s[i:i+len(sub)] == sub {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

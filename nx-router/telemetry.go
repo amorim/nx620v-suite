@@ -230,7 +230,9 @@ func (m *Modem) Collect(s Scope) (M, error) {
 	if serving != nil {
 		if boolean(ca["active"]) {
 			serving["ca_combo"], serving["ca_count"] = ca["combo"], ca["carrier_count"]
+			serving["is_ulca"], serving["ul_combo"], serving["ul_carrier_count"] = ca["is_ulca"], ca["ul_combo"], ca["ul_carrier_count"]
 			serving["total_dl_bw_mhz"], serving["total_ul_bw_mhz"] = ca["total_dl_bw_mhz"], ca["total_ul_bw_mhz"]
+			serving["active_ul_bw_mhz"] = ca["active_ul_bw_mhz"]
 		}
 		servingOut = serving
 	}
@@ -265,7 +267,7 @@ func (m *Modem) Collect(s Scope) (M, error) {
 		"csq_raw": "", "cops_raw": "", "lock": m.lock, "bands": m.bands, "ca": ca, "serving": servingOut, "cells": cells,
 		"wan_iface": wanIf, "ipv4": ipv4, "ipv6": ipv6,
 		"mobiledog_running": mdState == "running", "mobiledog_state": mdState, "mobiledog_pid": mdPid,
-		"thermals": th, "throttling": m.throttling, "system": sys,
+		"thermals": th, "power": readPowerTelemetry("/sys"), "throttling": m.throttling, "system": sys,
 		"wifi_live": M{"ra0": w2, "rai0": w5}, "wifi_radios": radios,
 		"extra_rf": extra, "web": web, "fan": m.fanStatus(secs["FAN"], secs["FANRPM"], th),
 	}, nil

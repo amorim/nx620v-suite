@@ -12,6 +12,7 @@ data class CellInfo(
     val enbId: Long? = null,
     val sectorId: Int? = null,
     val tac: String = "",
+    val tacDec: Int? = null,
     val plmn: String = "",
     val operator: String = "-",
     val pci: Int? = null,
@@ -43,6 +44,7 @@ data class CaCarrierInfo(
     val ulBwMhz: Double? = null,
     val dlState: Int? = null,
     val ulState: Int? = null,
+    val ulActive: Boolean = false,
     val scsKhz: Int? = null,
     val rsrp: Double? = null,
     val rsrq: Double? = null,
@@ -71,6 +73,10 @@ data class CaInfo(
     val totalDlBwMhz: Double? = null,
     val activeDlBwMhz: Double? = null,
     val totalUlBwMhz: Double? = null,
+    val isUlca: Boolean = false,
+    val ulCarrierCount: Int = 0,
+    val ulCombo: String = "",
+    val activeUlBwMhz: Double? = null,
     val cqi: Int? = null,
     val ri: Int? = null,
     val ulRi: Int? = null,
@@ -139,6 +145,31 @@ data class ThrottlingInfo(
     val activeLabels: List<String> = emptyList(),
     val warnings: List<String> = emptyList(),
     val devices: List<CoolingDeviceInfo> = emptyList(),
+)
+
+data class PowerRailInfo(
+    val id: String = "",
+    val name: String = "",
+    val label: String = "",
+    val group: String = "",
+    val mv: Double = 0.0,
+    val v: Double = 0.0,
+    val state: String = "enabled",
+)
+
+data class PowerTelemetry(
+    val available: Boolean = false,
+    val source: String = "",
+    val vsysMv: Double? = null,
+    val rails: List<PowerRailInfo> = emptyList(),
+)
+
+data class ConfigProfileItem(
+    val id: Int,
+    val name: String,
+    val description: String = "",
+    val type: String = "",
+    val sections: List<String> = emptyList(),
 )
 
 data class SystemMetrics(
@@ -290,6 +321,7 @@ data class TelemetrySnapshot(
     val mobiledogRunning: Boolean = false,
     val thermals: Map<String, Double> = emptyMap(),
     val throttling: ThrottlingInfo = ThrottlingInfo(),
+    val power: PowerTelemetry = PowerTelemetry(),
     val system: SystemMetrics = SystemMetrics(),
     val ethPorts: List<EthPortInfo> = emptyList(),
     val wifi24: WifiRadioSummary = WifiRadioSummary(name = "ra0"),
@@ -461,6 +493,7 @@ data class HardwareOverview(
     val fan: FanStatus = FanStatus(),
     val privacy: PrivacyStatus = PrivacyStatus(),
     val diagStream: DiagStreamStatus = DiagStreamStatus(),
+    val power: PowerTelemetry = PowerTelemetry(),
 )
 
 data class WifiRadioInfo(
@@ -911,6 +944,10 @@ data class WgClientState(
     val txBytes: Long = 0L,
     val lastHandshakeSec: Long = 0L,
     val online: Boolean = false,
+    val requireTunnelInternet: Boolean = false,
+    val tunnelHealth: String = "disabled",
+    val tunnelRoutingActive: Boolean = false,
+    val tunnelHealthFailures: Int = 0,
 )
 
 data class WgClientProfile(
@@ -934,6 +971,7 @@ data class WgClientProfile(
     val blockIpv6Leak: Boolean = false,
     val forceTunnelDns: Boolean = false,
     val killSwitch: Boolean = false,
+    val requireTunnelInternet: Boolean = false,
     val rxBytes: Long = 0L,
     val txBytes: Long = 0L,
     val lastHandshakeSec: Long = 0L,

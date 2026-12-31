@@ -31,8 +31,10 @@ import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
 import BoltRoundedIcon from '@mui/icons-material/BoltRounded';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
+import FileDownloadRoundedIcon from '@mui/icons-material/FileDownloadRounded';
+import FileUploadRoundedIcon from '@mui/icons-material/FileUploadRounded';
 import { useTranslation } from 'react-i18next';
-import { apiFetch, isApiSuccess, isModemError } from '../api/client';
+import { apiFetch, getUiPin, isApiSuccess, isModemError } from '../api/client';
 import { ConsoleBox } from '../components/ConsoleBox';
 import { HelpBadge, HelpTip } from '../components/HelpTip';
 import { useApp } from '../context/AppContext';
@@ -69,9 +71,15 @@ export const RadioPage: React.FC = () => {
   const [selUmts, setSelUmts] = useState<number[]>([]);
   const bandsSyncedRef = useRef(false);
 
-  // Preset dialog
+  // Config Profiles / Presets dialog
   const [presetDlg, setPresetDlg] = useState(false);
   const [presetName, setPresetName] = useState('');
+  const [presetDesc, setPresetDesc] = useState('');
+  const [profRadio, setProfRadio] = useState(true);
+  const [profHardware, setProfHardware] = useState(true);
+  const [profWifi, setProfWifi] = useState(true);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const profileFileRef = useRef<HTMLInputElement | null>(null);
 
   // Scanner
   const [scanBands, setScanBands] = useState('1,3,7,28');
@@ -399,46 +407,75 @@ export const RadioPage: React.FC = () => {
     }
   };
 
-  const savePreset = async () => {
+  const captureProfile = async () => {
     const name = presetName.trim();
     if (!name) return;
-    const earfcn = parseInt(lckEarfcn, 10);
-    if (Number.isNaN(earfcn) || earfcn < 0) {
-      notify('EARFCN inválido para salvar no preset', 'warning');
+    if (!profRadio && !profHardware && !profWifi) {
+      notify('Selecione ao menos uma seção para capturar.', 'warning');
       return;
     }
-    const pci = lckPci.trim() === '' ? null : parseInt(lckPci, 10);
-    if (pci !== null && Number.isNaN(pci)) {
-      notify('PCI inválido para salvar no preset', 'warning');
-      return;
-    }
+    setProfileBusy(true);
     try {
-      const r = await apiFetch('/api/presets', {
+      const r = await apiFetch('/api/presets/capture', {
         method: 'POST',
         body: JSON.stringify({
           name,
-          description: `EARFCN ${earfcn}${pci != null ? ` PCI ${pci}` : ''}`,
-          config: { type: 'earfcn', earfcn, pci, rat: lckRatMode, rat_code: parseInt(lckRat, 10), mode: parseInt(lckMode, 10) },
+          description: presetDesc.trim(),
+          include: { radio: profRadio, hardware: profHardware, wifi: profWifi },
         }),
       });
       setPresets(r.presets || []);
       setPresetDlg(false);
       setPresetName('');
-      notify('Preset saved', 'success');
+      setPresetDesc('');
+      notify(t('radio.profileCaptured'), 'success');
     } catch (e) {
       notify((e as Error).message, 'error');
+    } finally {
+      setProfileBusy(false);
     }
   };
 
-  const applyPreset = async (id: number) => {
+  const importProfileFile = async (file: File) => {
+    setProfileBusy(true);
     try {
-      await apiFetch(`/api/presets/${id}/apply`, { method: 'POST' });
+      const raw = await file.text();
+      const parsed = JSON.parse(raw);
+      const r = await apiFetch('/api/presets/import', {
+        method: 'POST',
+        body: JSON.stringify(parsed),
+      });
+      setPresets(r.presets || []);
+      notify(t('radio.profileImported'), 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  const exportProfile = (id: number) => {
+    const pin = getUiPin();
+    const qs = pin ? `?pin=${encodeURIComponent(pin)}` : '';
+    window.open(`/api/presets/${id}/export${qs}`, '_blank');
+  };
+
+  const applyPreset = async (id: number) => {
+    setProfileBusy(true);
+    try {
+      const res = await apiFetch<{ ok?: boolean; applied?: string[]; warnings?: string[] }>(`/api/presets/${id}/apply`, { method: 'POST' });
       ratSyncedRef.current = false;
       bandsSyncedRef.current = false;
-      notify('Preset applied', 'success');
+      if (res?.warnings && res.warnings.length > 0) {
+        notify(`${t('radio.profileApplied')} (${res.warnings.join('; ')})`, 'warning');
+      } else {
+        notify(t('radio.profileApplied'), 'success');
+      }
       await refreshNow();
     } catch (e) {
       notify((e as Error).message, 'error');
+    } finally {
+      setProfileBusy(false);
     }
   };
 
@@ -954,54 +991,120 @@ export const RadioPage: React.FC = () => {
         </CardContent>
       </Card>
 
-      {/* Presets & Scanner */}
+      {/* Config Profiles & Scanner */}
       <Grid container spacing={2}>
         <Grid size={{ xs: 12, lg: 6 }}>
           <Card sx={{ height: '100%' }}>
             <CardHeader
-              title={t('radio.presets')}
+              title={
+                <Stack direction="row" alignItems="center" spacing={0.5}>
+                  <span>{t('radio.presets')}</span>
+                  <HelpBadge tip={t('tips.radioProfiles')} />
+                </Stack>
+              }
+              subheader={t('radio.profilesSubtitle')}
               action={
-                <Button size="small" variant="outlined" startIcon={<AddRoundedIcon />} onClick={() => setPresetDlg(true)}>
-                  {t('radio.saveCurrent')}
-                </Button>
+                <Stack direction="row" spacing={0.75} alignItems="center">
+                  <input
+                    ref={profileFileRef}
+                    type="file"
+                    accept=".json,application/json"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void importProfileFile(f);
+                      e.target.value = '';
+                    }}
+                  />
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<FileUploadRoundedIcon />}
+                    disabled={profileBusy}
+                    onClick={() => profileFileRef.current?.click()}
+                  >
+                    {t('radio.importProfile')}
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="contained"
+                    startIcon={<AddRoundedIcon />}
+                    disabled={profileBusy}
+                    onClick={() => setPresetDlg(true)}
+                  >
+                    {t('radio.saveCurrent')}
+                  </Button>
+                </Stack>
               }
             />
             <CardContent>
-              <Stack spacing={1}>
-                {presets.map((p) => (
-                  <Box
-                    key={p.id}
-                    sx={{
-                      p: 1.25,
-                      borderRadius: 3,
-                      bgcolor: theme.m3.surfaceContainer,
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 1,
-                    }}
-                  >
-                    <Box>
-                      <Typography variant="body2" fontWeight={600}>
-                        {p.name}
-                      </Typography>
-                      {p.description && (
-                        <Typography variant="caption" color="text.secondary">
-                          {p.description}
-                        </Typography>
-                      )}
-                    </Box>
-                    <Stack direction="row" spacing={0.5}>
-                      <IconButton size="small" color="primary" onClick={() => applyPreset(p.id)}>
-                        <PlayArrowRoundedIcon fontSize="small" />
-                      </IconButton>
-                      <IconButton size="small" color="error" onClick={() => deletePreset(p.id)}>
-                        <DeleteOutlineRoundedIcon fontSize="small" />
-                      </IconButton>
-                    </Stack>
-                  </Box>
-                ))}
-              </Stack>
+              {presets.length === 0 ? (
+                <Typography variant="body2" color="text.secondary">
+                  {t('radio.profileEmpty')}
+                </Typography>
+              ) : (
+                <Stack spacing={1}>
+                  {presets.map((p) => {
+                    const cfg = (p.config || {}) as Record<string, any>;
+                    const isProfile = cfg.type === 'profile';
+                    const tags: string[] = [];
+                    if (isProfile) {
+                      if (cfg.radio) tags.push('Rádio');
+                      if (cfg.hardware) tags.push('Hardware');
+                      if (cfg.wifi) tags.push('Wi-Fi');
+                    } else if (cfg.type === 'earfcn') {
+                      tags.push(`EARFCN ${cfg.earfcn ?? ''}`.trim());
+                    }
+                    return (
+                      <Box
+                        key={p.id}
+                        sx={{
+                          p: 1.25,
+                          borderRadius: 3,
+                          bgcolor: theme.m3.surfaceContainer,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 1,
+                        }}
+                      >
+                        <Box sx={{ minWidth: 0 }}>
+                          <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                            <Typography variant="body2" fontWeight={600}>
+                              {p.name}
+                            </Typography>
+                            {tags.map((tg) => (
+                              <Chip key={tg} size="small" variant="outlined" label={tg} sx={{ height: 19, fontSize: '0.66rem' }} />
+                            ))}
+                          </Stack>
+                          {p.description && (
+                            <Typography variant="caption" color="text.secondary" display="block">
+                              {p.description}
+                            </Typography>
+                          )}
+                        </Box>
+                        <Stack direction="row" spacing={0.25} flexShrink={0}>
+                          <HelpTip tip={t('common.apply')}>
+                            <IconButton size="small" color="primary" disabled={profileBusy} onClick={() => applyPreset(p.id)}>
+                              <PlayArrowRoundedIcon fontSize="small" />
+                            </IconButton>
+                          </HelpTip>
+                          <HelpTip tip={t('radio.exportProfile')}>
+                            <IconButton size="small" disabled={profileBusy} onClick={() => exportProfile(p.id)}>
+                              <FileDownloadRoundedIcon fontSize="small" />
+                            </IconButton>
+                          </HelpTip>
+                          <HelpTip tip={t('common.delete')}>
+                            <IconButton size="small" color="error" disabled={profileBusy} onClick={() => deletePreset(p.id)}>
+                              <DeleteOutlineRoundedIcon fontSize="small" />
+                            </IconButton>
+                          </HelpTip>
+                        </Stack>
+                      </Box>
+                    );
+                  })}
+                </Stack>
+              )}
             </CardContent>
           </Card>
         </Grid>
@@ -1040,23 +1143,53 @@ export const RadioPage: React.FC = () => {
         </Grid>
       </Grid>
 
-      <Dialog open={presetDlg} onClose={() => setPresetDlg(false)} maxWidth="xs" fullWidth>
-        <DialogTitle>{t('dialogs.savePresetTitle')}</DialogTitle>
+      <Dialog open={presetDlg} onClose={() => !profileBusy && setPresetDlg(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>{t('radio.saveCurrent')}</DialogTitle>
         <DialogContent>
-          <TextField
-            autoFocus
-            size="small"
-            fullWidth
-            sx={{ mt: 1 }}
-            label={t('dialogs.presetName')}
-            value={presetName}
-            onChange={(e) => setPresetName(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && savePreset()}
-          />
+          <Stack spacing={1.5} sx={{ mt: 1 }}>
+            <TextField
+              autoFocus
+              size="small"
+              fullWidth
+              label={t('radio.profileName')}
+              value={presetName}
+              onChange={(e) => setPresetName(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && captureProfile()}
+            />
+            <TextField
+              size="small"
+              fullWidth
+              label={t('radio.profileDesc')}
+              value={presetDesc}
+              onChange={(e) => setPresetDesc(e.target.value)}
+            />
+            <Box>
+              <Typography variant="caption" color="text.secondary" fontWeight={600} display="block" mb={0.5}>
+                {t('radio.profileSections')}
+              </Typography>
+              <Stack spacing={0}>
+                <FormControlLabel
+                  control={<Checkbox size="small" checked={profRadio} onChange={(e) => setProfRadio(e.target.checked)} />}
+                  label={<Typography variant="body2">{t('radio.profileSectionRadio')}</Typography>}
+                />
+                <FormControlLabel
+                  control={<Checkbox size="small" checked={profHardware} onChange={(e) => setProfHardware(e.target.checked)} />}
+                  label={<Typography variant="body2">{t('radio.profileSectionHardware')}</Typography>}
+                />
+                <FormControlLabel
+                  control={<Checkbox size="small" checked={profWifi} onChange={(e) => setProfWifi(e.target.checked)} />}
+                  label={<Typography variant="body2">{t('radio.profileSectionWifi')}</Typography>}
+                />
+              </Stack>
+            </Box>
+            <Typography variant="caption" color="text.secondary">
+              {t('radio.profileNoSecretsHint')}
+            </Typography>
+          </Stack>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
-          <Button onClick={() => setPresetDlg(false)}>{t('common.cancel')}</Button>
-          <Button variant="contained" onClick={savePreset}>
+          <Button onClick={() => setPresetDlg(false)} disabled={profileBusy}>{t('common.cancel')}</Button>
+          <Button variant="contained" disabled={profileBusy || !presetName.trim()} onClick={captureProfile}>
             {t('common.save')}
           </Button>
         </DialogActions>

@@ -1,26 +1,37 @@
 package com.nx620v.suite.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NetworkCell
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -34,6 +45,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,7 +54,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.nx620v.suite.core.RfCalc
@@ -64,22 +78,105 @@ fun RadioScreen(
     state: AppUiState,
     vm: MainViewModel,
 ) {
+    val ctx = LocalContext.current
     val t = state.telemetry
-    var selectedLte by remember(state.config.host) { mutableStateOf(RfCalc.SUPPORTED_LTE_BANDS.toSet()) }
-    var selectedNr by remember(state.config.host) { mutableStateOf(RfCalc.SUPPORTED_NR_BANDS.toSet()) }
-    var initializedBands by remember(state.config.host) { mutableStateOf(false) }
+    var selectedLte by remember(state.config.host) {
+        mutableStateOf(t.bands?.lte?.toSet()?.takeIf { it.isNotEmpty() } ?: RfCalc.SUPPORTED_LTE_BANDS.toSet())
+    }
+    var selectedNr by remember(state.config.host) {
+        mutableStateOf(t.bands?.nr?.toSet()?.takeIf { it.isNotEmpty() } ?: RfCalc.SUPPORTED_NR_BANDS.toSet())
+    }
 
     var tech3g by remember(state.config.host) { mutableStateOf(true) }
     var tech4g by remember(state.config.host) { mutableStateOf(true) }
     var tech5g by remember(state.config.host) { mutableStateOf(true) }
     var initializedRat by remember(state.config.host) { mutableStateOf(false) }
 
-    LaunchedEffect(t.bands) {
-        if (!initializedBands && t.bands != null) {
-            selectedLte = t.bands.lte.toSet().ifEmpty { RfCalc.SUPPORTED_LTE_BANDS.toSet() }
-            selectedNr = t.bands.nr.toSet().ifEmpty { RfCalc.SUPPORTED_NR_BANDS.toSet() }
-            initializedBands = true
+    val bandKey = remember(t.bands) {
+        t.bands?.let { it.lte.sorted() to it.nr.sorted() }
+    }
+    LaunchedEffect(bandKey) {
+        val b = t.bands ?: return@LaunchedEffect
+        if (b.lte.isNotEmpty() || b.nr.isNotEmpty()) {
+            selectedLte = b.lte.toSet()
+            selectedNr = b.nr.toSet()
         }
+    }
+
+    // Config Profiles capture/import dialogs
+    var showCaptureProfile by remember { mutableStateOf(false) }
+    var profName by remember { mutableStateOf("") }
+    var profDesc by remember { mutableStateOf("") }
+    var profRadio by remember { mutableStateOf(true) }
+    var profHardware by remember { mutableStateOf(true) }
+    var profWifi by remember { mutableStateOf(true) }
+
+    val importProfileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+        }.getOrNull()?.let { raw ->
+            vm.importConfigProfile(raw)
+        }
+    }
+
+    if (showCaptureProfile) {
+        AlertDialog(
+            onDismissRequest = { if (!state.busy) showCaptureProfile = false },
+            title = { Text("Capturar Perfil Atual") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = profName,
+                        onValueChange = { profName = it },
+                        label = { Text("Nome do perfil") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = profDesc,
+                        onValueChange = { profDesc = it },
+                        label = { Text("Descrição (opcional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = profRadio, onCheckedChange = { profRadio = it })
+                        Text("Rádio (RAT, 5G SA, Bandas, RF NVRAM)", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = profHardware, onCheckedChange = { profHardware = it })
+                        Text("Hardware (Cooler, CPU, HWNAT, LEDs)", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = profWifi, onCheckedChange = { profWifi = it })
+                        Text("Wi-Fi (160 MHz, canal, TxP)", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(
+                        "Senhas Wi-Fi, credenciais do roteador, chaves WireGuard e tokens DDNS nunca são exportados.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCaptureProfile = false }, enabled = !state.busy) { Text("Cancelar") }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !state.busy && profName.isNotBlank() && (profRadio || profHardware || profWifi),
+                    onClick = {
+                        val n = profName.trim()
+                        val d = profDesc.trim()
+                        vm.captureConfigProfile(n, d, profRadio, profHardware, profWifi) {
+                            showCaptureProfile = false
+                            profName = ""
+                            profDesc = ""
+                        }
+                    },
+                ) { Text("Salvar") }
+            },
+        )
     }
 
     LaunchedEffect(t.ratPref) {
@@ -357,7 +454,7 @@ fun RadioScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { vm.applyBandLock(selectedLte.sorted(), selectedNr.sorted()) },
-                        enabled = !state.busy && selectedLte.isNotEmpty() && selectedNr.isNotEmpty(),
+                        enabled = !state.busy && (selectedLte.isNotEmpty() || selectedNr.isNotEmpty()),
                     ) {
                         Text("Apply Bands")
                     }
@@ -596,6 +693,83 @@ fun RadioScreen(
                                 fontFamily = FontFamily.Monospace,
                                 color = rsrpColor(r.rsrp),
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Perfis de Configuração (Snapshots operacionais sem segredos)
+        item {
+            SectionCard(
+                title = "Perfis de Configuração (${state.configProfiles.size})",
+                icon = Icons.Filled.Bookmark,
+                helpTip = "Salva e compartilha snapshots operacionais (Rádio, Hardware e Wi-Fi) em JSON sanitizado sem nenhuma senha ou chave privada.",
+                trailing = {
+                    IconButton(onClick = { vm.refreshConfigProfiles() }, enabled = !state.busy) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Atualizar perfis")
+                    }
+                },
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { showCaptureProfile = true },
+                        enabled = !state.busy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Capturar atual")
+                    }
+                    OutlinedButton(
+                        onClick = { importProfileLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
+                        enabled = !state.busy,
+                    ) {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Importar JSON")
+                    }
+                }
+                if (state.configProfiles.isEmpty()) {
+                    Text(
+                        text = "Nenhum perfil salvo ainda. Capture o estado atual ou importe um arquivo .json.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    state.configProfiles.forEachIndexed { idx, p ->
+                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(p.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    p.sections.forEach { sec ->
+                                        StatusPill(sec, MaterialTheme.colorScheme.secondary)
+                                    }
+                                }
+                                if (p.description.isNotBlank()) {
+                                    Text(
+                                        text = p.description,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { vm.applyConfigProfile(p.id) }, enabled = !state.busy) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = "Aplicar perfil", tint = MaterialTheme.colorScheme.primary)
+                                }
+                                IconButton(onClick = { vm.exportConfigProfile(ctx, p.id) }, enabled = !state.busy) {
+                                    Icon(Icons.Filled.Download, contentDescription = "Exportar JSON")
+                                }
+                                IconButton(onClick = { vm.deleteConfigProfile(p.id) }, enabled = !state.busy) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Remover perfil", tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
                         }
                     }
                 }

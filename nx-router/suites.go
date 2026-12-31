@@ -209,7 +209,7 @@ func (s *Suites) overview() (M, error) {
 		"master_led": num(reLedSw, sec("ANT")), "wan_cfg": w, "easymesh": mesh,
 		"ethernet": M{"eth0": link(best), "eth1": link(e1)}, "ethernet_ports": ports,
 		"switch_rtl8367s": M{"hw_led": num(reHwLed, sec("SW")), "port_mirror": num(reMirror, sec("SW"))},
-		"hwnat":           M{"enabled": hnatOn, "raw": hnat}, "storage": storage, "mtd_slots": sec("MTD"), "arp": arp, "dhcp_clients": dhcp,
+		"hwnat":           M{"enabled": hnatOn, "raw": hnat}, "power": readPowerTelemetry("/sys"), "storage": storage, "mtd_slots": sec("MTD"), "arp": arp, "dhcp_clients": dhcp,
 		"routes": sec("ROUTE"), "daemons": daemons, "errors": errs,
 	}, nil
 }

@@ -664,6 +664,78 @@ export const HardwarePage: React.FC = () => {
         </CardContent>
       </Card>
 
+      {/* PMIC & Live Voltages (only when real hardware sensors are available) */}
+      {(() => {
+        const pwr = telemetry?.power || overview?.power;
+        const rails = Array.isArray(pwr?.rails) ? pwr.rails : [];
+        if (!pwr?.available || rails.length === 0) return null;
+        const groupLabel: Record<string, string> = {
+          input: t('hardware.powerGroupInput'),
+          cpu: t('hardware.powerGroupCpu'),
+          modem: t('hardware.powerGroupModem'),
+          memory: t('hardware.powerGroupMemory'),
+          pmic: t('hardware.powerGroupPmic'),
+          sim: t('hardware.powerGroupSim'),
+        };
+        return (
+          <Card>
+            <CardHeader
+              title={
+                <Stack direction="row" alignItems="center" spacing={0.5}>
+                  <span>{t('hardware.powerTitle')}</span>
+                  <HelpBadge tip={t('tips.hwPowerRails')} />
+                </Stack>
+              }
+              subheader={t('hardware.powerSubtitle')}
+              action={
+                pwr.vsys_mv != null ? (
+                  <Chip
+                    size="small"
+                    label={`VSYS ${(Number(pwr.vsys_mv) / 1000).toFixed(3)} V`}
+                    sx={{
+                      fontFamily: theme.m3.monoFont,
+                      fontWeight: 700,
+                      bgcolor: theme.m3.primaryContainer,
+                      color: theme.m3.onPrimaryContainer,
+                    }}
+                  />
+                ) : undefined
+              }
+            />
+            <CardContent>
+              <Grid container spacing={1}>
+                {rails.map((rail: any) => {
+                  const isInput = rail.group === 'input';
+                  const vTxt = rail.mv >= 1000 ? `${Number(rail.v).toFixed(3)} V` : `${Math.round(Number(rail.mv))} mV`;
+                  return (
+                    <Grid key={rail.id || rail.name} size={{ xs: 6, sm: 4, md: 3, lg: 2 }}>
+                      <Box
+                        sx={{
+                          p: 1,
+                          borderRadius: 2.5,
+                          bgcolor: isInput ? theme.m3.primaryContainer : theme.m3.surfaceContainer,
+                          color: isInput ? theme.m3.onPrimaryContainer : theme.m3.onSurface,
+                        }}
+                      >
+                        <Typography variant="caption" color={isInput ? 'inherit' : 'text.secondary'} noWrap display="block">
+                          {rail.label || rail.name}
+                        </Typography>
+                        <Typography variant="body2" fontWeight={700} sx={{ fontFamily: theme.m3.monoFont }}>
+                          {vTxt}
+                        </Typography>
+                        <Typography variant="caption" sx={{ opacity: 0.75, fontSize: '0.66rem' }} noWrap display="block">
+                          {groupLabel[rail.group] || rail.group} · {rail.name}
+                        </Typography>
+                      </Box>
+                    </Grid>
+                  );
+                })}
+              </Grid>
+            </CardContent>
+          </Card>
+        );
+      })()}
+
       {/* CPU Governor, HWNAT, Switch & Power + Diagnostics */}
       <Grid container spacing={2}>
         <Grid size={{ xs: 12, lg: 7 }}>
