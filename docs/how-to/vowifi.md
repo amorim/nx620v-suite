@@ -26,6 +26,13 @@ A aba **VoWiFi** registra a linha do seu chip na operadora pela internet e a ent
 - **Trocar o eSIM** reinicia a linha com o perfil novo. Parar ou atualizar o painel derruba uma chamada em andamento.
 - **Voz HD** depende da operadora e do telefone do outro lado.
 
+### Ajustes e registro
+
+- **Ajustes:** usuário, senha própria, porta, DDD e duração máxima das chamadas. Salvar reinicia a linha.
+- **Chamadas:** duração, codec, pacotes perdidos e quem encerrou. Os números não são guardados.
+- **Registro:** o que aconteceu com a linha, os telefones, os SMS e o chip, com filtro, detalhes técnicos e botão para baixar. Fica só na memória e recomeça com o painel.
+- **O telefone não conecta?** Veja o filtro **Telefones**: senha errada aparece ali. Se nada aparecer, o celular não está chegando ao roteador.
+
 ### Remover
 
 Toque em **Remover**. Os programas são apagados; os SMS recebidos só saem se você marcar a opção.
@@ -55,6 +62,13 @@ It is **experimental** and not affiliated with the carrier. It has only been tes
 - **Screen off:** on Android, let the app run in the background. On iPhone, it rings only while open.
 - **Switching eSIM profiles** restarts the line with the new profile. Stopping or updating the panel drops an ongoing call.
 - **HD voice** depends on the carrier and on the other phone.
+
+### Settings and log
+
+- **Settings:** user, your own password, port, area code and longest call. Saving restarts the line.
+- **Calls:** duration, codec, lost packets and who ended them. Numbers are not stored.
+- **Log:** what happened to the line, phones, SMS and SIM, with filters, technical details and a download button. It stays in memory only and starts over with the panel.
+- **Phone will not connect?** Check the **Phones** filter: a wrong password shows up there. If nothing does, the phone is not reaching the router.
 
 ### Removing it
 

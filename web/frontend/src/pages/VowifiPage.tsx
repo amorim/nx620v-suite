@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  Box,
   Button,
   Card,
   CardContent,
@@ -16,10 +17,13 @@ import {
   Link,
   Stack,
   Switch,
+  Tab,
   Table,
   TableBody,
   TableCell,
+  TableHead,
   TableRow,
+  Tabs,
   TextField,
   Typography,
 } from '@mui/material';
@@ -40,6 +44,12 @@ interface VwStatus {
   install_error: string;
   enabled: boolean;
   area_code: string;
+  user: string;
+  port: number;
+  max_call_minutes: number;
+  restarts: number;
+  next_attempt: number | null;
+  info: { since: number; network: string; tunnel: string; memory_kb: number; alive_at: number | null } | null;
   source_url: string;
   line: {
     state: LineState;
@@ -60,6 +70,47 @@ interface Account {
   password: string;
   codecs: string[];
 }
+
+interface LogEvent {
+  at: number;
+  kind: 'line' | 'call' | 'phone' | 'sms' | 'sim' | 'program';
+  level: 'info' | 'ok' | 'warn' | 'error' | 'debug';
+  text: string;
+  raw: string;
+  count: number;
+}
+
+interface Call {
+  at: number;
+  incoming: boolean;
+  codec: string;
+  carrier_codec: string;
+  seconds: number;
+  ended_by: string;
+  received: number;
+  sent: number;
+  lost: number | null;
+}
+
+interface Journal {
+  events: LogEvent[];
+  calls: Call[];
+  phones: { ip: string; at: number }[];
+}
+
+const LEVEL_COLOR = { info: 'text.secondary', ok: 'success.main', warn: 'warning.main', error: 'error.main', debug: 'text.disabled' } as const;
+
+const KINDS = ['all', 'line', 'call', 'phone', 'sms', 'sim'] as const;
+
+const clock = (s: number) => new Date(s * 1000).toLocaleTimeString();
+const stamp = (s: number) => new Date(s * 1000).toLocaleString();
+
+const span = (s: number) => {
+  const n = Math.max(0, Math.round(s));
+  const h = Math.floor(n / 3600);
+  const m = Math.floor((n % 3600) / 60);
+  return h ? `${h} h ${m} min` : m ? `${m} min ${n % 60} s` : `${n} s`;
+};
 
 interface Sms {
   id: string;
@@ -85,7 +136,10 @@ export const VowifiPage: React.FC = () => {
   const [status, setStatus] = useState<VwStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState(false);
-  const [area, setArea] = useState('');
+  const [form, setForm] = useState({ user: '', port: '', max: '', area: '', password: '' });
+  const [journal, setJournal] = useState<Journal | null>(null);
+  const [kind, setKind] = useState<(typeof KINDS)[number]>('all');
+  const [technical, setTechnical] = useState(false);
   const [account, setAccount] = useState<Account | null>(null);
   const [sms, setSms] = useState<Sms[] | null>(null);
   const [license, setLicense] = useState('');
@@ -99,6 +153,22 @@ export const VowifiPage: React.FC = () => {
       // the shell already shows connection and PIN problems
     }
   }, [lang]);
+
+  const isInstalled = !!status?.installed;
+  const loadLog = useCallback(async () => {
+    try {
+      setJournal(await apiFetch<Journal>(`/api/vowifi/log?lang=${lang}`));
+    } catch {
+      // without a PIN the panel refuses the log; the rest of the page still works
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    if (!isInstalled) return;
+    void loadLog();
+    const id = window.setInterval(() => void loadLog(), 5000);
+    return () => window.clearInterval(id);
+  }, [isInstalled, loadLog]);
 
   const installing = !!status?.installing;
   useEffect(() => {
@@ -115,9 +185,17 @@ export const VowifiPage: React.FC = () => {
     return () => window.removeEventListener('nx:state_sync', onSync);
   }, [load]);
 
-  useEffect(() => {
-    if (status) setArea(status.area_code);
-  }, [status?.area_code]);
+  const saved = useMemo(
+    () => ({
+      user: status?.user ?? '',
+      port: String(status?.port ?? ''),
+      max: String(status?.max_call_minutes ?? ''),
+      area: status?.area_code ?? '',
+      password: '',
+    }),
+    [status?.user, status?.port, status?.max_call_minutes, status?.area_code],
+  );
+  useEffect(() => setForm(saved), [saved]);
 
   const run = async (path: string, method: string, body?: unknown, done?: string) => {
     setBusy(true);
@@ -148,9 +226,45 @@ export const VowifiPage: React.FC = () => {
 
   const showAccount = () => read<Account>('/api/vowifi/account', setAccount);
 
-  const saveArea = () => {
-    if (!status || area.trim() === status.area_code) return;
-    void run('/api/vowifi/config', 'POST', { area_code: area }, t('vw.saved')).then((ok) => !ok && setArea(status.area_code));
+  const dirty = (Object.keys(saved) as (keyof typeof saved)[]).some((k) => form[k] !== saved[k]);
+
+  const saveSettings = async () => {
+    const q: Record<string, unknown> = {};
+    if (form.user !== saved.user) q.user = form.user;
+    if (form.port !== saved.port) q.port = Number(form.port);
+    if (form.max !== saved.max) q.max_call_minutes = Number(form.max);
+    if (form.area !== saved.area) q.area_code = form.area;
+    if (form.password) q.password = form.password;
+    if (await run('/api/vowifi/config', 'POST', q, t('vw.saved'))) {
+      setForm((f) => ({ ...f, password: '' }));
+      if (account) void showAccount();
+    }
+  };
+
+  const events = (journal?.events ?? []).filter((e) => (technical || e.level !== 'debug') && (kind === 'all' || e.kind === kind));
+
+  const logText = () =>
+    [...(journal?.events ?? [])]
+      .reverse()
+      .map((e) => `${new Date(e.at * 1000).toISOString()} [${e.kind}/${e.level}] ${e.text || e.raw}${e.raw && e.text ? ` | ${e.raw}` : ''}${e.count > 1 ? ` (x${e.count})` : ''}`)
+      .join('\n');
+
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([logText()], { type: 'text/plain' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'vowifi-log.txt';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const clearLog = async () => {
+    try {
+      await apiFetch('/api/vowifi/log', { method: 'DELETE' });
+      await loadLog();
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
   };
 
   if (!status) return null;
@@ -158,6 +272,10 @@ export const VowifiPage: React.FC = () => {
   const line = status.line;
   const installed = !!status.installed;
   const canUpdate = installed && status.installed !== status.available;
+  const now = Date.now() / 1000;
+  const info = status.info;
+  const phones = journal?.phones ?? [];
+  const calls = journal?.calls ?? [];
   const percent = status.total > 0 ? Math.min(100, (status.got / status.total) * 100) : undefined;
 
   return (
@@ -192,6 +310,9 @@ export const VowifiPage: React.FC = () => {
                   }
                   label={<HelpLabel label={t('vw.enabled')} tip={t('tips.vwEnabled')} />}
                 />
+                {status.next_attempt && (
+                  <Alert severity="info">{t('vw.nextAttempt', { time: clock(status.next_attempt) })}</Alert>
+                )}
                 {line.message && <Alert severity={line.state === 'failed' ? 'error' : 'info'}>{line.message}</Alert>}
                 {line.state !== 'off' && (
                   <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
@@ -209,6 +330,36 @@ export const VowifiPage: React.FC = () => {
                     )}
                     {line.code && <Chip size="small" variant="outlined" label={line.code} />}
                   </Stack>
+                )}
+                {info && (
+                  <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 1.5 }}>
+                    {(
+                      [
+                        ['onFor', span(now - info.since)],
+                        ['network', info.network],
+                        ['lastSignal', info.alive_at ? t('vw.ago', { time: span(now - info.alive_at) }) : '--'],
+                        ['phones', phones.length ? phones.map((p) => p.ip).join(', ') : t('vw.none')],
+                        ['callCount', String(calls.length)],
+                        ['restarts', String(status.restarts)],
+                        ['memory', info.memory_kb ? `${(info.memory_kb / 1024).toFixed(0)} MB` : '--'],
+                      ] as const
+                    ).map(([k, v]) => (
+                      <div key={k}>
+                        <Typography variant="caption" color="text.secondary">
+                          {t(`vw.${k}`)}
+                        </Typography>
+                        <Typography variant="body2">{v}</Typography>
+                      </div>
+                    ))}
+                  </Box>
+                )}
+                {info && phones.length === 0 && <Alert severity="info">{t('vw.noPhone')}</Alert>}
+                {line.state !== 'off' && (
+                  <div>
+                    <Button variant="outlined" size="small" disabled={busy} onClick={() => void run('/api/vowifi/restart', 'POST', undefined, t('vw.restarting'))}>
+                      {t('vw.restart')}
+                    </Button>
+                  </div>
                 )}
               </>
             )}
@@ -293,20 +444,135 @@ export const VowifiPage: React.FC = () => {
                   {t('vw.newPassword')}
                 </Button>
               </Stack>
-              <TextField
-                size="small"
-                label={t('vw.areaCode')}
-                helperText={t('vw.areaHint')}
-                value={area}
-                disabled={busy}
-                slotProps={{ htmlInput: { inputMode: 'numeric', maxLength: 2 } }}
-                onChange={(e) => setArea(e.target.value.replace(/\D/g, ''))}
-                onBlur={saveArea}
-                onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLElement).blur()}
-              />
               <Typography variant="body2" color="text.secondary">
                 {t('vw.phoneHint')}
               </Typography>
+            </Stack>
+          </CardContent>
+        </Card>
+      )}
+
+      {installed && (
+        <Card>
+          <CardHeader title={t('vw.settingsTitle')} subheader={t('vw.settingsHint')} />
+          <CardContent>
+            <Stack spacing={2} alignItems="flex-start">
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 2, width: '100%' }}>
+                {(
+                  [
+                    ['user', 'user', 'userHint', false],
+                    ['password', 'ownPassword', 'ownPasswordHint', false],
+                    ['port', 'port', 'portHint', true],
+                    ['area', 'areaCode', 'areaHint', true],
+                    ['max', 'maxCall', 'maxCallHint', true],
+                  ] as const
+                ).map(([k, label, hint, digits]) => (
+                  <TextField
+                    key={k}
+                    size="small"
+                    type={k === 'password' ? 'password' : 'text'}
+                    autoComplete={k === 'password' ? 'new-password' : 'off'}
+                    label={t(`vw.${label}`)}
+                    helperText={t(`vw.${hint}`)}
+                    value={form[k]}
+                    disabled={busy}
+                    slotProps={{ htmlInput: digits ? { inputMode: 'numeric', maxLength: 5 } : {} }}
+                    onChange={(e) => {
+                      const v = digits ? e.target.value.replace(/\D/g, '') : e.target.value;
+                      setForm((f) => ({ ...f, [k]: v }));
+                    }}
+                  />
+                ))}
+              </Box>
+              <Stack direction="row" spacing={1}>
+                <Button variant="contained" disabled={busy || !dirty} onClick={() => void saveSettings()}>
+                  {t('vw.save')}
+                </Button>
+                <Button disabled={busy || !dirty} onClick={() => setForm(saved)}>
+                  {t('vw.discard')}
+                </Button>
+              </Stack>
+            </Stack>
+          </CardContent>
+        </Card>
+      )}
+
+      {installed && (
+        <Card>
+          <CardHeader title={t('vw.callsTitle')} subheader={t('vw.callsHint')} />
+          <CardContent>
+            {calls.length === 0 ? (
+              <Typography variant="body2">{t('vw.callsEmpty')}</Typography>
+            ) : (
+              <Box sx={{ overflowX: 'auto' }}>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow>
+                      {(['when', 'direction', 'duration', 'codecs2', 'loss', 'endedBy'] as const).map((k) => (
+                        <TableCell key={k}>{t(`vw.${k}`)}</TableCell>
+                      ))}
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {calls.map((c, i) => (
+                      <TableRow key={`${c.at}-${i}`}>
+                        <TableCell>{stamp(c.at)}</TableCell>
+                        <TableCell>{c.incoming ? t('vw.received') : t('vw.made')}</TableCell>
+                        <TableCell>{span(c.seconds)}</TableCell>
+                        <TableCell>{c.carrier_codec ? `${c.codec} / ${c.carrier_codec}` : c.codec}</TableCell>
+                        <TableCell>{c.lost ?? '--'}</TableCell>
+                        <TableCell>{t(`vw.end.${c.ended_by}`, { defaultValue: c.ended_by })}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </Box>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {installed && (
+        <Card>
+          <CardHeader title={t('vw.logTitle')} subheader={t('vw.logHint')} />
+          <CardContent>
+            <Tabs value={kind} onChange={(_, v) => setKind(v)} variant="scrollable" scrollButtons="auto" sx={{ mb: 1 }}>
+              {KINDS.map((k) => (
+                <Tab key={k} value={k} label={t(`vw.kind.${k}`)} />
+              ))}
+            </Tabs>
+            <Box sx={{ maxHeight: 360, overflowY: 'auto', pr: 1 }}>
+              {events.length === 0 && <Typography variant="body2">{t('vw.logEmpty')}</Typography>}
+              {events.map((e, i) => (
+                <Stack key={`${e.at}-${i}`} direction="row" spacing={1.5} sx={{ py: 0.5 }}>
+                  <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap', pt: 0.25 }}>
+                    {stamp(e.at)}
+                  </Typography>
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="body2" color={LEVEL_COLOR[e.level]} sx={{ overflowWrap: 'anywhere' }}>
+                      {e.text || e.raw}
+                      {e.count > 1 && ` (${e.count}x)`}
+                    </Typography>
+                    {technical && e.text && e.raw && (
+                      <Typography variant="caption" color="text.disabled" sx={{ fontFamily: 'monospace', overflowWrap: 'anywhere' }}>
+                        {e.raw}
+                      </Typography>
+                    )}
+                  </Box>
+                </Stack>
+              ))}
+            </Box>
+            <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mt: 1 }}>
+              <FormControlLabel
+                control={<Switch size="small" checked={technical} onChange={(e) => setTechnical(e.target.checked)} />}
+                label={t('vw.technical')}
+              />
+              <Button size="small" disabled={!journal?.events.length} onClick={download}>
+                {t('vw.download')}
+              </Button>
+              <Button size="small" disabled={!journal?.events.length} onClick={() => void clearLog()}>
+                {t('vw.clear')}
+              </Button>
             </Stack>
           </CardContent>
         </Card>

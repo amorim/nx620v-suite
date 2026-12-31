@@ -221,7 +221,7 @@ func TestLineLifecycle(t *testing.T) {
 			t.Fatal("o estado expoe dados da linha")
 		}
 	}
-	if a := s.Account(); a["password"] != s.cfg.Password || a["port"] != sipPort || a["server"] != "192.168.0.1" || len(s.cfg.Password) < 12 {
+	if a := s.Account(); a["password"] != s.cfg.Password || a["port"] != defaultPort || a["server"] != "192.168.0.1" || len(s.cfg.Password) < 12 {
 		t.Fatal("conta errada")
 	}
 

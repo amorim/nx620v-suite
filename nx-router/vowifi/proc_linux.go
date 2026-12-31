@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"syscall"
 )
 
@@ -17,4 +19,17 @@ func terminate(p *os.Process) { _ = p.Signal(syscall.SIGTERM) }
 func ours(pid int, bin string) bool {
 	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 	return err == nil && filepath.Dir(exe) == bin
+}
+
+var reRSS = regexp.MustCompile(`VmRSS:\s+(\d+)`)
+
+// memory soma a memoria em uso pelos programas, em KB.
+func memory(pids []int) int {
+	sum := 0
+	for _, pid := range pids {
+		b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+		n, _ := strconv.Atoi(first(reRSS, string(b)))
+		sum += n
+	}
+	return sum
 }

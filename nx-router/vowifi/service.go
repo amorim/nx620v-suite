@@ -32,12 +32,12 @@ const (
 )
 
 const (
-	engineAddr = "127.0.0.1:39001"
-	brokerAddr = "127.0.0.1:39002"
-	sipPort    = 5062 // o firmware tem um modulo que mexe no trafego da 5060
-	engineBin  = "mdd-vowifi"
-	bridgeBin  = "mdd-aka-at"
-	phoneBin   = "mdd-sip"
+	engineAddr  = "127.0.0.1:39001"
+	brokerAddr  = "127.0.0.1:39002"
+	defaultPort = 5062 // o firmware tem um modulo que mexe no trafego da 5060
+	engineBin   = "mdd-vowifi"
+	bridgeBin   = "mdd-aka-at"
+	phoneBin    = "mdd-sip"
 )
 
 // UserError e um erro que o usuario pode resolver, ja no idioma dele.
@@ -58,7 +58,23 @@ type Config struct {
 	User     string `json:"user"`
 	Password string `json:"password"`
 	AreaCode string `json:"area_code"`
-	Accepted string `json:"accepted"` // versao do pacote cujos termos o usuario aceitou
+	Port     int    `json:"port,omitempty"`             // 0: a porta padrao
+	MaxCall  int    `json:"max_call_minutes,omitempty"` // 0: 120 minutos
+	Accepted string `json:"accepted"`                   // versao do pacote cujos termos o usuario aceitou
+}
+
+func (c Config) port() int {
+	if c.Port == 0 {
+		return defaultPort
+	}
+	return c.Port
+}
+
+func (c Config) maxCall() int {
+	if c.MaxCall == 0 {
+		return 120
+	}
+	return c.MaxCall
 }
 
 // Deps e o que o componente usa do painel.
@@ -84,7 +100,10 @@ type Service struct {
 	stop              context.CancelFunc
 	done, kick        chan struct{}
 	phase, fault      string // fase do ciclo de vida e codigo da ultima falha
-	token             string
+	token, network    string // network: MCC-MNC da operadora
+	since             time.Time
+	pids              []int
+	j                 journal
 	installing        bool
 	got, total        int64
 	installErr        string
@@ -175,9 +194,11 @@ func (s *Service) stopAndWait() {
 	<-done // a sessao tem prazo para cada programa
 	s.mu.Lock()
 	if s.done == done {
-		s.stop, s.done, s.phase, s.token = nil, nil, "off", ""
+		s.stop, s.done, s.phase, s.token, s.pids = nil, nil, "off", "", nil
 	}
 	s.mu.Unlock()
+	s.j.setNext(0)
+	s.j.add("line", "info", "Linha desligada.", "Line turned off.", "")
 }
 
 // Close espera a linha dar baixa antes de o painel sair.
@@ -207,20 +228,29 @@ func (s *Service) set(phase, fault string) {
 func (s *Service) Status(ctx context.Context, lang string) M {
 	s.mu.Lock()
 	c, phase, fault, token, running := s.cfg, s.phase, s.fault, s.token, s.stop != nil
+	since, network, pids := s.since, s.network, s.pids
 	o := M{"installed": s.installed(), "available": s.ver, "installing": s.installing, "got": s.got, "total": s.total, "install_error": s.installErr,
-		"enabled": c.Enabled, "area_code": c.AreaCode, "source_url": SourceURL + "/tree/nx620v-vowifi-v" + s.ver}
+		"enabled": c.Enabled, "area_code": c.AreaCode, "user": c.User, "port": c.port(), "max_call_minutes": c.maxCall(), "source_url": SourceURL + "/tree/nx620v-vowifi-v" + s.ver}
 	s.mu.Unlock()
 	line := M{"state": "off", "code": fault, "voice": false, "sms": false, "in_call": false, "expires_at": nil}
+	var info M
 	if running {
 		line["state"] = phase
 		if phase == "running" {
 			if e, err := s.engine(ctx, token); err == nil {
 				line = e.line()
+				info = M{"since": since.Unix(), "network": network, "tunnel": e.Tunnel.Condition, "memory_kb": memory(pids), "alive_at": e.alive()}
 			}
 		}
 	}
 	line["message"] = explain(lang, line["state"], line["code"])
-	o["line"] = line
+	s.j.mu.Lock()
+	o["restarts"], o["next_attempt"] = s.j.restarts, nil
+	if time.Now().Before(s.j.next) {
+		o["next_attempt"] = s.j.next.Unix()
+	}
+	s.j.mu.Unlock()
+	o["line"], o["info"] = line, info
 	return o
 }
 
@@ -243,7 +273,7 @@ func (s *Service) Account() M {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ip, _ := s.d.LAN()
-	return M{"server": ip, "port": sipPort, "transport": "UDP", "user": s.cfg.User, "password": s.cfg.Password, "codecs": []string{"G.722", "PCMA", "PCMU"}}
+	return M{"server": ip, "port": s.cfg.port(), "transport": "UDP", "user": s.cfg.User, "password": s.cfg.Password, "codecs": []string{"G.722", "PCMA", "PCMU"}}
 }
 
 func newPassword() string { return rand.Text()[:20] }
@@ -252,19 +282,58 @@ type Options struct {
 	Enabled     *bool   `json:"enabled"`
 	AreaCode    *string `json:"area_code"`
 	NewPassword bool    `json:"new_password"`
+	User        *string `json:"user"`
+	Password    *string `json:"password"`
+	Port        *int    `json:"port"`
+	MaxCall     *int    `json:"max_call_minutes"`
 }
 
-var reArea = regexp.MustCompile(`^([1-9][1-9])?$`)
+var (
+	reArea = regexp.MustCompile(`^([1-9][1-9])?$`)
+	reUser = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
+	rePass = regexp.MustCompile(`^[!#-\[\]-~]{12,64}$`) // sem espaco, aspas nem barra invertida, que atrapalham alguns telefones
+)
+
+// apply poe em c o que veio do usuario.
+func (q Options) apply(lang string, c *Config) error {
+	if q.AreaCode != nil {
+		c.AreaCode = strings.TrimSpace(*q.AreaCode)
+	}
+	if q.User != nil {
+		c.User = strings.TrimSpace(*q.User)
+	}
+	if q.Password != nil {
+		c.Password = *q.Password
+	}
+	if q.Port != nil {
+		c.Port = *q.Port
+	}
+	if q.MaxCall != nil {
+		c.MaxCall = *q.MaxCall
+	}
+	switch {
+	case !reArea.MatchString(c.AreaCode):
+		return UserError(tr(lang, "O DDD deve ter dois dígitos, sem zero.", "The area code must have two digits, without zeros."))
+	case !reUser.MatchString(c.User):
+		return UserError(tr(lang, "Usuário: até 32 letras sem acento, números, ponto, hífen ou sublinhado.", "User: up to 32 plain letters, digits, dots, hyphens or underscores."))
+	case q.Password != nil && !rePass.MatchString(c.Password):
+		return UserError(tr(lang, "A senha precisa de 12 a 64 caracteres, sem espaços, acentos, aspas ou barra invertida.", "The password needs 12 to 64 characters, without spaces, accents, quotes or backslashes."))
+	case q.Port != nil && (c.Port < 1024 || c.Port > 65535):
+		return UserError(tr(lang, "A porta deve ficar entre 1024 e 65535.", "The port must be between 1024 and 65535."))
+	case c.port() == 5060:
+		return UserError(tr(lang, "O firmware do roteador altera o tráfego da porta 5060. Use outra, como a 5062.", "The router firmware changes traffic on port 5060. Use another one, such as 5062."))
+	case q.MaxCall != nil && (c.MaxCall < 1 || c.MaxCall > 600):
+		return UserError(tr(lang, "A duração máxima deve ficar entre 1 e 600 minutos.", "The longest call must be between 1 and 600 minutes."))
+	}
+	return nil
+}
 
 func (s *Service) Configure(ctx context.Context, lang string, q Options) (M, error) {
 	s.mu.Lock()
 	c := s.cfg
-	if q.AreaCode != nil {
-		c.AreaCode = strings.TrimSpace(*q.AreaCode)
-	}
-	if !reArea.MatchString(c.AreaCode) {
+	if err := q.apply(lang, &c); err != nil {
 		s.mu.Unlock()
-		return nil, UserError(tr(lang, "O DDD deve ter dois dígitos, sem zero.", "The area code must have two digits, without zeros."))
+		return nil, err
 	}
 	if q.Enabled != nil {
 		if c.Enabled = *q.Enabled; c.Enabled && s.installed() == "" {
@@ -275,7 +344,9 @@ func (s *Service) Configure(ctx context.Context, lang string, q Options) (M, err
 	if c.Password == "" || q.NewPassword {
 		c.Password = newPassword()
 	}
-	changed := c.AreaCode != s.cfg.AreaCode || c.Password != s.cfg.Password
+	was, now := s.cfg, c
+	was.Enabled, now.Enabled = false, false
+	changed := was != now
 	if err := s.save(c); err != nil {
 		s.mu.Unlock()
 		return nil, err
@@ -286,12 +357,34 @@ func (s *Service) Configure(ctx context.Context, lang string, q Options) (M, err
 	case !c.Enabled:
 		s.stopAndWait()
 	case running && changed:
+		s.j.add("line", "info", "Ajustes alterados. A linha recomeça.", "Settings changed. The line restarts.", "")
 		s.Restart()
 	default:
 		s.mu.Lock()
 		s.startLocked()
 		s.mu.Unlock()
 	}
+	return s.Status(ctx, lang), nil
+}
+
+// Log devolve os eventos, as chamadas e os telefones vistos desde que o painel ligou.
+func (s *Service) Log(lang string) M { return s.j.view(lang) }
+
+func (s *Service) ClearLog() { s.j.clear() }
+
+// RestartLine refaz o registro na operadora a pedido do usuario.
+func (s *Service) RestartLine(ctx context.Context, lang string) (M, error) {
+	s.mu.Lock()
+	running := s.stop != nil
+	s.mu.Unlock()
+	if !running {
+		return nil, UserError(tr(lang, "Ligue a linha antes.", "Turn the line on first."))
+	}
+	if s.Busy() {
+		return nil, UserError(tr(lang, "Há uma chamada em andamento.", "There is an ongoing call."))
+	}
+	s.j.add("line", "info", "Reinício pedido no painel.", "Restart requested in the panel.", "")
+	s.Restart()
 	return s.Status(ctx, lang), nil
 }
 
@@ -326,6 +419,7 @@ type engineStatus struct {
 		Code      string `json:"code"`
 		Health    *struct {
 			Expires *time.Time `json:"ims_expires_at"`
+			Inbound *time.Time `json:"last_inbound_at"`
 		} `json:"health"`
 	} `json:"runtime"`
 	Tunnel     layer `json:"tunnel"`
@@ -352,6 +446,14 @@ func (s *Service) engine(ctx context.Context, token string) (engineStatus, error
 		return e, fmt.Errorf("motor: HTTP %d", w.StatusCode)
 	}
 	return e, json.NewDecoder(http.MaxBytesReader(nil, w.Body, 1<<20)).Decode(&e)
+}
+
+// alive e a ultima vez em que a operadora respondeu.
+func (e engineStatus) alive() any {
+	if h := e.Runtime.Health; h != nil && h.Inbound != nil {
+		return h.Inbound.Unix()
+	}
+	return nil
 }
 
 func (e engineStatus) line() M {

@@ -1275,6 +1275,22 @@ func (s *Server) routes(mux *http.ServeMux) {
 		v, err := s.vw.SMS(100)
 		return M{"messages": v}, err
 	})
+	at("GET /api/vowifi/log", func(r *http.Request) (any, error) {
+		if err := vwPIN(r); err != nil {
+			return nil, err
+		}
+		return s.vw.Log(vwLang(r)), nil
+	})
+	at("DELETE /api/vowifi/log", func(r *http.Request) (any, error) {
+		s.vw.ClearLog()
+		return M{"ok": true}, nil
+	})
+	at("POST /api/vowifi/restart", func(r *http.Request) (any, error) {
+		if err := vwPIN(r); err != nil {
+			return nil, err
+		}
+		return vwErr(s.vw.RestartLine(r.Context(), vwLang(r)))
+	})
 	mux.HandleFunc("GET /api/vowifi/license", s.guard(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, s.vw.License())
@@ -1294,7 +1310,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if err := decode(r, &q); err != nil {
 			return nil, err
 		}
-		if off := q.Enabled != nil && !*q.Enabled && q.AreaCode == nil && !q.NewPassword; !off {
+		if off := q.Enabled != nil && !*q.Enabled && q == (vowifi.Options{Enabled: q.Enabled}); !off {
 			if err := vwPIN(r); err != nil {
 				return nil, err
 			}

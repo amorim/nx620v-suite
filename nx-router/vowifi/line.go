@@ -37,6 +37,7 @@ func (s *Service) supervise(ctx context.Context) {
 			return
 		}
 		if errors.Is(err, errRestart) {
+			s.j.restarted()
 			s.set("starting", "")
 			continue
 		}
@@ -50,6 +51,9 @@ func (s *Service) supervise(ctx context.Context) {
 		}
 		log.Printf("vowifi: %s; nova tentativa em %s", code, wait)
 		s.set("failed", code)
+		s.j.setNext(wait)
+		s.j.restarted()
+		s.j.add("program", "error", explain("pt", "failed", code)+" ("+wait.String()+")", explain("en", "failed", code)+" ("+wait.String()+")", "")
 		select {
 		case <-ctx.Done():
 			return
@@ -151,7 +155,7 @@ type child struct {
 
 func (s *Service) spawn(ended chan<- string, name string, args ...string) (*child, error) {
 	c := &child{cmd: s.command(s.bin(name), args...), name: name, gone: make(chan struct{})}
-	out := &logWriter{name: name}
+	out := &logWriter{name: name, j: &s.j}
 	c.cmd.Dir, c.cmd.Stdout, c.cmd.Stderr = s.run, out, out
 	c.cmd.Env = append(c.cmd.Environ(), "GOMEMLIMIT=64MiB")
 	ownGroup(c.cmd)
@@ -207,8 +211,8 @@ func (s *Service) session(ctx context.Context) (err error) {
 			"sim":     M{"imsi": id.imsi, "mcc": id.mcc, "mnc": id.mnc, "imei": id.imei},
 			"network": M{"epdg_address": id.epdg()},
 			"ims":     M{"access_network_info": "IEEE-802.11", "aka_app_preference": "usim"}},
-		phone: {"listen": net.JoinHostPort(ip, strconv.Itoa(sipPort)), "user": cfg.User, "password": cfg.Password, "engine": "http://" + engineAddr,
-			"token": token, "area_code": cfg.AreaCode, "register": true},
+		phone: {"listen": net.JoinHostPort(ip, strconv.Itoa(cfg.port())), "user": cfg.User, "password": cfg.Password, "engine": "http://" + engineAddr,
+			"token": token, "area_code": cfg.AreaCode, "register": true, "max_call_minutes": cfg.MaxCall},
 	} {
 		b, _ := json.Marshal(v)
 		if err := os.WriteFile(path, b, 0o600); err != nil {
@@ -238,8 +242,9 @@ func (s *Service) session(ctx context.Context) (err error) {
 		return err
 	}
 	s.mu.Lock()
-	s.token = token
+	s.token, s.since, s.network, s.pids = token, time.Now(), id.mcc+"-"+id.mnc, []int{bridge.cmd.Process.Pid, engine.cmd.Process.Pid, sip.cmd.Process.Pid}
 	s.mu.Unlock()
+	s.j.setNext(0)
 	s.set("running", "")
 	check := time.NewTicker(s.t.sim)
 	defer check.Stop()
@@ -256,10 +261,12 @@ func (s *Service) session(ctx context.Context) (err error) {
 			now, err := s.iccid()
 			if err == nil && now != id.iccid {
 				log.Print("vowifi: o perfil do chip mudou")
+				s.j.add("sim", "info", "O perfil do chip mudou. A linha recomeça com o novo.", "The SIM profile changed. The line restarts with the new one.", "")
 				return errRestart
 			}
 			if addr, err := s.d.LAN(); err == nil && addr != ip {
 				log.Print("vowifi: o endereco do roteador mudou")
+				s.j.add("line", "info", "O endereço do roteador mudou. Atualize o servidor no telefone.", "The router's address changed. Update the server on the phone.", "")
 				return errRestart
 			}
 		}
@@ -311,19 +318,4 @@ func (s *Service) remember(pid int) {
 	}
 	defer f.Close()
 	fmt.Fprintln(f, pid)
-}
-
-// logWriter leva as linhas dos programas ao registro do painel, que fica na RAM e tem limite.
-type logWriter struct{ name string }
-
-func (w *logWriter) Write(p []byte) (int, error) {
-	for l := range strings.Lines(string(p)) {
-		if l = strings.TrimSpace(l); l != "" {
-			if len(l) > 300 {
-				l = l[:300]
-			}
-			log.Printf("vowifi: %s: %s", w.name, l)
-		}
-	}
-	return len(p), nil
 }
