@@ -285,8 +285,9 @@ fun OverviewScreen(
                     ) {
                         ca.carriers.forEach { car ->
                             val bwTxt = fmtBw(car.dlBwMhz).takeIf { it.isNotEmpty() }?.let { "(${it}M)" }.orEmpty()
+                            val ulMark = if (ca.isUlca && car.ulActive) "↑" else ""
                             StatusPill(
-                                text = "${car.band}$bwTxt",
+                                text = "${car.band}$bwTxt$ulMark",
                                 color = if (car.tech == "NR") sem.success else MaterialTheme.colorScheme.primary,
                             )
                         }
@@ -296,11 +297,24 @@ fun OverviewScreen(
                                 color = MaterialTheme.colorScheme.secondary,
                             )
                         }
+                        if (ca.isUlca) {
+                            val ulBwTxt = fmtBw(ca.activeUlBwMhz).takeIf { it.isNotEmpty() }?.let { " · ${it}M" }.orEmpty()
+                            StatusPill(
+                                text = "ULCA ${ca.ulCombo.ifBlank { "${ca.ulCarrierCount}CC" }}$ulBwTxt",
+                                color = sem.success,
+                            )
+                        }
                     }
                 }
 
+                val tacFmt = when {
+                    serving?.tacDec != null && !serving.tac.isNullOrBlank() -> "${serving.tacDec} · ${serving.tac}"
+                    serving?.tacDec != null -> serving.tacDec.toString()
+                    !serving?.tac.isNullOrBlank() -> serving.tac
+                    else -> "-"
+                }
                 Text(
-                    text = "${if (is3g) "UARFCN" else "ARFCN"} ${primaryArfcn ?: "-"} · ${if (is3g) "PSC" else "PCI"} ${primaryPci ?: "-"} · ${if (is3g) "RNC/CID" else "eNB/gNB"} ${serving?.enbId ?: "-"}/${serving?.sectorId ?: "-"} · ${if (is3g) "LAC" else "TAC"} ${serving?.tac?.ifBlank { "-" } ?: "-"}",
+                    text = "${if (is3g) "UARFCN" else "ARFCN"} ${primaryArfcn ?: "-"} · ${if (is3g) "PSC" else "PCI"} ${primaryPci ?: "-"} · ${if (is3g) "RNC/CID" else "eNB/gNB"} ${serving?.enbId ?: "-"}/${serving?.sectorId ?: "-"} · ${if (is3g) "LAC" else "TAC"} $tacFmt",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -809,6 +823,11 @@ fun OverviewScreen(
                                     if (cell.operator.isNotBlank() && cell.operator != "-") add(cell.operator)
                                     cell.arfcn?.let { add("CH $it") }
                                     cell.freqMhz?.let { add(String.format(Locale.US, "%.1f MHz", it)) }
+                                    if (cell.tacDec != null && cell.tac.isNotBlank()) {
+                                        add("TAC ${cell.tacDec}/${cell.tac}")
+                                    } else if (cell.tac.isNotBlank()) {
+                                        add("TAC ${cell.tac}")
+                                    }
                                     cell.ri?.let { add("R$it") }
                                     cell.dlModName?.let { add("$it${cell.dlMcs?.let { m -> "($m)" }.orEmpty()}") }
                                 }

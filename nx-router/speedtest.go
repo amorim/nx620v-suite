@@ -291,7 +291,7 @@ func (sp *Speedtest) DetectLANClient(clientIP string) M {
 	if sp.wg != nil && sp.wg.ContainsIP(ip) {
 		return M{"iface": wgIfaceName, "kind": "wireguard", "label": "WireGuard (wg0)", "client_ip": ip, "client_mac": "", "detected": true}
 	}
-	raw, err := sp.sh.Run(`echo "__ARP__"; cat /proc/net/arp 2>/dev/null; echo "__BRSHOW__"; brctl show 2>/dev/null; echo "__MACS__"; brctl showmacs br0 2>/dev/null; echo "__IFUP__"; for nm in rai0 ra0 eth0 eth1; do [ -d "/sys/class/net/$nm" ] && printf "%s:%s:%s\n" "$nm" "$(cat /sys/class/net/$nm/flags 2>/dev/null)" "$(cat /sys/class/net/$nm/address 2>/dev/null)"; done`, 6*time.Second)
+	raw, err := sp.sh.Run(`echo "__ARP__"; cat /proc/net/arp 2>/dev/null; echo "__BRSHOW__"; brctl show 2>/dev/null; echo "__MACS__"; brctl showmacs br0 2>/dev/null; echo "__IFUP__"; for nm in rai0 ra0 eth0 eth1; do [ -d "/sys/class/net/$nm" ] && echo "$nm:$(cat /sys/class/net/$nm/flags 2>/dev/null):$(cat /sys/class/net/$nm/address 2>/dev/null)"; done`, 6*time.Second)
 	if err != nil {
 		return M{"iface": "rai0", "kind": "wifi_5g", "label": "Wi-Fi 5 GHz (rai0)", "client_ip": ip, "client_mac": "", "detected": false}
 	}

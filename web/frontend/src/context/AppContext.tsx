@@ -696,11 +696,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
       }
     };
+    let hiddenAt = 0;
     const handleVisibility = () => {
       const vis = document.visibilityState === 'visible';
       sendClientState(activeTabRef.current, vis);
-      if (vis) {
-        handleNetworkRecover();
+      if (!vis) {
+        hiddenAt = Date.now();
+        return;
+      }
+      const awayMs = hiddenAt > 0 ? Date.now() - hiddenAt : 0;
+      hiddenAt = 0;
+      handleNetworkRecover();
+      if (awayMs > 15000 && wsStatusRef.current === 'live') {
+        void apiFetch<TelemetryData>('/api/telemetry?fresh=true')
+          .then((tel) => {
+            if (mountedRef.current) ingestTelemetry(tel);
+          })
+          .catch(() => {});
       }
     };
     window.addEventListener('online', handleNetworkRecover);

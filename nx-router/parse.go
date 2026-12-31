@@ -172,7 +172,7 @@ func parseEcell(raw string) []M {
 		}
 		c := M{
 			"is_serving": serving, "rat": rat, "rat_name": name, "cell_id": "", "enb_id": enb,
-			"sector_id": sector, "tac": "", "mcc": "", "mnc": "", "plmn": formatPlmn(mcc, mnc),
+			"sector_id": sector, "tac": "", "tac_dec": nil, "mcc": "", "mnc": "", "plmn": formatPlmn(mcc, mnc),
 			"operator": plmnOperator(mcc, mnc), "pci": optInt(pci, pciOK), "arfcn": optInt(arfcn, arOK),
 			"band": band, "freq_mhz": freq, "rsrp": rsrp, "rsrq": rsrq, "sinr": sinr,
 		}
@@ -181,6 +181,9 @@ func parseEcell(raw string) []M {
 		}
 		if tacOK {
 			c["tac"] = tac
+			if tv, err := strconv.ParseInt(tac, 16, 64); err == nil && tv >= 0 {
+				c["tac_dec"] = int(tv)
+			}
 		}
 		if isDigits(mcc) {
 			c["mcc"] = mcc
@@ -463,7 +466,9 @@ func sumBw(cs []M, key string) any {
 func parseCA(rawCA, rawMeas string) M {
 	cs := parseCarriers(rawCA, parseMeas(rawMeas))
 	names := map[string][]string{}
+	ulNames := map[string][]string{}
 	active := []M{}
+	ulActive := []M{}
 	var pcc, nrPCC, ltePCC M
 	parts := []string{}
 	for _, c := range cs {
@@ -471,6 +476,12 @@ func parseCA(rawCA, rawMeas string) M {
 		names[tech] = append(names[tech], c["band"].(string))
 		if boolean(c["is_pcc"]) || integer(c["dl_state"]) == 2 {
 			active = append(active, c)
+		}
+		isUlAct := integer(c["ul_state"]) == 2
+		c["ul_active"] = isUlAct
+		if isUlAct {
+			ulActive = append(ulActive, c)
+			ulNames[tech] = append(ulNames[tech], c["band"].(string))
 		}
 		if boolean(c["is_pcc"]) {
 			if pcc == nil {
@@ -497,6 +508,13 @@ func parseCA(rawCA, rawMeas string) M {
 	} else if combo == "" {
 		combo = umts
 	}
+	ulLte, ulNr, ulUmts := strings.Join(ulNames["LTE"], "+"), strings.Join(ulNames["NR"], "+"), strings.Join(ulNames["UMTS"], "+")
+	ulCombo := ulLte + ulNr
+	if ulLte != "" && ulNr != "" {
+		ulCombo = ulLte + " + " + ulNr
+	} else if ulCombo == "" {
+		ulCombo = ulUmts
+	}
 	if pcc == nil && len(cs) > 0 {
 		pcc = cs[0]
 	}
@@ -519,6 +537,8 @@ func parseCA(rawCA, rawMeas string) M {
 	}
 	o := M{
 		"active": len(cs) > 0, "is_ca": len(cs) > 1, "carrier_count": len(cs), "active_carrier_count": len(active),
+		"is_ulca": len(ulActive) > 1, "ul_carrier_count": len(ulActive), "ul_combo": ulCombo,
+		"active_ul_bw_mhz": sumBw(ulActive, "ul_bw_mhz"),
 		"lte_count": len(names["LTE"]), "nr_count": len(names["NR"]), "is_endc": endc, "combo": combo,
 		"lte_combo": lte, "nr_combo": nr, "umts_combo": umts, "total_dl_bw_mhz": total,
 		"active_dl_bw_mhz": sumBw(active, "dl_bw_mhz"), "total_ul_bw_mhz": sumBw(cs, "ul_bw_mhz"),

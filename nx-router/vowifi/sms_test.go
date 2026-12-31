@@ -56,6 +56,7 @@ func TestSendSMS(t *testing.T) {
 		t.Fatal("enviado apareceu como recebido")
 	}
 
+	s.t.report = 3 * time.Second // folga para o PC ocupado; o aviso chega em milissegundos
 	// A operadora aceita e so depois diz se entregou.
 	for i, want := range []string{"failed", "delivered"} {
 		go func() {

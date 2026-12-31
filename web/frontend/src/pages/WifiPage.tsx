@@ -1021,11 +1021,26 @@ export const WifiPage: React.FC = () => {
                         <MenuItem key={ch} value={String(ch)}>
                           {ch === 0
                             ? '0 (Auto)'
-                            : `${ch}${ch === 36 ? ' (160M recomendado: 36-64)' : ch === 100 ? ' (160M: 100-128)' : ch >= 52 && ch <= 144 ? ' (DFS)' : ''}`}
+                            : `${ch}${
+                                ch === 36
+                                  ? ' · Bloco 160M (36–64, cen50)'
+                                  : ch === 100
+                                    ? ' · Bloco 160M (100–128, cen114)'
+                                    : ch >= 132
+                                      ? ' (≤80 MHz)'
+                                      : ch >= 52 && ch <= 128
+                                        ? ' (DFS · 160M)'
+                                        : ' (160M)'
+                              }`}
                         </MenuItem>
                       ))}
                     </Select>
                   </FormControl>
+                </Grid>
+                <Grid size={{ xs: 12 }}>
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    {t('wifi.channel160Hint')}
+                  </Typography>
                 </Grid>
                 <Grid size={{ xs: 6, sm: 4 }}>
                   <FormControl size="small" fullWidth>

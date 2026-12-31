@@ -173,6 +173,7 @@ fun WireguardScreen(
     var cliBlockV6 by remember { mutableStateOf(true) }
     var cliForceDns by remember { mutableStateOf(true) }
     var cliKillSwitch by remember { mutableStateOf(false) }
+    var cliRequireInternet by remember { mutableStateOf(false) }
 
     fun openNewClientDialog() {
         cliEditId = null
@@ -183,6 +184,7 @@ fun WireguardScreen(
         cliBlockV6 = true
         cliForceDns = true
         cliKillSwitch = false
+        cliRequireInternet = false
         showClientDialog = true
     }
 
@@ -195,6 +197,7 @@ fun WireguardScreen(
         cliBlockV6 = p.blockIpv6Leak
         cliForceDns = p.forceTunnelDns
         cliKillSwitch = p.killSwitch
+        cliRequireInternet = p.requireTunnelInternet
         showClientDialog = true
     }
 
@@ -313,7 +316,37 @@ fun WireguardScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Switch(checked = cliKillSwitch, onCheckedChange = { cliKillSwitch = it })
+                        Switch(
+                            checked = cliKillSwitch,
+                            onCheckedChange = {
+                                cliKillSwitch = it
+                                if (it) cliRequireInternet = false
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            NxHelpLabel(
+                                text = "Só rotear com internet no túnel",
+                                tip = "Valida conectividade real através de wg0 antes de mover o tráfego da LAN; faz fallback automático para WAN após 3 falhas e retorna quando recuperar.",
+                            )
+                            Text(
+                                "Fallback automático para WAN se o túnel cair (mutuamente exclusivo com Kill-Switch).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = cliRequireInternet,
+                            onCheckedChange = {
+                                cliRequireInternet = it
+                                if (it) cliKillSwitch = false
+                            },
+                        )
                     }
                 }
             },
@@ -335,6 +368,7 @@ fun WireguardScreen(
                                     blockIpv6Leak = cliBlockV6,
                                     forceTunnelDns = cliForceDns,
                                     killSwitch = cliKillSwitch,
+                                    requireTunnelInternet = cliRequireInternet,
                                     connect = false,
                                 ) { showClientDialog = false }
                             },
@@ -351,6 +385,7 @@ fun WireguardScreen(
                                     blockIpv6Leak = cliBlockV6,
                                     forceTunnelDns = cliForceDns,
                                     killSwitch = cliKillSwitch,
+                                    requireTunnelInternet = cliRequireInternet,
                                     connect = true,
                                 ) { showClientDialog = false }
                             },
@@ -368,6 +403,7 @@ fun WireguardScreen(
                                     blockIpv6Leak = cliBlockV6,
                                     forceTunnelDns = cliForceDns,
                                     killSwitch = cliKillSwitch,
+                                    requireTunnelInternet = cliRequireInternet,
                                     connect = false,
                                 ) { showClientDialog = false }
                             },
@@ -593,6 +629,13 @@ fun WireguardScreen(
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (wg.active && !wg.bootReapply) {
+                        Text(
+                            text = "Aviso: WireGuard está ativo agora, mas \"Subir no boot\" está desligado — o túnel não voltará sozinho após reiniciar.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SignalFair,
+                        )
+                    }
                     if (wg.error.isNotBlank()) {
                         Text(
                             text = wg.error,
@@ -994,6 +1037,17 @@ fun WireguardScreen(
                                         }
                                         if (cp.killSwitch) {
                                             StatusPill("Kill-Switch", SignalFair)
+                                        }
+                                        if (cp.requireTunnelInternet && !cp.active) {
+                                            StatusPill("Auto-Fallback", MaterialTheme.colorScheme.tertiary)
+                                        }
+                                        if (cp.active && cp.requireTunnelInternet && cli.tunnelHealth != "disabled") {
+                                            val (hTxt, hCol) = when (cli.tunnelHealth) {
+                                                "ok" -> "Túnel OK" to SignalGood
+                                                "fallback" -> "Fallback WAN" to SignalFair
+                                                else -> "Sondando túnel…" to MaterialTheme.colorScheme.primary
+                                            }
+                                            StatusPill(hTxt, hCol)
                                         }
                                     }
                                     Text(

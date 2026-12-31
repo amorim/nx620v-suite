@@ -10,6 +10,7 @@ import com.nx620v.suite.data.BootLastRun
 import com.nx620v.suite.data.CaCarrierInfo
 import com.nx620v.suite.data.CaInfo
 import com.nx620v.suite.data.CellInfo
+import com.nx620v.suite.data.ConfigProfileItem
 import com.nx620v.suite.data.CoolingDeviceInfo
 import com.nx620v.suite.data.CpuFreqInfo
 import com.nx620v.suite.data.DaemonStatus
@@ -34,6 +35,8 @@ import com.nx620v.suite.data.LockState
 import com.nx620v.suite.data.NetloadState
 import com.nx620v.suite.data.OoklaServer
 import com.nx620v.suite.data.OoklaStatus
+import com.nx620v.suite.data.PowerRailInfo
+import com.nx620v.suite.data.PowerTelemetry
 import com.nx620v.suite.data.PrivacyStatus
 import com.nx620v.suite.data.RebootPromptItem
 import com.nx620v.suite.data.RebootPromptState
@@ -90,6 +93,11 @@ object NxRouterJsonMapper {
         (this?.get(k) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
     private fun JsonObject?.intList(k: String): List<Int> =
         (this?.get(k) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }.orEmpty()
+    private fun JsonObject?.bandIntList(k: String): List<Int> =
+        (this?.get(k) as? JsonArray)?.mapNotNull { el ->
+            val p = el as? JsonPrimitive ?: return@mapNotNull null
+            p.intOrNull ?: p.contentOrNull?.filter(Char::isDigit)?.toIntOrNull()
+        }.orEmpty()
     private fun JsonObject?.dblList(k: String): List<Double> =
         (this?.get(k) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull }.orEmpty()
     private fun JsonObject?.strOr(k: String, def: String = ""): String {
@@ -128,6 +136,7 @@ object NxRouterJsonMapper {
         enbId = o.longNull("enb_id"),
         sectorId = o.intNull("sector_id"),
         tac = o.strOr("tac"),
+        tacDec = o.intNull("tac_dec") ?: o.strOr("tac").trim().takeIf { it.isNotEmpty() }?.toIntOrNull(16),
         plmn = o.strOr("plmn"),
         operator = o.strOr("operator", "-"),
         pci = o.intNull("pci"),
@@ -159,6 +168,7 @@ object NxRouterJsonMapper {
         ulBwMhz = o.dblNull("ul_bw_mhz"),
         dlState = o.intNull("dl_state"),
         ulState = o.intNull("ul_state"),
+        ulActive = o.boolNull("ul_active") ?: (o.intNull("ul_state") == 2),
         scsKhz = o.intNull("scs_khz"),
         rsrp = o.dblNull("rsrp"),
         rsrq = o.dblNull("rsrq"),
@@ -210,6 +220,10 @@ object NxRouterJsonMapper {
             totalDlBwMhz = caObj.dblNull("total_dl_bw_mhz"),
             activeDlBwMhz = caObj.dblNull("active_dl_bw_mhz"),
             totalUlBwMhz = caObj.dblNull("total_ul_bw_mhz"),
+            isUlca = caObj.boolNull("is_ulca") ?: false,
+            ulCarrierCount = caObj.intNull("ul_carrier_count") ?: 0,
+            ulCombo = caObj.strOr("ul_combo"),
+            activeUlBwMhz = caObj.dblNull("active_ul_bw_mhz"),
             cqi = caObj.intNull("cqi"),
             ri = caObj.intNull("ri"),
             ulRi = caObj.intNull("ul_ri"),
@@ -252,9 +266,9 @@ object NxRouterJsonMapper {
                 umtsHex = bo.strOr("umts_hex", rawHex.getOrNull(1).orEmpty()),
                 lteHex = bo.strOr("lte_hex", rawHex.getOrNull(2).orEmpty()),
                 nrHex = bo.strOr("nr_hex", rawHex.getOrNull(3).orEmpty()),
-                umts = bo.intList("umts"),
-                lte = bo.intList("lte"),
-                nr = bo.intList("nr"),
+                umts = bo.bandIntList("umts"),
+                lte = bo.bandIntList("lte"),
+                nr = bo.bandIntList("nr"),
             )
         }
 
@@ -420,6 +434,7 @@ object NxRouterJsonMapper {
             mobiledogRunning = o.boolNull("mobiledog_running") ?: false,
             thermals = thermMap,
             throttling = throttling,
+            power = parsePower(o.obj("power")),
             system = system,
             ethPorts = ethList,
             wifi24 = parseWifiSummary("ra0", ra0Up, check160 = false),
@@ -563,8 +578,52 @@ object NxRouterJsonMapper {
                 pid = diagObj.intNull("pid"),
                 logControld = diagObj.boolNull("log_controld") ?: false,
             ),
+            power = parsePower(o.obj("power")),
         )
     }
+
+    private fun parsePower(o: JsonObject?): PowerTelemetry {
+        if (o == null) return PowerTelemetry()
+        val rails = o.arr("rails").map { r ->
+            PowerRailInfo(
+                id = r.strOr("id"),
+                name = r.strOr("name"),
+                label = r.strOr("label").ifBlank { r.strOr("name") },
+                group = r.strOr("group"),
+                mv = r.dblNull("mv") ?: 0.0,
+                v = r.dblNull("v") ?: ((r.dblNull("mv") ?: 0.0) / 1000.0),
+                state = r.strOr("state", "enabled"),
+            )
+        }
+        return PowerTelemetry(
+            available = (o.boolNull("available") ?: false) && rails.isNotEmpty(),
+            source = o.strOr("source"),
+            vsysMv = o.dblNull("vsys_mv"),
+            rails = rails,
+        )
+    }
+
+    fun parseConfigProfiles(o: JsonObject): List<ConfigProfileItem> =
+        o.arr("presets").map { p ->
+            val cfg = p.obj("config")
+            val type = cfg.strOr("type")
+            val sections = buildList {
+                if (type == "profile") {
+                    if (cfg.obj("radio") != null) add("Rádio")
+                    if (cfg.obj("hardware") != null) add("Hardware")
+                    if (cfg.obj("wifi") != null) add("Wi-Fi")
+                } else if (type == "earfcn") {
+                    add("EARFCN ${cfg.intNull("earfcn") ?: ""}".trim())
+                }
+            }
+            ConfigProfileItem(
+                id = p.intNull("id") ?: 0,
+                name = p.strOr("name"),
+                description = p.strOr("description"),
+                type = type,
+                sections = sections,
+            )
+        }
 
     fun parseWifi(o: JsonObject): WifiFullState {
         fun parseStat(st: JsonObject?): WifiRadioStat = WifiRadioStat(
@@ -1187,6 +1246,7 @@ object NxRouterJsonMapper {
                     blockIpv6Leak = cp.boolNull("block_ipv6_leak") ?: false,
                     forceTunnelDns = cp.boolNull("force_tunnel_dns") ?: false,
                     killSwitch = cp.boolNull("kill_switch") ?: false,
+                    requireTunnelInternet = cp.boolNull("require_tunnel_internet") ?: false,
                     rxBytes = cp.longNull("rx_bytes") ?: 0L,
                     txBytes = cp.longNull("tx_bytes") ?: 0L,
                     lastHandshakeSec = cp.longNull("last_handshake_sec") ?: 0L,
@@ -1241,6 +1301,10 @@ object NxRouterJsonMapper {
                 txBytes = cliObj.longNull("tx_bytes") ?: 0L,
                 lastHandshakeSec = cliObj.longNull("last_handshake_sec") ?: 0L,
                 online = cliObj.boolNull("online") ?: false,
+                requireTunnelInternet = cliObj.boolNull("require_tunnel_internet") ?: false,
+                tunnelHealth = cliObj.strOr("tunnel_health", "disabled"),
+                tunnelRoutingActive = cliObj.boolNull("tunnel_routing_active") ?: false,
+                tunnelHealthFailures = cliObj.intNull("tunnel_health_failures") ?: 0,
             ),
         )
     }

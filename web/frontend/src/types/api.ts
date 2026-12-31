@@ -26,6 +26,7 @@ export interface CellInfo {
   enb_id?: number | null;
   sector_id?: number | null;
   tac?: string;
+  tac_dec?: number | null;
   mcc?: string;
   mnc?: string;
   plmn?: string;
@@ -57,6 +58,10 @@ export interface CellInfo {
   active_dl_bw_mhz?: number | null;
   active_carrier_count?: number;
   total_ul_bw_mhz?: number | null;
+  is_ulca?: boolean;
+  ul_carrier_count?: number;
+  ul_combo?: string;
+  active_ul_bw_mhz?: number | null;
 }
 
 export interface CaCarrier {
@@ -69,6 +74,7 @@ export interface CaCarrier {
   is_scc: boolean;
   dl_state?: number | null;
   ul_state?: number | null;
+  ul_active?: boolean;
   band_num?: number;
   band: string;
   pci?: number | null;
@@ -125,6 +131,10 @@ export interface CaInfo {
   active_dl_bw_mhz?: number | null;
   active_carrier_count?: number;
   total_ul_bw_mhz?: number | null;
+  is_ulca?: boolean;
+  ul_carrier_count?: number;
+  ul_combo?: string;
+  active_ul_bw_mhz?: number | null;
   summary?: string;
   rf_band?: string | null;
   rf_tech?: string | null;
@@ -287,6 +297,24 @@ export interface ThrottlingStatus {
   devices?: ThrottlingDevice[];
 }
 
+export interface PowerRailInfo {
+  id: string;
+  name: string;
+  label: string;
+  group: 'input' | 'cpu' | 'modem' | 'memory' | 'pmic' | 'sim' | string;
+  mv: number;
+  v: number;
+  state: string;
+  source?: string;
+}
+
+export interface PowerTelemetry {
+  available?: boolean;
+  source?: string;
+  vsys_mv?: number | null;
+  rails?: PowerRailInfo[];
+}
+
 export interface EstimatedTower {
   station_id: string | number;
   entity: string;
@@ -345,6 +373,7 @@ export interface TelemetryData {
   extra_rf?: Record<string, string>;
   thermals?: Record<string, number | null>;
   throttling?: ThrottlingStatus;
+  power?: PowerTelemetry;
   system?: {
     uptime_sec?: number | null;
     cpu_pct?: number | null;

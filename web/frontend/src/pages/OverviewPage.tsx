@@ -461,7 +461,7 @@ export const OverviewPage: React.FC = () => {
                     key={`${car.label}-${ci}`}
                     size="small"
                     variant="outlined"
-                    label={`${car.band}${car.dl_bw_mhz != null ? `(${car.dl_bw_mhz}M)` : ''}`}
+                    label={`${car.band}${car.dl_bw_mhz != null ? `(${car.dl_bw_mhz}M)` : ''}${effCa.is_ulca && car.ul_active ? '↑' : ''}`}
                     sx={{
                       height: 19,
                       fontSize: '0.66rem',
@@ -484,10 +484,24 @@ export const OverviewPage: React.FC = () => {
                     }}
                   />
                 )}
+                {effCa?.is_ulca && (
+                  <Chip
+                    size="small"
+                    label={`ULCA ${effCa.ul_combo || `${effCa.ul_carrier_count || 2}CC`}${effCa.active_ul_bw_mhz ? ` · ${effCa.active_ul_bw_mhz}M` : ''}`}
+                    sx={{
+                      height: 19,
+                      fontSize: '0.66rem',
+                      fontWeight: 700,
+                      fontFamily: theme.m3.monoFont,
+                      bgcolor: theme.m3.successContainer,
+                      color: theme.m3.onSuccessContainer,
+                    }}
+                  />
+                )}
               </Stack>
               <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont, display: 'block' }}>
                 {srv || effCa?.active
-                  ? `${isEndc && effCa?.rf_band ? `${effCa.rf_band} · ` : ''}${is3gServing ? 'UARFCN' : 'ARFCN'} ${primaryArfcn ?? '-'} · ${is3gServing ? 'PSC' : 'PCI'} ${primaryPci ?? '-'} · ${srv?.operator || '-'}`
+                  ? `${isEndc && effCa?.rf_band ? `${effCa.rf_band} · ` : ''}${is3gServing ? 'UARFCN' : 'ARFCN'} ${primaryArfcn ?? '-'} · ${is3gServing ? 'PSC' : 'PCI'} ${primaryPci ?? '-'}${srv?.tac || srv?.tac_dec != null ? ` · ${is3gServing ? 'LAC' : 'TAC'} ${srv?.tac_dec != null ? `${srv.tac_dec}${srv?.tac ? ` (${srv.tac})` : ''}` : srv?.tac}` : ''} · ${srv?.operator || '-'}`
                   : (telemetry?.cereg_raw || '--').split('\n')[0]}
               </Typography>
               {isEndc && effCa?.anchor_band && (
@@ -1113,7 +1127,9 @@ export const OverviewPage: React.FC = () => {
                       <TableCell sx={{ fontFamily: theme.m3.monoFont, fontWeight: 600 }}>{c.pci ?? '-'}</TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.enb_id ?? '-'}</TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.sector_id ?? '-'}</TableCell>
-                      <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{c.tac || '-'}</TableCell>
+                      <TableCell sx={{ fontFamily: theme.m3.monoFont, whiteSpace: 'nowrap' }}>
+                        {c.tac_dec != null && c.tac ? `${c.tac_dec} · ${c.tac}` : c.tac_dec != null ? String(c.tac_dec) : c.tac || '-'}
+                      </TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont, fontWeight: 600, color: rsrpColor(c.rsrp) }}>
                         {c.rsrp != null && c.rsrp < 0 ? c.rsrp : '-'}
                       </TableCell>

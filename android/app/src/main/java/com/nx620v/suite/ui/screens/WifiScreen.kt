@@ -291,8 +291,15 @@ fun WifiScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                val block1 = UiCatalogs.VALID_160_CHANNELS.filter { it in 36..64 }
+                val block2 = UiCatalogs.VALID_160_CHANNELS.filter { it in 100..128 }
+                Text(
+                    text = "Bloco 1 (36–64 · Centro 50 — recomendado)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    UiCatalogs.VALID_160_CHANNELS.forEach { ch ->
+                    block1.forEach { ch ->
                         FilterChip(
                             selected = selected160Ch == ch,
                             onClick = { selected160Ch = ch },
@@ -300,6 +307,25 @@ fun WifiScreen(
                         )
                     }
                 }
+                Text(
+                    text = "Bloco 2 (100–128 · Centro 114 · DFS)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    block2.forEach { ch ->
+                        FilterChip(
+                            selected = selected160Ch == ch,
+                            onClick = { selected160Ch = ch },
+                            label = { Text("$ch") },
+                        )
+                    }
+                }
+                Text(
+                    text = "Canais 132–165 (ex.: 149) operam apenas até 80 MHz no espectro 5 GHz.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {

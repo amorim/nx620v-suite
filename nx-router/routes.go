@@ -464,11 +464,76 @@ func (s *Server) routes(mux *http.ServeMux) {
 	act("POST /api/presets/{id}/apply", func(r *http.Request) (any, error) {
 		for _, p := range s.store.Get().Presets {
 			if p.ID == byID(r) {
-				return m.applyPreset(s.api, p.Config)
+				// O perfil com radio e os presets antigos religam o radio: a linha da baixa antes.
+				if presetCyclesRadio(p.Config) {
+					defer s.vw.HoldNetwork()()
+				}
+				return s.applyConfigProfile(p.Config)
 			}
 		}
 		return nil, notFound("Preset não encontrado.")
 	})
+	savePreset := func(p Preset) (M, error) {
+		full := false
+		err := s.store.Update(func(c *Config) {
+			for i, x := range c.Presets {
+				if strings.EqualFold(x.Name, p.Name) {
+					p.ID, c.Presets[i] = x.ID, Preset{x.ID, p.Name, p.Desc, p.Config, p.Created}
+					return
+				}
+				p.ID = max(p.ID, x.ID+1)
+			}
+			if full = len(c.Presets) >= 100; !full {
+				c.Presets = append(c.Presets, p)
+			}
+		})
+		if full {
+			err = bad("Limite de 100 perfis atingido.")
+		}
+		if err == nil {
+			s.broadcastState("presets")
+		}
+		o := list()
+		o["ok"] = err == nil
+		o["id"] = p.ID
+		o["preset"] = p
+		return o, err
+	}
+	at("POST /api/presets/capture", func(r *http.Request) (any, error) {
+		var q captureProfileReq
+		if err := decode(r, &q, "name"); err != nil {
+			return nil, err
+		}
+		p, err := s.captureCurrentProfile(q)
+		if err != nil {
+			return nil, err
+		}
+		return savePreset(p)
+	})
+	at("POST /api/presets/import", func(r *http.Request) (any, error) {
+		var q importProfileReq
+		if err := decode(r, &q, "name", "config"); err != nil {
+			return nil, err
+		}
+		p, err := sanitizeImportedProfile(q)
+		if err != nil {
+			return nil, err
+		}
+		return savePreset(p)
+	})
+	mux.HandleFunc("GET /api/presets/{id}/export", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		for _, p := range s.store.Get().Presets {
+			if p.ID == byID(r) {
+				env := exportProfileEnvelope(p)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, profileSafeFilename(p.Name, p.ID)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(toJSON(env))
+				return
+			}
+		}
+		fail(w, http.StatusNotFound, "Perfil não encontrado.")
+	}))
 
 	// SIM, SMS, voz
 	at("GET /api/sim/info", func(r *http.Request) (any, error) { return m.simInfo() })

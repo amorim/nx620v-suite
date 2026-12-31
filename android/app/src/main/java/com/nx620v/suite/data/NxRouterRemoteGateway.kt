@@ -2,6 +2,7 @@ package com.nx620v.suite.data
 
 import com.nx620v.suite.core.NxRouterClient
 import com.nx620v.suite.core.NxRouterJsonMapper
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -254,6 +255,59 @@ class NxRouterRemoteGateway(
         )
         return NxRouterJsonMapper.parseBandScan(r)
     }
+
+    // --- Perfis de Configuração (Snapshots operacionais sem segredos) ---
+
+    fun getConfigProfiles(): List<ConfigProfileItem> =
+        NxRouterJsonMapper.parseConfigProfiles(client.getJson("/api/presets", timeoutSec = 15L))
+
+    fun captureConfigProfile(
+        name: String,
+        description: String,
+        includeRadio: Boolean,
+        includeHardware: Boolean,
+        includeWifi: Boolean,
+    ): List<ConfigProfileItem> {
+        val r = client.postJson(
+            "/api/presets/capture",
+            buildJsonObject {
+                put("name", JsonPrimitive(name.trim()))
+                if (description.isNotBlank()) put("description", JsonPrimitive(description.trim()))
+                put(
+                    "include",
+                    buildJsonObject {
+                        put("radio", JsonPrimitive(includeRadio))
+                        put("hardware", JsonPrimitive(includeHardware))
+                        put("wifi", JsonPrimitive(includeWifi))
+                    },
+                )
+            },
+            timeoutSec = 25L,
+        )
+        return NxRouterJsonMapper.parseConfigProfiles(r)
+    }
+
+    fun importConfigProfile(rawJson: String): List<ConfigProfileItem> {
+        val obj = Json.parseToJsonElement(rawJson).jsonObject
+        val r = client.postJson("/api/presets/import", obj, timeoutSec = 20L)
+        return NxRouterJsonMapper.parseConfigProfiles(r)
+    }
+
+    fun exportConfigProfileJson(id: Int): Pair<String, String> =
+        client.getText("/api/presets/$id/export", timeoutSec = 15L)
+
+    fun applyConfigProfile(id: Int): String {
+        val r = client.postJson("/api/presets/$id/apply", timeoutSec = 60L)
+        val warns = (r["warnings"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        return if (warns.isNotEmpty()) {
+            "Perfil aplicado com avisos: ${warns.joinToString("; ")}"
+        } else {
+            "Perfil aplicado com sucesso"
+        }
+    }
+
+    fun deleteConfigProfile(id: Int): List<ConfigProfileItem> =
+        NxRouterJsonMapper.parseConfigProfiles(client.deleteJson("/api/presets/$id", timeoutSec = 15L))
 
     // --- Hardware ---
 
@@ -1079,6 +1133,7 @@ class NxRouterRemoteGateway(
         blockIpv6Leak: Boolean,
         forceTunnelDns: Boolean,
         killSwitch: Boolean,
+        requireTunnelInternet: Boolean = false,
         connect: Boolean,
     ): WgStatus {
         val body = buildJsonObject {
@@ -1089,6 +1144,7 @@ class NxRouterRemoteGateway(
             put("block_ipv6_leak", JsonPrimitive(blockIpv6Leak))
             put("force_tunnel_dns", JsonPrimitive(forceTunnelDns))
             put("kill_switch", JsonPrimitive(killSwitch))
+            put("require_tunnel_internet", JsonPrimitive(requireTunnelInternet))
             if (id.isNullOrBlank()) put("connect", JsonPrimitive(connect))
         }
         val r = if (id.isNullOrBlank()) {

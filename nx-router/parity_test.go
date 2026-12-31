@@ -514,6 +514,11 @@ func TestParity(t *testing.T) {
 						}
 					}
 				}
+				if c.Fn == "get_full_overview" { // power e telemetria eletrica nova do PMIC no Go
+					if o, ok := res.(M); ok {
+						delete(o, "power")
+					}
+				}
 				pyDiff("res", norm(res), c.Res, &bad)
 			}
 			for k, v := range c.After {

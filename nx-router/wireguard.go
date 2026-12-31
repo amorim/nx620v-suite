@@ -100,10 +100,37 @@ type WGClientConfig struct {
 	AllowedIPs          string  `json:"allowed_ips"`
 	PersistentKeepalive int     `json:"persistent_keepalive"`
 	RouteLAN            bool    `json:"route_lan"`
-	BlockIPv6Leak       *bool   `json:"block_ipv6_leak,omitempty"`
-	ForceTunnelDNS      *bool   `json:"force_tunnel_dns,omitempty"`
-	KillSwitch          bool    `json:"kill_switch,omitempty"`
-	CreatedAt           float64 `json:"created_at,omitempty"`
+	BlockIPv6Leak         *bool   `json:"block_ipv6_leak,omitempty"`
+	ForceTunnelDNS        *bool   `json:"force_tunnel_dns,omitempty"`
+	KillSwitch            bool    `json:"kill_switch,omitempty"`
+	RequireTunnelInternet bool    `json:"require_tunnel_internet,omitempty"`
+	CreatedAt             float64 `json:"created_at,omitempty"`
+}
+
+func clientEffectiveRequireTunnelInternet(c WGClientConfig) bool {
+	return c.RequireTunnelInternet && !c.KillSwitch && clientHasFullV4(c)
+}
+
+// cidrsOverlap informa se dois CIDRs IPv4 se sobrepoem (para evitar conflito wg0 vs LAN br0).
+func cidrsOverlap(a, b string) bool {
+	_, na, errA := net.ParseCIDR(strings.TrimSpace(a))
+	_, nb, errB := net.ParseCIDR(strings.TrimSpace(b))
+	if errA != nil || errB != nil || na.IP.To4() == nil || nb.IP.To4() == nil {
+		return false
+	}
+	return na.Contains(nb.IP) || nb.Contains(na.IP)
+}
+
+func checkLanConflictV4(cidr, lanCIDR string) error {
+	lanCIDR = strings.TrimSpace(lanCIDR)
+	cidr = strings.TrimSpace(cidr)
+	if lanCIDR == "" || cidr == "" || cidr == "0.0.0.0/0" {
+		return nil
+	}
+	if cidrsOverlap(cidr, lanCIDR) {
+		return bad("Conflito de sub-rede: %s sobrepõe a LAN atual do roteador (%s). Use outra faixa IPv4 (ex.: 10.66.66.1/24) para não perder acesso ao painel.", cidr, lanCIDR)
+	}
+	return nil
 }
 
 func clientHasFullV4(c WGClientConfig) bool {
@@ -195,6 +222,16 @@ type WireGuard struct {
 	fwPort       int
 	ddnsDomain   func() string
 	ddnsSummary  func() M
+
+	// Health-check de internet no tunel Cliente (opcional por perfil, mutuamente exclusivo com Kill-Switch)
+	tunnelHealth        string // "disabled", "probing", "ok", "fallback"
+	tunnelRoutingActive bool
+	tunnelHealthFails   int
+	tunnelLastOkAt      float64
+	healthStop          chan struct{}
+	probeFn             func(localIPv4, dnsCSV string) bool
+	healthInterval      time.Duration
+	healthInitialDelay  time.Duration
 }
 
 func (w *WireGuard) SetDDNSHooks(domainFn func() string, summaryFn func() M) {
@@ -864,6 +901,7 @@ func (w *WireGuard) cleanupNetRules() {
 while ip rule del not fwmark %d table %d 2>/dev/null; do :; done
 while ip -6 rule del not fwmark %d table %d 2>/dev/null; do :; done
 while ip rule del lookup main pref 100 2>/dev/null; do :; done
+while ip rule del table %d pref 190 2>/dev/null; do :; done
 ip route flush table %d 2>/dev/null || true
 ip -6 route flush table %d 2>/dev/null || true
 if command -v iptables >/dev/null 2>&1; then
@@ -894,7 +932,7 @@ if command -v ip6tables >/dev/null 2>&1; then
   ip6tables -F NX_WG_FWD6 2>/dev/null || true; ip6tables -X NX_WG_FWD6 2>/dev/null || true
   ip6tables -F NX_WG_V6LEAK 2>/dev/null || true; ip6tables -X NX_WG_V6LEAK 2>/dev/null || true
   ip6tables -t mangle -F NX_WG_MANGLE6 2>/dev/null || true; ip6tables -t mangle -X NX_WG_MANGLE6 2>/dev/null || true
-fi`, wgFwMark, wgRouteTable, wgFwMark, wgRouteTable, wgRouteTable, wgRouteTable)
+fi`, wgFwMark, wgRouteTable, wgFwMark, wgRouteTable, wgRouteTable, wgRouteTable, wgRouteTable)
 	_, _ = w.sh.Run(cmd, 8*time.Second)
 }
 
@@ -1027,16 +1065,23 @@ func (w *WireGuard) applyClientNetLocked(mtu int, wan WGWanInfo) error {
 		}
 	}
 	if hasFullV4 {
-		// Policy routing: mantem LAN (main pref 100) e pacotes UDP do proprio WireGuard (fwmark) fora do tunel.
+		// Policy routing: mantem LAN (main pref 100), sonda de origem wg0 (pref 190) e pacotes UDP do proprio WireGuard (fwmark) fora do tunel.
 		fmt.Fprintf(&sb, "ip route replace default dev %s table %d\n", wgIfaceName, wgRouteTable)
 		if wan.LanCIDR != "" {
 			fmt.Fprintf(&sb, "ip rule add to %s lookup main pref 100 2>/dev/null || true\n", shArg(wan.LanCIDR))
 		}
-		fmt.Fprintf(&sb, "ip rule add not fwmark %d table %d pref 200 2>/dev/null || true\n", wgFwMark, wgRouteTable)
+		if ip4, _, err := net.ParseCIDR(c.AddressV4); err == nil && ip4.To4() != nil {
+			fmt.Fprintf(&sb, "ip rule add from %s/32 table %d pref 190 2>/dev/null || true\n", shArg(ip4.To4().String()), wgRouteTable)
+		}
+		if !clientEffectiveRequireTunnelInternet(c) {
+			fmt.Fprintf(&sb, "ip rule add not fwmark %d table %d pref 200 2>/dev/null || true\n", wgFwMark, wgRouteTable)
+		}
 	}
 	if hasFullV6 && c.AddressV6 != "" {
 		fmt.Fprintf(&sb, "ip -6 route replace default dev %s table %d 2>/dev/null || true\n", wgIfaceName, wgRouteTable)
-		fmt.Fprintf(&sb, "ip -6 rule add not fwmark %d table %d pref 200 2>/dev/null || true\n", wgFwMark, wgRouteTable)
+		if !clientEffectiveRequireTunnelInternet(c) {
+			fmt.Fprintf(&sb, "ip -6 rule add not fwmark %d table %d pref 200 2>/dev/null || true\n", wgFwMark, wgRouteTable)
+		}
 	}
 
 	fmt.Fprintf(&sb, `if command -v iptables >/dev/null 2>&1; then
@@ -1054,10 +1099,22 @@ func (w *WireGuard) applyClientNetLocked(mtu int, wan WGWanInfo) error {
 fi
 `, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName, wgIfaceName)
 
+	// Quando health-check esta ativo, DNS/V6LEAK/pref 200 so entram quando o tunel confirmar internet.
+	if !clientEffectiveRequireTunnelInternet(c) {
+		appendClientRoutingExtras(&sb, c, hasFullV4, hasFullV6)
+	}
+
+	if out, err := w.sh.Run(sb.String(), 10*time.Second); err != nil {
+		return fmt.Errorf("falha ao configurar rede/firewall wg0 cliente: %w (%s)", err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
+func appendClientRoutingExtras(sb *strings.Builder, c WGClientConfig, hasFullV4, hasFullV6 bool) {
 	// Anti-DNS Leak: redireciona consultas DNS da LAN (porta 53) para o DNS IPv4 definido no .conf via wg0.
 	if hasFullV4 && clientEffectiveForceTunnelDNS(c) {
 		if dns4 := firstIPv4FromList(c.DNS); dns4 != "" {
-			fmt.Fprintf(&sb, `if command -v iptables >/dev/null 2>&1; then
+			fmt.Fprintf(sb, `if command -v iptables >/dev/null 2>&1; then
   iptables -t nat -N NX_WG_DNS 2>/dev/null || iptables -t nat -F NX_WG_DNS
   iptables -t nat -A NX_WG_DNS -i br0 -p udp --dport 53 -j DNAT --to-destination %s:53
   iptables -t nat -A NX_WG_DNS -i br0 -p tcp --dport 53 -j DNAT --to-destination %s:53
@@ -1069,7 +1126,7 @@ fi
 
 	// Kill-Switch IPv4 opcional: bloqueia qualquer trafego IPv4 da LAN tentando sair fora de wg0 (mantendo acesso LAN ao painel).
 	if hasFullV4 && c.KillSwitch {
-		fmt.Fprintf(&sb, `if command -v iptables >/dev/null 2>&1; then
+		fmt.Fprintf(sb, `if command -v iptables >/dev/null 2>&1; then
   iptables -N NX_WG_KS 2>/dev/null || iptables -F NX_WG_KS
   iptables -A NX_WG_KS -i br0 -o %s -j ACCEPT
   iptables -A NX_WG_KS -i br0 -o br0 -j ACCEPT
@@ -1083,7 +1140,7 @@ fi
 	// (Happy Eyeballs cai instantaneamente para IPv4 no tunel) sem mexer no modem/APN e sem bloquear o endpoint UDP do proprio wg0.
 	hasTunnelV6 := hasFullV6 && c.AddressV6 != ""
 	if hasFullV4 && !hasTunnelV6 && clientEffectiveBlockIPv6Leak(c) {
-		fmt.Fprintf(&sb, `if command -v ip6tables >/dev/null 2>&1; then
+		fmt.Fprintf(sb, `if command -v ip6tables >/dev/null 2>&1; then
   insmod /lib/modules/kmdir/kernel/net/ipv6/netfilter/ip6t_REJECT.ko 2>/dev/null || true
   ip6tables -N NX_WG_V6LEAK 2>/dev/null || ip6tables -F NX_WG_V6LEAK
   ip6tables -A NX_WG_V6LEAK -i br0 -o br0 -j ACCEPT
@@ -1098,11 +1155,163 @@ fi
 fi
 `, wgIfaceName, wgIfaceName)
 	}
+}
 
-	if out, err := w.sh.Run(sb.String(), 10*time.Second); err != nil {
-		return fmt.Errorf("falha ao configurar rede/firewall wg0 cliente: %w (%s)", err, strings.TrimSpace(out))
+func (w *WireGuard) setClientTunnelRouting(c WGClientConfig, enable bool) error {
+	if w.sh == nil {
+		return nil
 	}
-	return nil
+	hasFullV4 := clientHasFullV4(c)
+	hasFullV6 := clientHasTunnelV6(c) && strings.Contains(c.AllowedIPs, "::/0")
+	var sb strings.Builder
+	sb.WriteString("export PATH=/sbin:/usr/sbin:/bin:/usr/bin\n")
+	if enable {
+		if hasFullV4 {
+			fmt.Fprintf(&sb, "ip rule del not fwmark %d table %d 2>/dev/null || true\n", wgFwMark, wgRouteTable)
+			fmt.Fprintf(&sb, "ip rule add not fwmark %d table %d pref 200 2>/dev/null || true\n", wgFwMark, wgRouteTable)
+		}
+		if hasFullV6 {
+			fmt.Fprintf(&sb, "ip -6 rule del not fwmark %d table %d 2>/dev/null || true\n", wgFwMark, wgRouteTable)
+			fmt.Fprintf(&sb, "ip -6 rule add not fwmark %d table %d pref 200 2>/dev/null || true\n", wgFwMark, wgRouteTable)
+		}
+		appendClientRoutingExtras(&sb, c, hasFullV4, hasFullV6)
+	} else {
+		fmt.Fprintf(&sb, `while ip rule del not fwmark %d table %d 2>/dev/null; do :; done
+while ip -6 rule del not fwmark %d table %d 2>/dev/null; do :; done
+if command -v iptables >/dev/null 2>&1; then
+  while iptables -t nat -D PREROUTING -j NX_WG_DNS 2>/dev/null; do :; done
+  iptables -t nat -F NX_WG_DNS 2>/dev/null || true
+fi
+if command -v ip6tables >/dev/null 2>&1; then
+  while ip6tables -D INPUT -j NX_WG_V6DNS 2>/dev/null; do :; done
+  while ip6tables -D FORWARD -j NX_WG_V6LEAK 2>/dev/null; do :; done
+  ip6tables -F NX_WG_V6DNS 2>/dev/null || true
+  ip6tables -F NX_WG_V6LEAK 2>/dev/null || true
+fi
+`, wgFwMark, wgRouteTable, wgFwMark, wgRouteTable)
+	}
+	_, err := w.sh.Run(sb.String(), 6*time.Second)
+	return err
+}
+
+func defaultTunnelProbe(localIPv4, dnsCSV string) bool {
+	ip := net.ParseIP(strings.TrimSpace(localIPv4))
+	if ip == nil || ip.To4() == nil {
+		return false
+	}
+	targets := []string{}
+	if d := firstIPv4FromList(dnsCSV); d != "" {
+		targets = append(targets, net.JoinHostPort(d, "53"))
+	}
+	targets = append(targets, "1.1.1.1:443", "8.8.8.8:53")
+	dialer := &net.Dialer{
+		Timeout:   2500 * time.Millisecond,
+		LocalAddr: &net.TCPAddr{IP: ip.To4()},
+	}
+	for _, tgt := range targets {
+		conn, err := dialer.Dial("tcp4", tgt)
+		if err == nil {
+			_ = conn.Close()
+			return true
+		}
+	}
+	return false
+}
+
+func (w *WireGuard) stopHealthMonitorLocked() {
+	if w.healthStop != nil {
+		close(w.healthStop)
+		w.healthStop = nil
+	}
+	w.tunnelHealth = "disabled"
+	w.tunnelRoutingActive = false
+	w.tunnelHealthFails = 0
+}
+
+func (w *WireGuard) startHealthMonitorLocked(c WGClientConfig) {
+	w.stopHealthMonitorLocked()
+	if !clientEffectiveRequireTunnelInternet(c) {
+		w.tunnelHealth = "disabled"
+		w.tunnelRoutingActive = true
+		return
+	}
+	localIP := ""
+	if ip, _, err := net.ParseCIDR(c.AddressV4); err == nil && ip.To4() != nil {
+		localIP = ip.To4().String()
+	}
+	stop := make(chan struct{})
+	w.healthStop = stop
+	w.tunnelHealth = "probing"
+	w.tunnelRoutingActive = false
+	w.tunnelHealthFails = 0
+	interval := w.healthInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	initialDelay := w.healthInitialDelay
+	if initialDelay <= 0 {
+		initialDelay = 1500 * time.Millisecond
+	}
+	probe := w.probeFn
+	if probe == nil {
+		probe = defaultTunnelProbe
+	}
+	profileID := c.ID
+
+	go func() {
+		timer := time.NewTimer(initialDelay)
+		defer timer.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-timer.C:
+			}
+			ok := probe(localIP, c.DNS)
+			w.mu.Lock()
+			if w.healthStop != stop || !w.active || w.activeMode != "client" || w.cfg.ActiveClientID != profileID {
+				w.mu.Unlock()
+				return
+			}
+			if ok {
+				wasActive := w.tunnelRoutingActive
+				w.tunnelHealthFails = 0
+				w.tunnelLastOkAt = unixNow(time.Now())
+				w.tunnelHealth = "ok"
+				w.tunnelRoutingActive = true
+				cfgCopy := w.cfg.Client
+				w.mu.Unlock()
+				if !wasActive {
+					if err := w.setClientTunnelRouting(cfgCopy, true); err != nil {
+						log.Printf("wireguard health-check: erro ao ativar rota do tunel: %v", err)
+					} else {
+						log.Printf("wireguard health-check: internet detectada no tunel — roteamento LAN ativado")
+					}
+				}
+			} else {
+				w.tunnelHealthFails++
+				fails := w.tunnelHealthFails
+				wasActive := w.tunnelRoutingActive
+				cfgCopy := w.cfg.Client
+				if wasActive && fails >= 3 {
+					w.tunnelRoutingActive = false
+					w.tunnelHealth = "fallback"
+					w.mu.Unlock()
+					if err := w.setClientTunnelRouting(cfgCopy, false); err != nil {
+						log.Printf("wireguard health-check: erro ao fazer fallback para WAN: %v", err)
+					} else {
+						log.Printf("wireguard health-check: 3 falhas seguidas no tunel — fallback automatico para WAN")
+					}
+				} else {
+					if !wasActive && w.tunnelHealth != "fallback" {
+						w.tunnelHealth = "probing"
+					}
+					w.mu.Unlock()
+				}
+			}
+			timer.Reset(interval)
+		}
+	}()
 }
 
 func (w *WireGuard) syncPanelAccessLocked() {
@@ -1141,6 +1350,7 @@ func (w *WireGuard) syncPanelAccessLocked() {
 // --- Ciclo de Vida (Start / Stop / Reapply) ---
 
 func (w *WireGuard) stopLocked() {
+	w.stopHealthMonitorLocked()
 	if w.active {
 		_ = w.eng.Stop()
 	}
@@ -1214,6 +1424,9 @@ func (w *WireGuard) startClientLocked() error {
 		return err
 	}
 	wan := w.detectWAN()
+	if err := checkLanConflictV4(w.cfg.Client.AddressV4, wan.LanCIDR); err != nil {
+		return err
+	}
 	mtu := w.effectiveMTU(w.cfg.Client.MTU, wan)
 	w.stopLocked()
 	w.tuneKernelNetLocked()
@@ -1233,7 +1446,8 @@ func (w *WireGuard) startClientLocked() error {
 	w.startedAt = unixNow(time.Now())
 	w.lastErr = ""
 	w.syncPanelAccessLocked()
-	log.Printf("wireguard: cliente ativo em %s (endpoint=%s, MTU %d)", wgIfaceName, w.cfg.Client.Endpoint, mtu)
+	w.startHealthMonitorLocked(w.cfg.Client)
+	log.Printf("wireguard: cliente ativo em %s (endpoint=%s, MTU %d, health_check=%v)", wgIfaceName, w.cfg.Client.Endpoint, mtu, clientEffectiveRequireTunnelInternet(w.cfg.Client))
 	return nil
 }
 
@@ -1342,6 +1556,10 @@ func (w *WireGuard) Status() M {
 	activeMTU := w.activeMTU
 	startedAt := w.startedAt
 	lastErr := w.lastErr
+	tunnelHealth := or(w.tunnelHealth, "disabled")
+	tunnelRoutingActive := w.tunnelRoutingActive
+	tunnelHealthFails := w.tunnelHealthFails
+	tunnelLastOkAt := w.tunnelLastOkAt
 	engName := w.eng.Name()
 	engOK, engReason := w.eng.Available()
 	var rt map[string]wgPeerRuntime
@@ -1443,10 +1661,11 @@ func (w *WireGuard) Status() M {
 			"persistent_keepalive": cp.PersistentKeepalive,
 			"route_lan":            cp.RouteLAN,
 			"ipv4_only":            clientIsIPv4Only(cp),
-			"block_ipv6_leak":      clientEffectiveBlockIPv6Leak(cp),
-			"force_tunnel_dns":     clientEffectiveForceTunnelDNS(cp),
-			"kill_switch":          cp.KillSwitch,
-			"rx_bytes":             prt.RxBytes,
+			"block_ipv6_leak":         clientEffectiveBlockIPv6Leak(cp),
+			"force_tunnel_dns":        clientEffectiveForceTunnelDNS(cp),
+			"kill_switch":             cp.KillSwitch,
+			"require_tunnel_internet": clientEffectiveRequireTunnelInternet(cp),
+			"rx_bytes":                prt.RxBytes,
 			"tx_bytes":             prt.TxBytes,
 			"last_handshake_sec":   prt.LastHandshakeSec,
 			"created_at":           cp.CreatedAt,
@@ -1505,11 +1724,16 @@ func (w *WireGuard) Status() M {
 			"persistent_keepalive": cfg.Client.PersistentKeepalive,
 			"route_lan":            cfg.Client.RouteLAN,
 			"ipv4_only":            clientIsIPv4Only(cfg.Client),
-			"block_ipv6_leak":      clientEffectiveBlockIPv6Leak(cfg.Client),
-			"force_tunnel_dns":     clientEffectiveForceTunnelDNS(cfg.Client),
-			"kill_switch":          cfg.Client.KillSwitch,
-			"v6_leak_blocked":      active && activeMode == "client" && clientHasFullV4(cfg.Client) && !clientHasTunnelV6(cfg.Client) && clientEffectiveBlockIPv6Leak(cfg.Client),
-			"dns_forced":           active && activeMode == "client" && clientHasFullV4(cfg.Client) && clientEffectiveForceTunnelDNS(cfg.Client) && firstIPv4FromList(cfg.Client.DNS) != "",
+			"block_ipv6_leak":         clientEffectiveBlockIPv6Leak(cfg.Client),
+			"force_tunnel_dns":        clientEffectiveForceTunnelDNS(cfg.Client),
+			"kill_switch":             cfg.Client.KillSwitch,
+			"require_tunnel_internet": clientEffectiveRequireTunnelInternet(cfg.Client),
+			"tunnel_health":           tunnelHealth,
+			"tunnel_routing_active":   active && activeMode == "client" && (tunnelRoutingActive || !clientEffectiveRequireTunnelInternet(cfg.Client)),
+			"tunnel_health_failures":  tunnelHealthFails,
+			"tunnel_last_ok_at":       tunnelLastOkAt,
+			"v6_leak_blocked":         active && activeMode == "client" && (tunnelRoutingActive || !clientEffectiveRequireTunnelInternet(cfg.Client)) && clientHasFullV4(cfg.Client) && !clientHasTunnelV6(cfg.Client) && clientEffectiveBlockIPv6Leak(cfg.Client),
+			"dns_forced":              active && activeMode == "client" && (tunnelRoutingActive || !clientEffectiveRequireTunnelInternet(cfg.Client)) && clientHasFullV4(cfg.Client) && clientEffectiveForceTunnelDNS(cfg.Client) && firstIPv4FromList(cfg.Client.DNS) != "",
 			"rx_bytes":             cliRt.RxBytes,
 			"tx_bytes":             cliRt.TxBytes,
 			"last_handshake_sec":   cliRt.LastHandshakeSec,
@@ -1550,7 +1774,11 @@ func (w *WireGuard) UpdateServerConfig(q wgServerConfigReq) (M, error) {
 		if ones < 16 || ones > 30 {
 			return nil, bad("Máscara IPv4 do servidor deve ficar entre /16 e /30.")
 		}
-		s.AddressV4 = fmt.Sprintf("%s/%d", ip.To4().String(), ones)
+		candV4 := fmt.Sprintf("%s/%d", ip.To4().String(), ones)
+		if err := checkLanConflictV4(candV4, w.detectWAN().LanCIDR); err != nil {
+			return nil, err
+		}
+		s.AddressV4 = candV4
 	}
 	if q.AddressV6 != nil {
 		v := strings.TrimSpace(*q.AddressV6)
@@ -1913,16 +2141,17 @@ func (w *WireGuard) WipePeerPrivateKey(id string) (M, error) {
 }
 
 type wgClientConfigReq struct {
-	Conf                *string `json:"conf"`
-	Name                *string `json:"name"`
-	Enabled             *bool   `json:"enabled"`
-	Connect             *bool   `json:"connect"`
-	MTU                 *int    `json:"mtu"`
-	PersistentKeepalive *int    `json:"persistent_keepalive"`
-	RouteLAN            *bool   `json:"route_lan"`
-	BlockIPv6Leak       *bool   `json:"block_ipv6_leak"`
-	ForceTunnelDNS      *bool   `json:"force_tunnel_dns"`
-	KillSwitch          *bool   `json:"kill_switch"`
+	Conf                  *string `json:"conf"`
+	Name                  *string `json:"name"`
+	Enabled               *bool   `json:"enabled"`
+	Connect               *bool   `json:"connect"`
+	MTU                   *int    `json:"mtu"`
+	PersistentKeepalive   *int    `json:"persistent_keepalive"`
+	RouteLAN              *bool   `json:"route_lan"`
+	BlockIPv6Leak         *bool   `json:"block_ipv6_leak"`
+	ForceTunnelDNS        *bool   `json:"force_tunnel_dns"`
+	KillSwitch            *bool   `json:"kill_switch"`
+	RequireTunnelInternet *bool   `json:"require_tunnel_internet"`
 }
 
 func applyClientFields(c *WGClientConfig, q wgClientConfigReq) error {
@@ -1938,6 +2167,7 @@ func applyClientFields(c *WGClientConfig, q wgClientConfigReq) error {
 		parsed.BlockIPv6Leak = c.BlockIPv6Leak
 		parsed.ForceTunnelDNS = c.ForceTunnelDNS
 		parsed.KillSwitch = c.KillSwitch
+		parsed.RequireTunnelInternet = c.RequireTunnelInternet
 		*c = parsed
 	}
 	if q.Name != nil {
@@ -1972,6 +2202,15 @@ func applyClientFields(c *WGClientConfig, q wgClientConfigReq) error {
 	}
 	if q.KillSwitch != nil {
 		c.KillSwitch = *q.KillSwitch
+		if c.KillSwitch {
+			c.RequireTunnelInternet = false
+		}
+	}
+	if q.RequireTunnelInternet != nil {
+		c.RequireTunnelInternet = *q.RequireTunnelInternet
+		if c.RequireTunnelInternet {
+			c.KillSwitch = false
+		}
 	}
 	return nil
 }
@@ -1993,6 +2232,9 @@ func (w *WireGuard) AddClientProfile(q wgClientConfigReq) (M, error) {
 		CreatedAt:           unixNow(time.Now()),
 	}
 	if err := applyClientFields(&c, q); err != nil {
+		return nil, err
+	}
+	if err := checkLanConflictV4(c.AddressV4, w.detectWAN().LanCIDR); err != nil {
 		return nil, err
 	}
 	if c.Name == "" {

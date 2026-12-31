@@ -103,6 +103,7 @@ interface WgClientProfile {
   block_ipv6_leak: boolean;
   force_tunnel_dns: boolean;
   kill_switch: boolean;
+  require_tunnel_internet?: boolean;
   rx_bytes: number;
   tx_bytes: number;
   last_handshake_sec: number;
@@ -174,6 +175,10 @@ interface WgStatus {
     tx_bytes: number;
     last_handshake_sec: number;
     online: boolean;
+    require_tunnel_internet?: boolean;
+    tunnel_health?: 'disabled' | 'probing' | 'ok' | 'fallback' | string;
+    tunnel_routing_active?: boolean;
+    tunnel_health_failures?: number;
   };
 }
 
@@ -242,6 +247,7 @@ export const WireguardPage: React.FC = () => {
   const [cliBlockV6, setCliBlockV6] = useState(true);
   const [cliForceDns, setCliForceDns] = useState(true);
   const [cliKillSwitch, setCliKillSwitch] = useState(false);
+  const [cliRequireInternet, setCliRequireInternet] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadStatus = useCallback(async (syncForms = false) => {
@@ -416,6 +422,7 @@ export const WireguardPage: React.FC = () => {
     setCliBlockV6(true);
     setCliForceDns(true);
     setCliKillSwitch(false);
+    setCliRequireInternet(false);
     setCliDialogOpen(true);
   };
 
@@ -428,6 +435,7 @@ export const WireguardPage: React.FC = () => {
     setCliBlockV6(p.block_ipv6_leak);
     setCliForceDns(p.force_tunnel_dns);
     setCliKillSwitch(p.kill_switch);
+    setCliRequireInternet(Boolean(p.require_tunnel_internet));
     setCliDialogOpen(true);
   };
 
@@ -441,6 +449,7 @@ export const WireguardPage: React.FC = () => {
         block_ipv6_leak: cliBlockV6,
         force_tunnel_dns: cliForceDns,
         kill_switch: cliKillSwitch,
+        require_tunnel_internet: cliRequireInternet,
       };
       if (cliConf.trim()) body.conf = cliConf.trim();
       if (!cliEditId) body.connect = connectNow;
@@ -656,6 +665,11 @@ export const WireguardPage: React.FC = () => {
             </Stack>
           </Stack>
 
+          {status?.active && !status?.boot_reapply && (
+            <Alert severity="warning" sx={{ mt: 1.5 }}>
+              {t('wg.bootOffWarning')}
+            </Alert>
+          )}
           {status?.error && (
             <Alert severity="error" sx={{ mt: 1.5 }}>
               {status.error}
@@ -1018,6 +1032,28 @@ export const WireguardPage: React.FC = () => {
                               {cp.kill_switch && (
                                 <Chip size="small" color="warning" variant="outlined" label={t('wg.badgeKillSwitch')} />
                               )}
+                              {cp.require_tunnel_internet && !cp.active && (
+                                <Chip size="small" color="info" variant="outlined" label={t('wg.badgeTunnelHealth')} />
+                              )}
+                              {cp.active && cp.require_tunnel_internet && status?.client?.tunnel_health && status.client.tunnel_health !== 'disabled' && (
+                                <Chip
+                                  size="small"
+                                  color={
+                                    status.client.tunnel_health === 'ok'
+                                      ? 'success'
+                                      : status.client.tunnel_health === 'fallback'
+                                        ? 'warning'
+                                        : 'info'
+                                  }
+                                  label={
+                                    status.client.tunnel_health === 'ok'
+                                      ? t('wg.healthOk')
+                                      : status.client.tunnel_health === 'fallback'
+                                        ? t('wg.healthFallback')
+                                        : t('wg.healthProbing')
+                                  }
+                                />
+                              )}
                             </Stack>
                             <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }}>
                               {cp.endpoint} · {cp.address_v4}
@@ -1167,12 +1203,38 @@ export const WireguardPage: React.FC = () => {
               }
             />
             <FormControlLabel
-              control={<Switch checked={cliKillSwitch} onChange={(e) => setCliKillSwitch(e.target.checked)} />}
+              control={
+                <Switch
+                  checked={cliKillSwitch}
+                  onChange={(e) => {
+                    setCliKillSwitch(e.target.checked);
+                    if (e.target.checked) setCliRequireInternet(false);
+                  }}
+                />
+              }
               label={
                 <HelpLabel
                   label={t('wg.killSwitchLabel')}
                   subtitle={t('wg.killSwitchHint')}
                   tip={t('tips.wgKillSwitch')}
+                />
+              }
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={cliRequireInternet}
+                  onChange={(e) => {
+                    setCliRequireInternet(e.target.checked);
+                    if (e.target.checked) setCliKillSwitch(false);
+                  }}
+                />
+              }
+              label={
+                <HelpLabel
+                  label={t('wg.requireTunnelInternetLabel')}
+                  subtitle={t('wg.requireTunnelInternetHint')}
+                  tip={t('tips.wgRequireTunnelInternet')}
                 />
               }
             />
