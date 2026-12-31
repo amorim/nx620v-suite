@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,6 +34,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -259,19 +261,67 @@ fun HardwareScreen(
             }
         }
 
-        // Thermals & Throttling
+        // Thermals & Throttling (agrupado por subsistema com trip points reais do kernel)
+        val hwSens = if (t.hwSensors.thermalZones.isNotEmpty() || t.hwSensors.cpuResidency.available || t.hwSensors.pcieLinks.isNotEmpty()) {
+            t.hwSensors
+        } else {
+            hw.hwSensors
+        }
         item {
             SectionCard(
                 title = "Sensores Térmicos",
                 icon = Icons.Filled.DeviceThermostat,
-                helpTip = "Monitora limitação térmica do SoC/PA e redução automática de clock da CPU.",
+                helpTip = "Temperaturas reais dos diodos internos e termistores NTC com trip points lidos diretamente do kernel.",
                 trailing = {
                     IconButton(onClick = { vm.refreshHardware() }, enabled = !state.busy) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh hardware")
                     }
                 },
             ) {
-                if (t.thermals.isEmpty()) {
+                if (hwSens.thermalZones.isNotEmpty()) {
+                    val groups = listOf(
+                        "soc" to "SoC & Memória",
+                        "modem" to "Modem & PAs RF",
+                        "pmic" to "PMIC",
+                        "wifi" to "Rádios Wi-Fi",
+                    )
+                    groups.forEach { (gKey, gTitle) ->
+                        val list = hwSens.thermalZones.filter { it.group == gKey }
+                        if (list.isNotEmpty()) {
+                            Text(
+                                text = "$gTitle (${list.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            list.chunked(3).forEach { row ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    row.forEach { z ->
+                                        val refTrip = z.passiveTripC ?: z.criticalTripC
+                                        val unitTxt = if (refTrip != null && z.headroomC != null) {
+                                            "°C (+${z.headroomC.toInt()}°)"
+                                        } else {
+                                            "°C"
+                                        }
+                                        val accent = when {
+                                            z.headroomC != null && z.headroomC <= 10.0 -> SignalPoor
+                                            z.headroomC != null && z.headroomC <= 22.0 -> SignalFair
+                                            z.tempC >= 80.0 -> SignalPoor
+                                            z.tempC >= 68.0 -> SignalFair
+                                            else -> SignalGood
+                                        }
+                                        MetricTile(
+                                            label = z.label.take(13),
+                                            value = String.format(Locale.US, "%.1f", z.tempC),
+                                            unit = unitTxt,
+                                            accent = accent,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (t.thermals.isEmpty()) {
                     Text("Nenhum sensor lido ainda.", style = MaterialTheme.typography.bodySmall)
                 } else {
                     val entries = t.thermals.entries.toList().chunked(3)
@@ -303,14 +353,14 @@ fun HardwareScreen(
             }
         }
 
-        // PMIC & Real Voltages (MT635x AUXADC + DVFS regulators, shown only when hardware exposes them)
+        // Sensores ADC Reais: VSYS (com min/max/droop), Cristais TSX/DCXO e Diodos PMIC
         val pwr = if (t.power.available && t.power.rails.isNotEmpty()) t.power else hw.power
         if (pwr.available && pwr.rails.isNotEmpty()) {
             item {
                 SectionCard(
-                    title = "PMIC & Tensões Reais (MT635x)",
+                    title = "Sensores ADC, VSYS & Cristais",
                     icon = Icons.Filled.Bolt,
-                    helpTip = "Tensões medidas diretamente do PMIC MT635x (VSYS via AUXADC e trilhos DVFS da CPU, modem 5G e DRAM).",
+                    helpTip = "Leituras analógicas medidas pelo AUXADC de 15 bits do PMIC (entrada VSYS, termistores dos cristais TSX/DCXO e diodos internos).",
                     trailing = {
                         pwr.vsysMv?.let { mv ->
                             StatusPill(
@@ -320,20 +370,115 @@ fun HardwareScreen(
                         }
                     },
                 ) {
-                    pwr.rails.chunked(3).forEach { row ->
+                    if (pwr.vsysMinMv != null && pwr.vsysMaxMv != null && pwr.vsysDroopMv != null) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { rail ->
-                                val isVolts = rail.mv >= 1000.0
+                            MetricTile(
+                                label = "VSYS Mín",
+                                value = String.format(Locale.US, "%.1f", pwr.vsysMinMv),
+                                unit = "mV",
+                                accent = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            MetricTile(
+                                label = "VSYS Máx",
+                                value = String.format(Locale.US, "%.1f", pwr.vsysMaxMv),
+                                unit = "mV",
+                                accent = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            MetricTile(
+                                label = "Queda (Δ)",
+                                value = String.format(Locale.US, "%.1f", pwr.vsysDroopMv),
+                                unit = "mV",
+                                accent = if (pwr.vsysDroopMv >= 80.0) SignalPoor else if (pwr.vsysDroopMv >= 40.0) SignalFair else SignalGood,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    pwr.rails.chunked(2).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { ch ->
+                                val isVolts = ch.unit == "V" && ch.mv >= 1000.0
                                 MetricTile(
-                                    label = rail.label.take(14),
+                                    label = ch.label.take(18),
                                     value = if (isVolts) {
-                                        String.format(Locale.US, "%.3f", rail.v)
+                                        String.format(Locale.US, "%.3f", ch.v)
                                     } else {
-                                        String.format(Locale.US, "%.0f", rail.mv)
+                                        String.format(Locale.US, "%.1f", ch.mv)
                                     },
                                     unit = if (isVolts) "V" else "mV",
-                                    accent = if (rail.group == "input") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    accent = if (ch.group == "input") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Frequencia Real da CPU (time_in_state) & Links PCIe Negociados
+        val activeCpuStates = hwSens.cpuResidency.states.filter { it.pct > 0.0 }
+        if (activeCpuStates.isNotEmpty() || hwSens.pcieLinks.isNotEmpty()) {
+            item {
+                SectionCard(
+                    title = "Residency da CPU & Links PCIe",
+                    icon = Icons.Filled.Memory,
+                    helpTip = "Distribuição real de tempo por frequência da CPU (time_in_state) e velocidade negociada dos links PCIe dos rádios Wi-Fi.",
+                ) {
+                    if (activeCpuStates.isNotEmpty()) {
+                        Text(
+                            text = "Distribuição de Frequência (time_in_state)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        activeCpuStates.forEach { st ->
+                            val isCur = st.mhz == hwSens.cpuResidency.curMhz
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(
+                                        text = if (isCur) "${st.mhz} MHz ●" else "${st.mhz} MHz",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    Text(
+                                        text = String.format(Locale.US, "%.1f%%", st.pct),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (st.pct.toFloat() / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().height(5.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (hwSens.pcieLinks.isNotEmpty()) {
+                        if (activeCpuStates.isNotEmpty()) HorizontalDivider()
+                        Text(
+                            text = "Links PCIe Negociados",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        hwSens.pcieLinks.forEach { p ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.label, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        text = "${p.slot} · ${p.vendor}:${p.device}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                StatusPill(
+                                    text = "${p.curSpeed} ×${p.curWidth}",
+                                    color = if (p.degraded) SignalFair else if (p.isBridge) MaterialTheme.colorScheme.outline else SignalGood,
                                 )
                             }
                         }

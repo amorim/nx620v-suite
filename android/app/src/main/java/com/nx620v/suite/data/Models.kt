@@ -149,19 +149,72 @@ data class ThrottlingInfo(
 
 data class PowerRailInfo(
     val id: String = "",
+    val channel: String = "",
     val name: String = "",
     val label: String = "",
     val group: String = "",
+    val unit: String = "mV",
     val mv: Double = 0.0,
     val v: Double = 0.0,
-    val state: String = "enabled",
+    val raw: Int? = null,
+    val state: String = "measured",
 )
 
 data class PowerTelemetry(
     val available: Boolean = false,
     val source: String = "",
+    val measuredOnly: Boolean = true,
     val vsysMv: Double? = null,
+    val vsysRaw: Int? = null,
+    val vsysMinMv: Double? = null,
+    val vsysMaxMv: Double? = null,
+    val vsysDroopMv: Double? = null,
+    val vsysSamples: Int? = null,
     val rails: List<PowerRailInfo> = emptyList(),
+)
+
+data class ThermalZoneDetail(
+    val id: String = "",
+    val zone: String = "",
+    val label: String = "",
+    val group: String = "soc",
+    val tempC: Double = 0.0,
+    val passiveTripC: Double? = null,
+    val criticalTripC: Double? = null,
+    val headroomC: Double? = null,
+)
+
+data class CpuResidencyState(
+    val mhz: Int = 0,
+    val ticks: Long = 0L,
+    val pct: Double = 0.0,
+)
+
+data class CpuResidencyInfo(
+    val available: Boolean = false,
+    val curMhz: Int? = null,
+    val totalTicks: Long = 0L,
+    val totalTrans: Long? = null,
+    val states: List<CpuResidencyState> = emptyList(),
+)
+
+data class PcieLinkInfo(
+    val slot: String = "",
+    val vendor: String = "",
+    val device: String = "",
+    val label: String = "",
+    val isBridge: Boolean = false,
+    val curSpeed: String = "",
+    val curWidth: Int = 0,
+    val maxSpeed: String = "",
+    val maxWidth: Int = 0,
+    val degraded: Boolean = false,
+)
+
+data class HwSensorsTelemetry(
+    val thermalZones: List<ThermalZoneDetail> = emptyList(),
+    val cpuResidency: CpuResidencyInfo = CpuResidencyInfo(),
+    val pcieLinks: List<PcieLinkInfo> = emptyList(),
 )
 
 data class ConfigProfileItem(
@@ -322,6 +375,7 @@ data class TelemetrySnapshot(
     val thermals: Map<String, Double> = emptyMap(),
     val throttling: ThrottlingInfo = ThrottlingInfo(),
     val power: PowerTelemetry = PowerTelemetry(),
+    val hwSensors: HwSensorsTelemetry = HwSensorsTelemetry(),
     val system: SystemMetrics = SystemMetrics(),
     val ethPorts: List<EthPortInfo> = emptyList(),
     val wifi24: WifiRadioSummary = WifiRadioSummary(name = "ra0"),
@@ -494,6 +548,7 @@ data class HardwareOverview(
     val privacy: PrivacyStatus = PrivacyStatus(),
     val diagStream: DiagStreamStatus = DiagStreamStatus(),
     val power: PowerTelemetry = PowerTelemetry(),
+    val hwSensors: HwSensorsTelemetry = HwSensorsTelemetry(),
 )
 
 data class WifiRadioInfo(

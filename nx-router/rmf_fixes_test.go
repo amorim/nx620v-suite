@@ -1,8 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,34 +53,118 @@ func TestReadPowerTelemetrySysfs(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(iio, "name"), []byte("mt635x-auxadc\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(iio, "in_voltage0_BATADC_input"), []byte("3887\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage0_BATADC_input"), []byte("3888\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage0_BATADC_raw"), []byte("23594\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage11_TSX_TEMP_input"), []byte("461\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage11_TSX_TEMP_raw"), []byte("8319\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage13_DCXO_TEMP_input"), []byte("1187\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage13_DCXO_TEMP_raw"), []byte("21613\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage5_CHIP_TEMP_input"), []byte("631\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage5_CHIP_TEMP_raw"), []byte("1438\n"), 0o644)
+	// Pinos aterrados/nao conectados devem ser filtrados
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage17_TYPEL_input"), []byte("1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage17_TYPEL_raw"), []byte("22\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage18_DRDI_input"), []byte("1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage18_DRDI_raw"), []byte("22\n"), 0o644)
 
-	mkReg := func(id, name, st, uv string) {
-		d := filepath.Join(root, "class", "regulator", "regulator."+id)
-		_ = os.MkdirAll(d, 0o755)
-		_ = os.WriteFile(filepath.Join(d, "name"), []byte(name+"\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(d, "state"), []byte(st+"\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(d, "microvolts"), []byte(uv+"\n"), 0o644)
-	}
-	mkReg("0", "regulator-dummy", "", "0")
-	mkReg("5", "5_VBUCK1", "enabled", "856250")
-	mkReg("12", "vmd11", "enabled", "600000")
-	mkReg("16", "vsim1", "enabled", "1800000")
-	mkReg("33", "vrf18", "disabled", "1800000") // disabled RF secondary rail should be hidden
+	// Reguladores (setpoint/VID) NAO devem aparecer na telemetria de valores lidos
+	reg := filepath.Join(root, "class", "regulator", "regulator.5")
+	_ = os.MkdirAll(reg, 0o755)
+	_ = os.WriteFile(filepath.Join(reg, "name"), []byte("5_VBUCK1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(reg, "state"), []byte("enabled\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(reg, "microvolts"), []byte("856250\n"), 0o644)
 
 	pwr := readPowerTelemetry(root)
-	if !boolean(pwr["available"]) {
-		t.Fatalf("expected available=true, got %+v", pwr)
+	if !boolean(pwr["available"]) || !boolean(pwr["measured_only"]) {
+		t.Fatalf("expected available+measured_only=true, got %+v", pwr)
 	}
-	if vsys, _ := toFloat(pwr["vsys_mv"]); vsys != 3887 {
-		t.Fatalf("expected vsys_mv=3887, got %v", pwr["vsys_mv"])
+	if vsys, _ := toFloat(pwr["vsys_mv"]); vsys != 3888 {
+		t.Fatalf("expected vsys_mv=3888, got %v", pwr["vsys_mv"])
 	}
-	rails, _ := pwr["rails"].([]M)
-	if len(rails) != 4 {
-		t.Fatalf("expected 4 rails (vsys + 5_VBUCK1 + vmd11 + vsim1), got %d: %+v", len(rails), rails)
+	if integer(pwr["vsys_raw"]) != 23594 {
+		t.Fatalf("expected vsys_raw=23594, got %v", pwr["vsys_raw"])
 	}
-	if str(rails[0]["id"]) != "vsys" || str(rails[1]["id"]) != "5_VBUCK1" || str(rails[2]["id"]) != "vmd11" || str(rails[3]["id"]) != "vsim1" {
-		t.Fatalf("unexpected rail order: %+v", rails)
+	chs, _ := pwr["channels"].([]M)
+	if len(chs) != 4 {
+		t.Fatalf("expected 4 measured ADC channels (vsys, tsx, dcxo, chip_temp), got %d: %+v", len(chs), chs)
+	}
+	if str(chs[0]["id"]) != "vsys" || str(chs[1]["id"]) != "tsx_crystal" || str(chs[2]["id"]) != "dcxo_osc" || str(chs[3]["id"]) != "pmic_die_adc" {
+		t.Fatalf("unexpected channel order: %+v", chs)
+	}
+}
+
+func TestReadHwSensorsAndHistory(t *testing.T) {
+	root := t.TempDir()
+	// IIO AUXADC
+	iio := filepath.Join(root, "bus", "iio", "devices", "iio_device0")
+	_ = os.MkdirAll(iio, 0o755)
+	_ = os.WriteFile(filepath.Join(iio, "name"), []byte("mt635x-auxadc\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage0_BATADC_input"), []byte("3890\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage11_TSX_TEMP_input"), []byte("460\n"), 0o644)
+
+	// Thermal zone com trip points reais do kernel
+	tz0 := filepath.Join(root, "class", "thermal", "thermal_zone0")
+	_ = os.MkdirAll(tz0, 0o755)
+	_ = os.WriteFile(filepath.Join(tz0, "type"), []byte("soc_max\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(tz0, "temp"), []byte("57600\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(tz0, "trip_point_0_type"), []byte("passive\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(tz0, "trip_point_0_temp"), []byte("95000\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(tz0, "trip_point_1_type"), []byte("critical\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(tz0, "trip_point_1_temp"), []byte("122000\n"), 0o644)
+
+	// CPU residency (time_in_state)
+	cpudir := filepath.Join(root, "devices", "system", "cpu", "cpufreq", "policy0", "stats")
+	_ = os.MkdirAll(cpudir, 0o755)
+	_ = os.WriteFile(filepath.Join(cpudir, "time_in_state"), []byte("500000 750\n2000000 250\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(cpudir, "total_trans"), []byte("42\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(filepath.Dir(cpudir), "scaling_cur_freq"), []byte("1387000\n"), 0o644)
+
+	// PCIe endpoint MT7915
+	pci := filepath.Join(root, "bus", "pci", "devices", "0000_01_00.0")
+	_ = os.MkdirAll(pci, 0o755)
+	_ = os.WriteFile(filepath.Join(pci, "vendor"), []byte("0x14c3\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(pci, "device"), []byte("0x7915\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(pci, "class"), []byte("0x00028000\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(pci, "current_link_speed"), []byte("5 GT/s\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(pci, "current_link_width"), []byte("1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(pci, "max_link_speed"), []byte("5 GT/s\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(pci, "max_link_width"), []byte("1\n"), 0o644)
+
+	hw := readHwSensors(root, M{"temp_c": 44.0}, M{"temp_c": 51.0})
+	tzs, _ := hw["thermal_zones"].([]M)
+	if len(tzs) != 3 {
+		t.Fatalf("expected 3 thermal zones (soc_max + wifi_5g + wifi_2g), got %d", len(tzs))
+	}
+	if h, _ := toFloat(tzs[0]["headroom_c"]); h != 37.4 {
+		t.Fatalf("expected soc_max headroom 37.4, got %v", tzs[0]["headroom_c"])
+	}
+	cpu, _ := hw["cpu_residency"].(M)
+	states, _ := cpu["states"].([]M)
+	if len(states) != 2 || states[0]["pct"] != 75.0 || states[1]["pct"] != 25.0 {
+		t.Fatalf("unexpected cpu_residency: %+v", cpu)
+	}
+	pcie, _ := hw["pcie_links"].([]M)
+	if len(pcie) != 1 || str(pcie[0]["label"]) != "MediaTek MT7915 Wi-Fi 6" || boolean(pcie[0]["degraded"]) {
+		t.Fatalf("unexpected pcie_links: %+v", pcie)
+	}
+
+	// History & VSYS droop tracker
+	hist := NewHwHistory(root, 10)
+	hist.SampleSysfs(fPtr(51.0), iPtr(2400))
+	_ = os.WriteFile(filepath.Join(iio, "in_voltage0_BATADC_input"), []byte("3872\n"), 0o644)
+	hist.lastTS = 0
+	hist.SampleSysfs(fPtr(52.0), iPtr(2500))
+	pwr := hist.EnrichPower(readPowerTelemetry(root))
+	if droop, _ := toFloat(pwr["vsys_droop_mv"]); droop != 18.0 {
+		t.Fatalf("expected vsys_droop_mv=18.0, got %v", pwr["vsys_droop_mv"])
+	}
+	snap := hist.Snapshot()
+	if integer(snap["count"]) != 2 {
+		t.Fatalf("expected 2 history samples, got %v", snap["count"])
+	}
+	reset := hist.Reset()
+	if integer(reset["count"]) != 1 {
+		t.Fatalf("expected 1 fresh sample after reset, got %v", reset["count"])
 	}
 }
 
@@ -228,6 +316,81 @@ func TestReadSysfsLEDs(t *testing.T) {
 	}
 	if str(leds[0]["name"]) != "led_system_red" || integer(leds[0]["brightness"]) != 128 || str(leds[0]["trigger"]) != "timer" {
 		t.Fatalf("unexpected LED parsed: %+v", leds[0])
+	}
+}
+
+type mockESBPRunner struct {
+	vals map[string]int
+	cmds []string
+}
+
+func (r *mockESBPRunner) Run(script string, _ time.Duration) (string, error) {
+	reCmd := regexp.MustCompile(`__ATB_(\d+)__';?.*?send_at_cmd '([^']+)'|__ATB_(\d+)__"; /usr/sbin/mobile_cli send_at_cmd '([^']+)'`)
+	var out strings.Builder
+	for _, m := range reCmd.FindAllStringSubmatch(script, -1) {
+		idx := m[1]
+		cmd := m[2]
+		if idx == "" {
+			idx = m[3]
+			cmd = m[4]
+		}
+		r.cmds = append(r.cmds, cmd)
+		out.WriteString("__ATB_" + idx + "__\n")
+		if sm := regexp.MustCompile(`AT\+ESBP=([5678]),"([^"]+)"(?:,(\d+))?`).FindStringSubmatch(cmd); sm != nil {
+			op, name, valStr := sm[1], sm[2], sm[3]
+			if op == "5" || op == "6" {
+				v, _ := strconv.Atoi(valStr)
+				r.vals[name] = v
+				out.WriteString("OK\n")
+			} else {
+				out.WriteString(fmt.Sprintf("+ESBP: %d\nOK\n", r.vals[name]))
+			}
+		} else {
+			out.WriteString("OK\n")
+		}
+		out.WriteString("__ATE_" + idx + "__\n")
+	}
+	return out.String(), nil
+}
+
+func TestRfPerfQamIncludesUl256Qam(t *testing.T) {
+	runner := &mockESBPRunner{vals: map[string]int{
+		"SBP_CHECK_DL256QAM_PLMN_TABLE":        1,
+		"SBP_DISABLE_UL_256QAM":                1,
+		"SBP_DISABLE_UL64QAM_WHEN_CA_DISABLED": 1,
+	}}
+	m := NewModem(runner)
+	m.sleep = func(time.Duration) {}
+
+	res, err := m.applyRfPerf(map[string]bool{"qam": true}, false)
+	if err != nil {
+		t.Fatalf("applyRfPerf(qam=true) error: %v", err)
+	}
+	if ok, _ := res["ok"].(bool); !ok {
+		t.Fatalf("expected ok=true, got %+v", res)
+	}
+	if runner.vals["SBP_DISABLE_UL_256QAM"] != 0 {
+		t.Fatalf("expected SBP_DISABLE_UL_256QAM=0, got %d", runner.vals["SBP_DISABLE_UL_256QAM"])
+	}
+	blocks := res["blocks"].(M)
+	qam := blocks["qam"].(M)
+	if active, _ := qam["active"].(bool); !active {
+		t.Fatalf("expected qam block active=true, got %+v", qam)
+	}
+	flags := qam["flags"].(M)
+	if _, exists := flags["SBP_DISABLE_UL_256QAM"]; !exists {
+		t.Fatalf("expected SBP_DISABLE_UL_256QAM in qam flags: %+v", flags)
+	}
+
+	resOff, err := m.applyRfPerf(map[string]bool{"qam": false}, false)
+	if err != nil {
+		t.Fatalf("applyRfPerf(qam=false) error: %v", err)
+	}
+	if ok, _ := resOff["ok"].(bool); !ok {
+		t.Fatalf("expected ok=true on revert, got %+v", resOff)
+	}
+	if runner.vals["SBP_DISABLE_UL_256QAM"] != 1 {
+		t.Fatalf("expected SBP_DISABLE_UL_256QAM=1 on revert, got %d", runner.vals["SBP_DISABLE_UL_256QAM"])
 	}
 }
 

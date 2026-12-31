@@ -84,15 +84,16 @@ O PIN dá acesso ao console AT e ao shell root no roteador. Nunca exponha a port
 - Os testes simulam o Telegram, o modem e a queda da internet: `go test ./telegram`.
 - Uso: [docs/how-to/bot-telegram.md](../docs/how-to/bot-telegram.md).
 
-## VoWiFi
+## Telefone (VoLTE e VoWiFi)
 
-- O motor é outro projeto, com licença AGPL-3.0, e **não faz parte deste binário**. `vowifi/` baixa o pacote quando o usuário pede, confere o SHA-256 fixado em `service.go` e conversa com os programas por HTTP em `127.0.0.1`.
-- São três programas: `mdd-aka-at` (autenticação no chip por AT), `mdd-vowifi` (túnel, registro e voz) e `mdd-sip` (ramal na porta 5062/UDP do IP da LAN).
+- Os programas são de outro repositório, [nx620v-phone](https://github.com/diogosilvan/nx620v-phone), com licença AGPL-3.0, e **não fazem parte deste binário**. `vowifi/` baixa cada pacote quando o usuário pede, confere o SHA-256 fixado em `service.go` e conversa com os programas por HTTP em `127.0.0.1`.
+- Pacote básico, em `bin/`: `mdd-sip` (ramal na porta 5062/UDP do IP da LAN) e `mdd-volte` (chamadas do modem). Pacote opcional, em `wifi/`: `mdd-vowifi` (túnel, registro e voz) e `mdd-aka-at` (autenticação no chip por AT). Só um caminho roda por vez.
+- No VoLTE, o painel liga o IMS do modem e anota isso em disco, para devolvê-lo ao que era mesmo depois de uma queda. O registro é conferido por `AT+CIREG?`, porque a chave do firmware responde "desligado" mesmo com o modem registrado.
 - `line.go` lê ICCID, IMSI e IMEI na partida e gera a configuração em `/tmp/nx-vowifi` (RAM, `0600`), apagada ao desligar. O IMEI é sempre o do aparelho. Nada disso sai pela API nem pelo registro.
 - Em `/data/nx-vowifi` ficam os programas e os SMS recebidos; a senha do ramal fica em `vowifi.json`, ao lado da configuração do painel, com permissão `0600`.
 - Uma falha dos programas é tentada de novo após 1, 3, 9, 27 e, no máximo, 30 minutos, porque cada partida autentica na operadora.
-- Para trocar a versão, publique o pacote no fork do motor (`tools/package-nx620v.py`) e atualize `pkgVersion` e `pkgSHA256`.
-- Testes: `go test ./vowifi`. Com `NX_VOWIFI_BIN` apontando para os três programas compilados para o computador, `TestRealPrograms` confere a configuração com eles, sem operadora.
+- Para trocar a versão, crie uma tag `vX.Y.Z` no nx620v-phone, que compila e publica os dois pacotes, e atualize juntos `pkgVersion`, `phoneSHA` e `wifiSHA`.
+- Testes: `go test ./vowifi`. Com `NX_VOWIFI_BIN` apontando para `mdd-aka-at`, `mdd-vowifi` e `mdd-sip` compilados para o computador, `TestRealPrograms` confere a configuração com eles, sem operadora.
 - Uso: [docs/how-to/vowifi.md](../docs/how-to/vowifi.md).
 
 ## Regressão e testes

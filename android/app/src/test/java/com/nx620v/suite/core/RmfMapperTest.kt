@@ -42,11 +42,35 @@ class RmfMapperTest {
               },
               "power": {
                 "available": true,
-                "source": "mt635x-sysfs",
-                "vsys_mv": 3887.0,
-                "rails": [
-                  {"id": "vsys", "name": "BATADC", "label": "VSYS (PMIC)", "group": "input", "mv": 3887.0, "v": 3.887, "state": "enabled"},
-                  {"id": "5_VBUCK1", "name": "5_VBUCK1", "label": "CPU (Vproc)", "group": "cpu", "mv": 856.3, "v": 0.856, "state": "enabled"}
+                "source": "mt635x-auxadc",
+                "measured_only": true,
+                "vsys_mv": 3888.0,
+                "vsys_raw": 23594,
+                "vsys_min_mv": 3875.0,
+                "vsys_max_mv": 3890.0,
+                "vsys_droop_mv": 15.0,
+                "vsys_samples": 12,
+                "channels": [
+                  {"id": "vsys", "channel": "BATADC", "name": "Entrada PMIC (VSYS)", "label": "Entrada PMIC (VSYS)", "group": "input", "unit": "V", "mv": 3888.0, "v": 3.888, "raw": 23594, "state": "measured"},
+                  {"id": "tsx_crystal", "channel": "TSX_TEMP", "name": "Cristal RF TSX (26 MHz)", "label": "Cristal RF TSX (26 MHz)", "group": "crystal", "unit": "mV", "mv": 461.0, "v": 0.461, "raw": 8319, "state": "measured"}
+                ]
+              },
+              "hw_sensors": {
+                "thermal_zones": [
+                  {"id": "soc_max", "zone": "thermal_zone0", "label": "SoC Max", "group": "soc", "temp_c": 57.6, "passive_trip_c": 95.0, "critical_trip_c": 122.0, "headroom_c": 37.4}
+                ],
+                "cpu_residency": {
+                  "available": true,
+                  "cur_mhz": 1387,
+                  "total_ticks": 1000,
+                  "total_trans": 42,
+                  "states": [
+                    {"mhz": 500, "ticks": 750, "pct": 75.0},
+                    {"mhz": 2000, "ticks": 250, "pct": 25.0}
+                  ]
+                },
+                "pcie_links": [
+                  {"slot": "0000:01:00.0", "vendor": "0x14c3", "device": "0x7915", "label": "MediaTek MT7915 Wi-Fi 6", "is_bridge": false, "cur_speed": "5 GT/s", "cur_width": 1, "max_speed": "5 GT/s", "max_width": 1, "degraded": false}
                 ]
               }
             }
@@ -64,8 +88,16 @@ class RmfMapperTest {
         assertEquals(30.0, tel.ca.activeUlBwMhz ?: 0.0, 0.01)
         assertTrue(tel.ca.carriers.all { it.ulActive })
         assertTrue(tel.power.available)
-        assertEquals(3887.0, tel.power.vsysMv ?: 0.0, 0.1)
+        assertTrue(tel.power.measuredOnly)
+        assertEquals(3888.0, tel.power.vsysMv ?: 0.0, 0.1)
+        assertEquals(15.0, tel.power.vsysDroopMv ?: 0.0, 0.1)
         assertEquals(2, tel.power.rails.size)
+        assertEquals(1, tel.hwSensors.thermalZones.size)
+        assertEquals(37.4, tel.hwSensors.thermalZones[0].headroomC ?: 0.0, 0.1)
+        assertTrue(tel.hwSensors.cpuResidency.available)
+        assertEquals(2, tel.hwSensors.cpuResidency.states.size)
+        assertEquals(1, tel.hwSensors.pcieLinks.size)
+        assertFalse(tel.hwSensors.pcieLinks[0].degraded)
     }
 
     @Test

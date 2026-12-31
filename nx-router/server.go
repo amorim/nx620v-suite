@@ -65,6 +65,7 @@ type Server struct {
 	vw      *vowifi.Service
 	rec     *Sessions
 	ubus    *Ubus
+	hwHist  *HwHistory
 
 	bootID           func() string
 	bootEp           any
@@ -121,6 +122,7 @@ func NewServer(st *Store, m *Modem, api DataModel) (*Server, error) {
 	})
 	s.updater = NewUpdater(st, baseDir, m.sh, s.updateBusyReason, s.broadcastState)
 	s.ubus = &Ubus{on: s.onUbus}
+	s.hwHist = NewHwHistory("/sys", 360)
 	s.sys.restartUbus = s.ubus.Restart
 	s.wifi.pending = func() bool {
 		return boolean(s.rebootPrompt()["pending"]) || s.bootAutoApplying.Load() || s.bootWifi160Skipped()
@@ -811,6 +813,28 @@ func (s *Server) collectWithOpts(sc Scope, needPayload bool) (json.RawMessage, e
 			}
 		}
 	}
+	if pwr, ok := tel["power"].(M); ok && s.hwHist != nil {
+		tel["power"] = s.hwHist.EnrichPower(pwr)
+	}
+	if s.hwHist != nil {
+		var w5c *float64
+		if wl, ok := tel["wifi_live"].(M); ok {
+			if r5, ok := wl["rai0"].(M); ok {
+				if v, ok := toFloat(r5["temp_c"]); ok {
+					w5c = fPtr(v)
+				}
+			}
+		}
+		var rpm *int
+		if fn, ok := tel["fan"].(M); ok {
+			if v, ok := fn["rpm"].(int); ok && v >= 0 {
+				rpm = iPtr(v)
+			} else if f, ok := toFloat(fn["rpm"]); ok && f >= 0 {
+				rpm = iPtr(int(f))
+			}
+		}
+		s.hwHist.SampleSysfs(w5c, rpm)
+	}
 	tel["ubus_running"], tel["estimated_towers"] = run, est
 	if err := s.rec.Add(tel); err != nil {
 		log.Print("gravação: ", err)
@@ -904,6 +928,37 @@ func (m *Modem) plan(n need, now float64) Scope {
 
 // Loop so consulta o roteador com pagina visivel, gravacao, Starlink ou ventoinha sob controle do painel.
 func (s *Server) Loop(stop <-chan struct{}) {
+	if s.hwHist != nil {
+		s.hwHist.SampleSysfs(nil, nil)
+		go func() {
+			t := time.NewTicker(5 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-t.C:
+					var w5c *float64
+					var rpm *int
+					if last := s.lastTelemetryMap(); len(last) > 0 {
+						if wl, ok := last["wifi_live"].(map[string]any); ok {
+							if r5, ok := wl["rai0"].(map[string]any); ok {
+								if v, ok := toFloat(r5["temp_c"]); ok {
+									w5c = fPtr(v)
+								}
+							}
+						}
+						if fn, ok := last["fan"].(map[string]any); ok {
+							if v, ok := toFloat(fn["rpm"]); ok && v >= 0 {
+								rpm = iPtr(int(v))
+							}
+						}
+					}
+					s.hwHist.SampleSysfs(w5c, rpm)
+				}
+			}
+		}()
+	}
 	for {
 		n := need{tabs: s.visibleTabs(), rec: s.rec.Recording() != nil, starlink: s.sl.Active(), fan: s.fan.On(), busy: s.esim.Busy()}
 		s.ubus.Need(n.starlink || n.any("eng"))

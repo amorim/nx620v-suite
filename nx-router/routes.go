@@ -714,6 +714,18 @@ func (s *Server) routes(mux *http.ServeMux) {
 
 	// Hardware
 	at("GET /api/hw/leds", func(r *http.Request) (any, error) { l, err := m.leds(); return M{"leds": l}, err })
+	at("GET /api/hw/history", func(r *http.Request) (any, error) {
+		if s.hwHist == nil {
+			return M{"interval_s": 5, "capacity": 0, "count": 0, "vsys_stats": M{}, "samples": []hwSample{}}, nil
+		}
+		return s.hwHist.Snapshot(), nil
+	})
+	at("POST /api/hw/history/reset", func(r *http.Request) (any, error) {
+		if s.hwHist == nil {
+			return M{"count": 0, "samples": []hwSample{}}, nil
+		}
+		return s.hwHist.Reset(), nil
+	})
 	at("POST /api/hw/leds", func(r *http.Request) (any, error) {
 		var q struct {
 			Name       string
@@ -754,7 +766,15 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/hw/pcap", s.guard(s.capture))
 
 	// Sistema
-	at("GET /api/suites/overview", func(r *http.Request) (any, error) { return sys.overview() })
+	at("GET /api/suites/overview", func(r *http.Request) (any, error) {
+		ov, err := sys.overview()
+		if err == nil && s.hwHist != nil {
+			if pwr, ok := ov["power"].(M); ok {
+				ov["power"] = s.hwHist.EnrichPower(pwr)
+			}
+		}
+		return ov, err
+	})
 	act("POST /api/suites/cpu-governor", func(r *http.Request) (any, error) {
 		var q struct{ Governor string }
 		if err := decode(r, &q, "governor"); err != nil {

@@ -10,6 +10,7 @@ import {
   FormControl,
   Grid2 as Grid,
   InputLabel,
+  LinearProgress,
   MenuItem,
   Select,
   Stack,
@@ -35,6 +36,7 @@ import { ConsoleBox } from '../components/ConsoleBox';
 import { HelpBadge } from '../components/HelpTip';
 import { useApp } from '../context/AppContext';
 import { AC_DIAG_TARGETS, AC_PCAP_BPF, AC_PCAP_IFACE } from '../data/catalogs';
+import type { HwHistoryResponse, HwHistorySample, ThermalZoneDetail } from '../types/api';
 
 export const HardwarePage: React.FC = () => {
   const { t } = useTranslation();
@@ -68,8 +70,9 @@ export const HardwarePage: React.FC = () => {
   const [pcapBpf, setPcapBpf] = useState('');
   const [hwNetOut, setHwNetOut] = useState('--');
 
-  // Suites overview
+  // Suites overview & HW history
   const [overview, setOverview] = useState<any>(null);
+  const [hwHistory, setHwHistory] = useState<HwHistoryResponse | null>(null);
 
   // Diagnostics
   const [diagTool, setDiagTool] = useState('ping');
@@ -141,12 +144,32 @@ export const HardwarePage: React.FC = () => {
     }
   }, [notify]);
 
+  const loadHwHistory = useCallback(async () => {
+    try {
+      setHwHistory(await apiFetch('/api/hw/history'));
+    } catch {
+      /* silent */
+    }
+  }, []);
+
+  const resetHwHistory = async () => {
+    try {
+      setHwHistory(await apiFetch('/api/hw/history/reset', { method: 'POST' }));
+      refreshNow();
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  };
+
   useEffect(() => {
     loadLeds();
     loadPrivacy();
     loadSuitesOverview();
     loadDiagStream();
-  }, [loadLeds, loadPrivacy, loadSuitesOverview, loadDiagStream]);
+    loadHwHistory();
+    const id = window.setInterval(loadHwHistory, 10000);
+    return () => window.clearInterval(id);
+  }, [loadLeds, loadPrivacy, loadSuitesOverview, loadDiagStream, loadHwHistory]);
 
   const fan = telemetry?.fan || bootstrap?.fan;
   const fanToggleVal = fan?.mode === 'curve' ? 'curve' : fan?.mode === 'factory' ? 'factory' : String(fan?.gear ?? 0);
@@ -635,48 +658,161 @@ export const HardwarePage: React.FC = () => {
           )}
 
           <Divider sx={{ my: 1.5 }} />
-          <Typography variant="subtitle2" mb={1}>
-            {t('hardware.sensorsTitle')} ({Object.keys(thermals).length})
-          </Typography>
-          <Grid container spacing={1}>
-            {Object.entries(thermals)
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([k, v]) => (
-                <Grid key={k} size={{ xs: 6, sm: 4, md: 3, lg: 2 }}>
-                  <Box sx={{ p: 1, borderRadius: 2.5, bgcolor: theme.m3.surfaceContainer }}>
-                    <Typography variant="caption" color="text.secondary" noWrap display="block">
-                      {k}
-                    </Typography>
-                    <Typography
-                      variant="body2"
-                      fontWeight={700}
-                      sx={{
-                        fontFamily: theme.m3.monoFont,
-                        color: v == null ? 'text.secondary' : v >= 80 ? 'error.main' : v >= 68 ? 'warning.main' : 'success.main',
-                      }}
-                    >
-                      {v != null ? `${v} °C` : 'N/A'}
-                    </Typography>
-                  </Box>
-                </Grid>
-              ))}
-          </Grid>
+          {(() => {
+            const hwSens = telemetry?.hw_sensors || overview?.hw_sensors;
+            const zones: ThermalZoneDetail[] = Array.isArray(hwSens?.thermal_zones) ? hwSens.thermal_zones : [];
+            if (zones.length === 0) {
+              return (
+                <>
+                  <Typography variant="subtitle2" mb={1}>
+                    {t('hardware.sensorsTitle')} ({Object.keys(thermals).length})
+                  </Typography>
+                  <Grid container spacing={1}>
+                    {Object.entries(thermals)
+                      .sort(([a], [b]) => a.localeCompare(b))
+                      .map(([k, v]) => (
+                        <Grid key={k} size={{ xs: 6, sm: 4, md: 3, lg: 2 }}>
+                          <Box sx={{ p: 1, borderRadius: 2.5, bgcolor: theme.m3.surfaceContainer }}>
+                            <Typography variant="caption" color="text.secondary" noWrap display="block">
+                              {k}
+                            </Typography>
+                            <Typography
+                              variant="body2"
+                              fontWeight={700}
+                              sx={{
+                                fontFamily: theme.m3.monoFont,
+                                color: v == null ? 'text.secondary' : v >= 80 ? 'error.main' : v >= 68 ? 'warning.main' : 'success.main',
+                              }}
+                            >
+                              {v != null ? `${v} °C` : 'N/A'}
+                            </Typography>
+                          </Box>
+                        </Grid>
+                      ))}
+                  </Grid>
+                </>
+              );
+            }
+            const groupOrder = ['soc', 'modem', 'pmic', 'wifi'] as const;
+            const groupLabels: Record<string, string> = {
+              soc: t('hardware.thermalGroupSoc'),
+              modem: t('hardware.thermalGroupModem'),
+              pmic: t('hardware.thermalGroupPmic'),
+              wifi: t('hardware.thermalGroupWifi'),
+            };
+            return (
+              <Stack spacing={1.5}>
+                <Typography variant="subtitle2">
+                  {t('hardware.sensorsTitle')} ({zones.length})
+                </Typography>
+                {groupOrder.map((grp) => {
+                  const list = zones.filter((z) => z.group === grp);
+                  if (list.length === 0) return null;
+                  return (
+                    <Box key={grp}>
+                      <Typography variant="caption" fontWeight={700} color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 0.6 }} display="block" mb={0.75}>
+                        {groupLabels[grp] || grp} ({list.length})
+                      </Typography>
+                      <Grid container spacing={1}>
+                        {list.map((z) => {
+                          const refTrip = z.passive_trip_c ?? z.critical_trip_c ?? null;
+                          const pct = refTrip && refTrip > 0 ? Math.max(0, Math.min(100, (z.temp_c / refTrip) * 100)) : null;
+                          const tone =
+                            z.headroom_c != null
+                              ? z.headroom_c <= 10
+                                ? 'error.main'
+                                : z.headroom_c <= 22
+                                  ? 'warning.main'
+                                  : 'success.main'
+                              : z.temp_c >= 80
+                                ? 'error.main'
+                                : z.temp_c >= 68
+                                  ? 'warning.main'
+                                  : 'success.main';
+                          return (
+                            <Grid key={z.id} size={{ xs: 6, sm: 4, md: 3, lg: 2 }}>
+                              <Box sx={{ p: 1, borderRadius: 2.5, bgcolor: theme.m3.surfaceContainer, height: '100%' }}>
+                                <Typography variant="caption" color="text.secondary" noWrap display="block" title={`${z.label} (${z.id})`}>
+                                  {z.label}
+                                </Typography>
+                                <Stack direction="row" alignItems="baseline" justifyContent="space-between" spacing={0.5}>
+                                  <Typography variant="body2" fontWeight={700} sx={{ fontFamily: theme.m3.monoFont, color: tone }}>
+                                    {z.temp_c.toFixed(1)} °C
+                                  </Typography>
+                                  {z.headroom_c != null && (
+                                    <Typography variant="caption" sx={{ fontFamily: theme.m3.monoFont, fontSize: '0.66rem', opacity: 0.8 }}>
+                                      +{z.headroom_c.toFixed(0)}°
+                                    </Typography>
+                                  )}
+                                </Stack>
+                                {pct != null && (
+                                  <LinearProgress
+                                    variant="determinate"
+                                    value={pct}
+                                    color={z.headroom_c != null && z.headroom_c <= 10 ? 'error' : z.headroom_c != null && z.headroom_c <= 22 ? 'warning' : 'success'}
+                                    sx={{ mt: 0.5, height: 4, borderRadius: 2, bgcolor: theme.m3.surfaceContainerHigh }}
+                                  />
+                                )}
+                                {refTrip != null && (
+                                  <Typography variant="caption" sx={{ opacity: 0.72, fontSize: '0.64rem', fontFamily: theme.m3.monoFont }} noWrap display="block" mt={0.25}>
+                                    {t('hardware.thermalTrip')} {refTrip.toFixed(0)}°C
+                                    {z.passive_trip_c != null && z.critical_trip_c != null ? ` / ${z.critical_trip_c.toFixed(0)}°C` : ''}
+                                  </Typography>
+                                )}
+                              </Box>
+                            </Grid>
+                          );
+                        })}
+                      </Grid>
+                    </Box>
+                  );
+                })}
+              </Stack>
+            );
+          })()}
         </CardContent>
       </Card>
 
-      {/* PMIC & Live Voltages (only when real hardware sensors are available) */}
+      {/* Sensores ADC Reais: VSYS (com droop & sparkline), Cristais TSX/DCXO e Diodos PMIC */}
       {(() => {
         const pwr = telemetry?.power || overview?.power;
-        const rails = Array.isArray(pwr?.rails) ? pwr.rails : [];
-        if (!pwr?.available || rails.length === 0) return null;
-        const groupLabel: Record<string, string> = {
-          input: t('hardware.powerGroupInput'),
-          cpu: t('hardware.powerGroupCpu'),
-          modem: t('hardware.powerGroupModem'),
-          memory: t('hardware.powerGroupMemory'),
-          pmic: t('hardware.powerGroupPmic'),
-          sim: t('hardware.powerGroupSim'),
+        const channels = Array.isArray(pwr?.channels) ? pwr.channels : Array.isArray(pwr?.rails) ? pwr.rails : [];
+        if (!pwr?.available || channels.length === 0) return null;
+        const vsysCh = channels.find((c: any) => c.id === 'vsys' || c.group === 'input');
+        const otherGroups: Array<{ key: string; title: string; items: any[] }> = [
+          { key: 'crystal', title: t('hardware.powerGroupCrystal'), items: channels.filter((c: any) => c.group === 'crystal') },
+          { key: 'pmic_adc', title: t('hardware.powerGroupPmicAdc'), items: channels.filter((c: any) => c.group === 'pmic_adc') },
+          { key: 'auxadc', title: t('hardware.powerGroupAuxadc'), items: channels.filter((c: any) => c.group !== 'input' && c.group !== 'crystal' && c.group !== 'pmic_adc') },
+        ].filter((g) => g.items.length > 0);
+        const vsysSeries = (hwHistory?.samples || []).map((s) => s.vsys_mv).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+        const vsysMin = pwr.vsys_min_mv ?? hwHistory?.vsys_stats?.min_mv ?? null;
+        const vsysMax = pwr.vsys_max_mv ?? hwHistory?.vsys_stats?.max_mv ?? null;
+        const vsysDroop = pwr.vsys_droop_mv ?? hwHistory?.vsys_stats?.droop_mv ?? null;
+        const vsysSamples = pwr.vsys_samples ?? hwHistory?.vsys_stats?.samples ?? null;
+
+        const renderVsysSparkline = () => {
+          if (vsysSeries.length < 2) return null;
+          const w = 260;
+          const h = 44;
+          const lo = Math.min(...vsysSeries) - 2;
+          const hi = Math.max(...vsysSeries) + 2;
+          const span = Math.max(4, hi - lo);
+          const pts = vsysSeries
+            .map((v, i) => {
+              const x = (i / (vsysSeries.length - 1)) * w;
+              const y = h - ((v - lo) / span) * (h - 6) - 3;
+              return `${x.toFixed(1)},${y.toFixed(1)}`;
+            })
+            .join(' ');
+          return (
+            <Box sx={{ width: '100%', maxWidth: 280 }}>
+              <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} style={{ display: 'block', overflow: 'visible' }}>
+                <polyline fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" points={pts} />
+              </svg>
+            </Box>
+          );
         };
+
         return (
           <Card>
             <CardHeader
@@ -688,48 +824,293 @@ export const HardwarePage: React.FC = () => {
               }
               subheader={t('hardware.powerSubtitle')}
               action={
-                pwr.vsys_mv != null ? (
-                  <Chip
-                    size="small"
-                    label={`VSYS ${(Number(pwr.vsys_mv) / 1000).toFixed(3)} V`}
+                <Stack direction="row" spacing={1} alignItems="center">
+                  {pwr.vsys_mv != null && (
+                    <Chip
+                      size="small"
+                      label={`VSYS ${(Number(pwr.vsys_mv) / 1000).toFixed(3)} V`}
+                      sx={{
+                        fontFamily: theme.m3.monoFont,
+                        fontWeight: 700,
+                        bgcolor: theme.m3.primaryContainer,
+                        color: theme.m3.onPrimaryContainer,
+                      }}
+                    />
+                  )}
+                  <Button size="small" variant="text" onClick={resetHwHistory}>
+                    {t('hardware.vsysReset')}
+                  </Button>
+                </Stack>
+              }
+            />
+            <CardContent>
+              <Stack spacing={2}>
+                {vsysCh && (
+                  <Box
                     sx={{
-                      fontFamily: theme.m3.monoFont,
-                      fontWeight: 700,
+                      p: 1.5,
+                      borderRadius: 3,
                       bgcolor: theme.m3.primaryContainer,
                       color: theme.m3.onPrimaryContainer,
                     }}
-                  />
+                  >
+                    <Grid container spacing={1.5} alignItems="center">
+                      <Grid size={{ xs: 12, sm: 5 }}>
+                        <Typography variant="caption" sx={{ opacity: 0.85, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.5 }} display="block">
+                          {vsysCh.label || vsysCh.name} · {vsysCh.channel || 'BATADC'}
+                        </Typography>
+                        <Stack direction="row" alignItems="baseline" spacing={1} mt={0.25}>
+                          <Typography variant="h5" fontWeight={800} sx={{ fontFamily: theme.m3.monoFont }}>
+                            {Number(vsysCh.v).toFixed(3)} V
+                          </Typography>
+                          <Typography variant="body2" sx={{ fontFamily: theme.m3.monoFont, opacity: 0.85 }}>
+                            ({Number(vsysCh.mv).toFixed(1)} mV{vsysCh.raw != null ? ` · raw ${vsysCh.raw}` : ''})
+                          </Typography>
+                        </Stack>
+                      </Grid>
+                      <Grid size={{ xs: 12, sm: 4 }}>
+                        <Stack direction="row" spacing={1.5} flexWrap="wrap" useFlexGap>
+                          {vsysMin != null && (
+                            <Box>
+                              <Typography variant="caption" sx={{ opacity: 0.75 }} display="block">{t('hardware.vsysMin')}</Typography>
+                              <Typography variant="body2" fontWeight={700} sx={{ fontFamily: theme.m3.monoFont }}>{Number(vsysMin).toFixed(1)} mV</Typography>
+                            </Box>
+                          )}
+                          {vsysMax != null && (
+                            <Box>
+                              <Typography variant="caption" sx={{ opacity: 0.75 }} display="block">{t('hardware.vsysMax')}</Typography>
+                              <Typography variant="body2" fontWeight={700} sx={{ fontFamily: theme.m3.monoFont }}>{Number(vsysMax).toFixed(1)} mV</Typography>
+                            </Box>
+                          )}
+                          {vsysDroop != null && (
+                            <Box>
+                              <Typography variant="caption" sx={{ opacity: 0.75 }} display="block">{t('hardware.vsysDroop')}</Typography>
+                              <Typography variant="body2" fontWeight={700} sx={{ fontFamily: theme.m3.monoFont }}>{Number(vsysDroop).toFixed(1)} mV</Typography>
+                            </Box>
+                          )}
+                          {vsysSamples != null && (
+                            <Box>
+                              <Typography variant="caption" sx={{ opacity: 0.75 }} display="block">{t('hardware.vsysSamples')}</Typography>
+                              <Typography variant="body2" fontWeight={700} sx={{ fontFamily: theme.m3.monoFont }}>{vsysSamples}</Typography>
+                            </Box>
+                          )}
+                        </Stack>
+                      </Grid>
+                      <Grid size={{ xs: 12, sm: 3 }}>
+                        {renderVsysSparkline()}
+                      </Grid>
+                    </Grid>
+                  </Box>
+                )}
+
+                {otherGroups.map((g) => (
+                  <Box key={g.key}>
+                    <Typography variant="caption" fontWeight={700} color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 0.6 }} display="block" mb={0.75}>
+                      {g.title}
+                    </Typography>
+                    <Grid container spacing={1}>
+                      {g.items.map((ch: any) => (
+                        <Grid key={ch.id || ch.channel} size={{ xs: 6, sm: 4, md: 3 }}>
+                          <Box sx={{ p: 1, borderRadius: 2.5, bgcolor: theme.m3.surfaceContainer }}>
+                            <Typography variant="caption" color="text.secondary" noWrap display="block">
+                              {ch.label || ch.name}
+                            </Typography>
+                            <Typography variant="body2" fontWeight={700} sx={{ fontFamily: theme.m3.monoFont }}>
+                              {ch.unit === 'V' && ch.mv >= 1000 ? `${Number(ch.v).toFixed(3)} V` : `${Number(ch.mv).toFixed(1)} mV`}
+                            </Typography>
+                            <Typography variant="caption" sx={{ opacity: 0.72, fontSize: '0.66rem', fontFamily: theme.m3.monoFont }} noWrap display="block">
+                              {ch.channel || ch.id}{ch.raw != null ? ` · raw ${ch.raw}` : ''}
+                            </Typography>
+                          </Box>
+                        </Grid>
+                      ))}
+                    </Grid>
+                  </Box>
+                ))}
+              </Stack>
+            </CardContent>
+          </Card>
+        );
+      })()}
+
+      {/* Tendencia Termica em RAM (ultimos ~30 min) */}
+      {(() => {
+        const samples: HwHistorySample[] = hwHistory?.samples || [];
+        if (samples.length < 2) return null;
+        const seriesDef: Array<{ key: keyof HwHistorySample; label: string; color: string }> = [
+          { key: 'soc_c', label: 'SoC Max', color: theme.palette.error.main },
+          { key: 'md5g_c', label: 'Modem 5G', color: theme.palette.primary.main },
+          { key: 'nrpa_c', label: 'PA 5G NR', color: theme.palette.warning.main },
+          { key: 'pmic_c', label: 'PMIC', color: theme.palette.secondary.main },
+          { key: 'wifi5_c', label: 'Wi-Fi 5 GHz', color: theme.palette.success.main },
+        ];
+        const activeSeries = seriesDef.filter((sd) => samples.some((s) => typeof s[sd.key] === 'number'));
+        if (activeSeries.length === 0) return null;
+        const allVals: number[] = [];
+        activeSeries.forEach((sd) => {
+          samples.forEach((s) => {
+            const v = s[sd.key];
+            if (typeof v === 'number' && Number.isFinite(v)) allVals.push(v);
+          });
+        });
+        const minV = Math.floor(Math.min(...allVals) - 2);
+        const maxV = Math.ceil(Math.max(...allVals) + 2);
+        const span = Math.max(4, maxV - minV);
+        const W = 680;
+        const H = 160;
+        const padL = 34;
+        const padR = 10;
+        const padT = 10;
+        const padB = 18;
+        const plotW = W - padL - padR;
+        const plotH = H - padT - padB;
+        const spanMin = Math.max(1, Math.round((samples[samples.length - 1].ts - samples[0].ts) / 60));
+
+        return (
+          <Card>
+            <CardHeader
+              title={t('hardware.historyTitle')}
+              subheader={`${t('hardware.historySubtitle')} · ${samples.length} pts (~${spanMin} min)`}
+              action={
+                <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon />} onClick={loadHwHistory}>
+                  {t('common.refresh')}
+                </Button>
+              }
+            />
+            <CardContent>
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap mb={1.25}>
+                {activeSeries.map((sd) => {
+                  const lastVal = [...samples].reverse().find((s) => typeof s[sd.key] === 'number')?.[sd.key] as number | undefined;
+                  return (
+                    <Chip
+                      key={sd.key}
+                      size="small"
+                      label={`${sd.label}: ${lastVal != null ? `${lastVal.toFixed(1)} °C` : '--'}`}
+                      sx={{
+                        fontFamily: theme.m3.monoFont,
+                        borderLeft: `4px solid ${sd.color}`,
+                        bgcolor: theme.m3.surfaceContainer,
+                      }}
+                    />
+                  );
+                })}
+              </Stack>
+              <Box sx={{ width: '100%', overflowX: 'auto' }}>
+                <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} style={{ display: 'block', minWidth: 360 }}>
+                  {[0, 0.5, 1].map((frac) => {
+                    const y = padT + frac * plotH;
+                    const val = (maxV - frac * span).toFixed(0);
+                    return (
+                      <g key={frac}>
+                        <line x1={padL} y1={y} x2={W - padR} y2={y} stroke={theme.palette.divider} strokeDasharray="3 3" />
+                        <text x={padL - 6} y={y + 3} textAnchor="end" fontSize="10" fill={theme.palette.text.secondary} fontFamily={theme.m3.monoFont}>
+                          {val}°
+                        </text>
+                      </g>
+                    );
+                  })}
+                  {activeSeries.map((sd) => {
+                    const pts: string[] = [];
+                    samples.forEach((s, i) => {
+                      const v = s[sd.key];
+                      if (typeof v !== 'number' || !Number.isFinite(v)) return;
+                      const x = padL + (i / (samples.length - 1)) * plotW;
+                      const y = padT + ((maxV - v) / span) * plotH;
+                      pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+                    });
+                    if (pts.length < 2) return null;
+                    return (
+                      <polyline
+                        key={sd.key}
+                        fill="none"
+                        stroke={sd.color}
+                        strokeWidth="2"
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                        points={pts.join(' ')}
+                      />
+                    );
+                  })}
+                </svg>
+              </Box>
+            </CardContent>
+          </Card>
+        );
+      })()}
+
+      {/* Frequencia Real da CPU (time_in_state) & Links PCIe Negociados */}
+      {(() => {
+        const hwSens = telemetry?.hw_sensors || overview?.hw_sensors;
+        const cpuRes = hwSens?.cpu_residency;
+        const pcieLinks = Array.isArray(hwSens?.pcie_links) ? hwSens.pcie_links : [];
+        const activeStates = (cpuRes?.states || []).filter((st: any) => st.pct > 0);
+        if (!cpuRes?.available && pcieLinks.length === 0) return null;
+        return (
+          <Card>
+            <CardHeader
+              title={t('hardware.cpuPcieTitle')}
+              action={
+                cpuRes?.total_trans != null ? (
+                  <Chip size="small" label={`${Number(cpuRes.total_trans).toLocaleString()} ${t('hardware.cpuTransitions')}`} sx={{ fontFamily: theme.m3.monoFont }} />
                 ) : undefined
               }
             />
             <CardContent>
-              <Grid container spacing={1}>
-                {rails.map((rail: any) => {
-                  const isInput = rail.group === 'input';
-                  const vTxt = rail.mv >= 1000 ? `${Number(rail.v).toFixed(3)} V` : `${Math.round(Number(rail.mv))} mV`;
-                  return (
-                    <Grid key={rail.id || rail.name} size={{ xs: 6, sm: 4, md: 3, lg: 2 }}>
-                      <Box
-                        sx={{
-                          p: 1,
-                          borderRadius: 2.5,
-                          bgcolor: isInput ? theme.m3.primaryContainer : theme.m3.surfaceContainer,
-                          color: isInput ? theme.m3.onPrimaryContainer : theme.m3.onSurface,
-                        }}
-                      >
-                        <Typography variant="caption" color={isInput ? 'inherit' : 'text.secondary'} noWrap display="block">
-                          {rail.label || rail.name}
-                        </Typography>
-                        <Typography variant="body2" fontWeight={700} sx={{ fontFamily: theme.m3.monoFont }}>
-                          {vTxt}
-                        </Typography>
-                        <Typography variant="caption" sx={{ opacity: 0.75, fontSize: '0.66rem' }} noWrap display="block">
-                          {groupLabel[rail.group] || rail.group} · {rail.name}
-                        </Typography>
-                      </Box>
-                    </Grid>
-                  );
-                })}
+              <Grid container spacing={2}>
+                {cpuRes?.available && activeStates.length > 0 && (
+                  <Grid size={{ xs: 12, md: pcieLinks.length > 0 ? 7 : 12 }}>
+                    <Typography variant="subtitle2" mb={1}>
+                      {t('hardware.cpuResidencyTitle')}
+                    </Typography>
+                    <Stack spacing={0.75}>
+                      {activeStates.map((st: any) => (
+                        <Box key={st.mhz}>
+                          <Stack direction="row" justifyContent="space-between" alignItems="center">
+                            <Typography variant="caption" sx={{ fontFamily: theme.m3.monoFont, fontWeight: st.mhz === cpuRes.cur_mhz ? 800 : 500 }}>
+                              {st.mhz} MHz{st.mhz === cpuRes.cur_mhz ? ' ●' : ''}
+                            </Typography>
+                            <Typography variant="caption" sx={{ fontFamily: theme.m3.monoFont }}>
+                              {Number(st.pct).toFixed(1)}%
+                            </Typography>
+                          </Stack>
+                          <LinearProgress
+                            variant="determinate"
+                            value={Math.min(100, Number(st.pct))}
+                            sx={{ height: 6, borderRadius: 3, bgcolor: theme.m3.surfaceContainerHigh }}
+                          />
+                        </Box>
+                      ))}
+                    </Stack>
+                  </Grid>
+                )}
+                {pcieLinks.length > 0 && (
+                  <Grid size={{ xs: 12, md: cpuRes?.available ? 5 : 12 }}>
+                    <Typography variant="subtitle2" mb={1}>
+                      {t('hardware.pcieLinksTitle')} ({pcieLinks.length})
+                    </Typography>
+                    <Stack spacing={1}>
+                      {pcieLinks.map((p: any) => (
+                        <Box key={p.slot} sx={{ p: 1, borderRadius: 2.5, bgcolor: theme.m3.surfaceContainer }}>
+                          <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+                            <Typography variant="body2" fontWeight={700} noWrap>
+                              {p.label}
+                            </Typography>
+                            <Chip
+                              size="small"
+                              label={p.degraded ? t('hardware.pcieDegraded') : `${p.cur_speed} ×${p.cur_width}`}
+                              color={p.degraded ? 'warning' : p.is_bridge ? 'default' : 'success'}
+                              variant={p.is_bridge ? 'outlined' : 'filled'}
+                              sx={{ fontFamily: theme.m3.monoFont, height: 22 }}
+                            />
+                          </Stack>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont }} display="block">
+                            {p.slot} · {p.vendor}:{p.device} · max {p.max_speed} ×{p.max_width}
+                          </Typography>
+                        </Box>
+                      ))}
+                    </Stack>
+                  </Grid>
+                )}
               </Grid>
             </CardContent>
           </Card>

@@ -267,7 +267,7 @@ func (m *Modem) Collect(s Scope) (M, error) {
 		"csq_raw": "", "cops_raw": "", "lock": m.lock, "bands": m.bands, "ca": ca, "serving": servingOut, "cells": cells,
 		"wan_iface": wanIf, "ipv4": ipv4, "ipv6": ipv6,
 		"mobiledog_running": mdState == "running", "mobiledog_state": mdState, "mobiledog_pid": mdPid,
-		"thermals": th, "power": readPowerTelemetry("/sys"), "throttling": m.throttling, "system": sys,
+		"thermals": th, "power": readPowerTelemetry("/sys"), "hw_sensors": readHwSensors("/sys", w2, w5), "throttling": m.throttling, "system": sys,
 		"wifi_live": M{"ra0": w2, "rai0": w5}, "wifi_radios": radios,
 		"extra_rf": extra, "web": web, "fan": m.fanStatus(secs["FAN"], secs["FANRPM"], th),
 	}, nil
