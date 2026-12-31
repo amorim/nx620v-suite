@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -609,7 +611,49 @@ func (m *Modem) run(script string, secs int) (string, error) {
 	return m.sh.Run(script, time.Duration(secs)*time.Second)
 }
 
+func readSysfsLEDs(sysRoot string) []M {
+	if sysRoot == "" {
+		sysRoot = "/sys"
+	}
+	base := filepath.Join(sysRoot, "class", "leds")
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return []M{}
+	}
+	digits := func(s string, def int) int {
+		if s = strings.TrimSpace(s); isDigits(s) {
+			return atoi(s)
+		}
+		return def
+	}
+	out := make([]M, 0, len(entries))
+	for _, e := range entries {
+		dir := filepath.Join(base, e.Name())
+		fi, err := os.Stat(dir)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		trigRaw := readTrimFile(filepath.Join(dir, "trigger"))
+		trig := []string{}
+		for _, t := range strings.Fields(trigRaw) {
+			trig = append(trig, strings.Trim(t, "[]"))
+		}
+		out = append(out, M{
+			"name":           e.Name(),
+			"brightness":     digits(readTrimFile(filepath.Join(dir, "brightness")), 0),
+			"max_brightness": digits(readTrimFile(filepath.Join(dir, "max_brightness")), 255),
+			"trigger":        or(find(reTrig, trigRaw), "none"),
+			"triggers":       trig,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return str(out[i]["name"]) < str(out[j]["name"]) })
+	return out
+}
+
 func (m *Modem) leds() ([]M, error) {
+	if _, ok := m.sh.(*localShell); ok {
+		return readSysfsLEDs("/sys"), nil
+	}
 	raw, err := m.run(`for l in /sys/class/leds/*; do [ -d "$l" ] && printf "%s\t%s\t%s\t%s\n" "$(basename $l)" "$(cat $l/brightness 2>/dev/null)" "$(cat $l/max_brightness 2>/dev/null)" "$(cat $l/trigger 2>/dev/null | tr "\n" " ")"; done`, 20)
 	out := []M{}
 	digits := func(s string, def int) int {

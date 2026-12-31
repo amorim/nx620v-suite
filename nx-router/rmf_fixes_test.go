@@ -212,6 +212,25 @@ func TestSanitizeImportedProfileStripsSecrets(t *testing.T) {
 	}
 }
 
+func TestReadSysfsLEDs(t *testing.T) {
+	root := t.TempDir()
+	ledDir := filepath.Join(root, "class", "leds", "led_system_red")
+	if err := os.MkdirAll(ledDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(ledDir, "brightness"), []byte("128\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(ledDir, "max_brightness"), []byte("255\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(ledDir, "trigger"), []byte("none [timer] heartbeat\n"), 0o644)
+
+	leds := readSysfsLEDs(root)
+	if len(leds) != 1 {
+		t.Fatalf("expected 1 LED, got %d: %+v", len(leds), leds)
+	}
+	if str(leds[0]["name"]) != "led_system_red" || integer(leds[0]["brightness"]) != 128 || str(leds[0]["trigger"]) != "timer" {
+		t.Fatalf("unexpected LED parsed: %+v", leds[0])
+	}
+}
+
 func containsAny(s string, subs ...string) bool {
 	for _, sub := range subs {
 		if len(sub) > 0 && len(s) >= len(sub) {
