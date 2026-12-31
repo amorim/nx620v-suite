@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"nx-router/telegram"
+	"nx-router/vowifi"
 )
 
 //go:embed all:web
@@ -61,6 +62,7 @@ type Server struct {
 	wg      *WireGuard
 	ddns    *DDNS
 	tg      *telegram.Service
+	vw      *vowifi.Service
 	rec     *Sessions
 	ubus    *Ubus
 
@@ -105,6 +107,16 @@ func NewServer(st *Store, m *Modem, api DataModel) (*Server, error) {
 	s.sp = NewSpeedtest(s.data, st, m, s.fan, s.lastTelemetryMap)
 	s.sp.wg = s.wg
 	s.tg = telegram.New(baseDir, s.internal(), func() { s.broadcastState("telegram") })
+	s.vw = vowifi.New(baseDir, vowifi.Deps{
+		AT: func(cmd string) (string, error) {
+			if s.esim.Busy() { // o chip esta em uso: tente mais tarde
+				return "", errors.New("chip ocupado")
+			}
+			return m.atWait(cmd, 20*time.Second)
+		},
+		LAN:     lanIP,
+		Changed: func() { s.broadcastState("vowifi") },
+	})
 	s.updater = NewUpdater(st, baseDir, m.sh, s.updateBusyReason, s.broadcastState)
 	s.ubus = &Ubus{on: s.onUbus}
 	s.sys.restartUbus = s.ubus.Restart
@@ -118,6 +130,7 @@ func NewServer(st *Store, m *Modem, api DataModel) (*Server, error) {
 
 // Close devolve ao firmware o que o painel controlava.
 func (s *Server) Close() {
+	s.vw.Close()
 	s.ubus.Stop()
 	s.rec.Stop()
 	if s.wg != nil {
@@ -515,6 +528,9 @@ func (s *Server) updateBusyReason() string {
 	}
 	if s.sp != nil && s.sp.IsRunning() {
 		return "Speedtest em andamento"
+	}
+	if s.vw != nil && s.vw.Busy() {
+		return "chamada por VoWiFi em andamento"
 	}
 	if s.nl != nil {
 		if st, err := s.nl.Status(); err == nil && boolean(st["running"]) {

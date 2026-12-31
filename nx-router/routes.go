@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"nx-router/telegram"
+	"nx-router/vowifi"
 )
 
 type handler func(r *http.Request) (any, error)
@@ -152,6 +153,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 			return nil, err
 		}
 		v, err := esim.Enable(q.Iccid, q.Reset)
+		s.vw.Restart() // a linha registrada era a do perfil anterior
 		m.refresh(true, true, false)
 		return v, err
 	})
@@ -1243,6 +1245,69 @@ func (s *Server) routes(mux *http.ServeMux) {
 	})
 	at("POST /api/telegram/import", func(r *http.Request) (any, error) { return tgErr(s.tg.Import(tgLang(r))) })
 	at("DELETE /api/telegram", func(r *http.Request) (any, error) { return tgErr(s.tg.Unlink(tgLang(r))) })
+
+	// VoWiFi: componente opcional, instalado a parte
+	vwErr := func(v M, err error) (any, error) {
+		var u vowifi.UserError
+		if errors.As(err, &u) {
+			return nil, badRequest(u)
+		}
+		return v, err
+	}
+	vwLang := func(r *http.Request) string { return query(r, "lang", "pt") }
+	vwPIN := func(r *http.Request) error { // sem PIN, qualquer aparelho da rede faria ligacoes pagas
+		if s.store.Get().HasPIN() {
+			return nil
+		}
+		return badRequest(telegram.ParseLang(vwLang(r)).T("Defina um PIN em Config. antes de usar o VoWiFi.", "Set a PIN in Settings before using VoWiFi."))
+	}
+	at("GET /api/vowifi/status", func(r *http.Request) (any, error) { return s.vw.Status(r.Context(), vwLang(r)), nil })
+	at("GET /api/vowifi/account", func(r *http.Request) (any, error) {
+		if err := vwPIN(r); err != nil {
+			return nil, err
+		}
+		return s.vw.Account(), nil
+	})
+	at("GET /api/vowifi/sms", func(r *http.Request) (any, error) {
+		if err := vwPIN(r); err != nil {
+			return nil, err
+		}
+		v, err := s.vw.SMS(100)
+		return M{"messages": v}, err
+	})
+	mux.HandleFunc("GET /api/vowifi/license", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, s.vw.License())
+	}))
+	at("POST /api/vowifi/install", func(r *http.Request) (any, error) {
+		var q struct{ Accept bool }
+		if err := decode(r, &q, "accept"); err != nil {
+			return nil, err
+		}
+		if err := vwPIN(r); err != nil {
+			return nil, err
+		}
+		return vwErr(s.vw.Install(r.Context(), vwLang(r), q.Accept))
+	})
+	at("POST /api/vowifi/config", func(r *http.Request) (any, error) {
+		var q vowifi.Options
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		if off := q.Enabled != nil && !*q.Enabled && q.AreaCode == nil && !q.NewPassword; !off {
+			if err := vwPIN(r); err != nil {
+				return nil, err
+			}
+		}
+		return vwErr(s.vw.Configure(r.Context(), vwLang(r), q))
+	})
+	at("DELETE /api/vowifi", func(r *http.Request) (any, error) {
+		purge, err := queryBool(r, "purge", false)
+		if err != nil {
+			return nil, err
+		}
+		return vwErr(s.vw.Remove(r.Context(), vwLang(r), purge))
+	})
 
 	// Gravacoes
 	recs := func(extra M) M {

@@ -10,6 +10,7 @@ export type NavTab =
   | 'wireguard'
   | 'ddns'
   | 'telegram'
+  | 'vowifi'
   | 'comms'
   | 'esim'
   | 'eng';

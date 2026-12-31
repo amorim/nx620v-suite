@@ -84,6 +84,17 @@ O PIN dá acesso ao console AT e ao shell root no roteador. Nunca exponha a port
 - Os testes simulam o Telegram, o modem e a queda da internet: `go test ./telegram`.
 - Uso: [docs/how-to/bot-telegram.md](../docs/how-to/bot-telegram.md).
 
+## VoWiFi
+
+- O motor é outro projeto, com licença AGPL-3.0, e **não faz parte deste binário**. `vowifi/` baixa o pacote quando o usuário pede, confere o SHA-256 fixado em `service.go` e conversa com os programas por HTTP em `127.0.0.1`.
+- São três programas: `mdd-aka-at` (autenticação no chip por AT), `mdd-vowifi` (túnel, registro e voz) e `mdd-sip` (ramal na porta 5062/UDP do IP da LAN).
+- `line.go` lê ICCID, IMSI e IMEI na partida e gera a configuração em `/tmp/nx-vowifi` (RAM, `0600`), apagada ao desligar. O IMEI é sempre o do aparelho. Nada disso sai pela API nem pelo registro.
+- Em `/data/nx-vowifi` ficam os programas e os SMS recebidos; a senha do ramal fica em `vowifi.json`, ao lado da configuração do painel, com permissão `0600`.
+- Uma falha dos programas é tentada de novo após 1, 3, 9, 27 e, no máximo, 30 minutos, porque cada partida autentica na operadora.
+- Para trocar a versão, publique o pacote no fork do motor (`tools/package-nx620v.py`) e atualize `pkgVersion` e `pkgSHA256`.
+- Testes: `go test ./vowifi`. Com `NX_VOWIFI_BIN` apontando para os três programas compilados para o computador, `TestRealPrograms` confere a configuração com eles, sem operadora.
+- Uso: [docs/how-to/vowifi.md](../docs/how-to/vowifi.md).
+
 ## Regressão e testes
 
 O pacote traz a suíte de regressão autônoma em Go (`testdata/golden.json.gz` com 600 respostas de telemetria, `testdata/parity.json.gz` com 379 sequências de comandos, além dos testes de TLS/PIN/WS, E0/NetLoad, Speedtest/Anatel e contrato de rotas em `TestTodasAsRotas`). Rode `go run ./tools/pack && go vet ./... && go test -count=1 ./...` antes de publicar.

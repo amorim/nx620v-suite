@@ -1,0 +1,312 @@
+package vowifi
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// O proprio teste faz o papel dos tres programas.
+func TestMain(m *testing.M) {
+	switch os.Getenv("NX_FAKE") {
+	case "":
+		os.Exit(m.Run())
+	case bridgeBin:
+		fake(brokerAddr, "")
+	case engineBin:
+		b, _ := os.ReadFile(os.Args[2])
+		var c struct{ IPC struct{ Token string } }
+		_ = json.Unmarshal(b, &c)
+		fake(engineAddr, c.IPC.Token)
+	case phoneBin:
+		if os.Getenv("NX_CRASH") != "" {
+			os.Exit(1)
+		}
+		time.Sleep(time.Minute)
+	}
+}
+
+func fake(addr, token string) {
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		os.Exit(3)
+	}
+	_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(401)
+			return
+		}
+		io.WriteString(w, `{"runtime":{"condition":"running","health":{"ims_expires_at":"2030-01-01T00:00:00Z"}},"tunnel":{"condition":"ready"},"ims":{"condition":"ready","available":true},"voice":{"available":true},"messaging":{"available":true},"active_call":{"call_id":"x"}}`)
+	}))
+}
+
+type sim struct {
+	mu    sync.Mutex
+	iccid string // com os digitos trocados, como o chip guarda
+	asked int
+}
+
+func (c *sim) at(cmd string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case strings.Contains(cmd, "12258"):
+		c.asked++
+		return `+CRSM: 144,0,"` + c.iccid + `"` + "\nOK", nil
+	case strings.Contains(cmd, "28589"):
+		return `+CRSM: 144,0,"00000002"` + "\nOK", nil
+	case cmd == "AT+CIMI":
+		return "001010123456789\nOK", nil
+	}
+	return "+CGSN: \"490154203237518\"\nOK", nil
+}
+
+func (c *sim) count() int { c.mu.Lock(); defer c.mu.Unlock(); return c.asked }
+
+func newTest(t *testing.T, crash bool) (*Service, *sim, context.CancelFunc) {
+	t.Helper()
+	chip := &sim{iccid: "981011325476981032F4"}
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "nx-router"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := New(filepath.Join(root, "nx-router"), Deps{AT: chip.at, LAN: func() (string, error) { return "192.168.0.1", nil }, Changed: func() {}})
+	s.run = filepath.Join(root, "run")
+	s.t = timing{ready: 5 * time.Second, sim: 50 * time.Millisecond, retry: 100 * time.Millisecond, retryMax: time.Second, stopPhone: time.Second, stop: time.Second}
+	s.command = func(name string, args ...string) *exec.Cmd {
+		c := exec.Command(os.Args[0], args...)
+		c.Env = append(os.Environ(), "NX_FAKE="+filepath.Base(name))
+		if crash {
+			c.Env = append(c.Env, "NX_CRASH=1")
+		}
+		return c
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Start(ctx)
+	t.Cleanup(func() { cancel(); s.Close() })
+	return s, chip, cancel
+}
+
+func pack(t *testing.T, change func(map[string]string)) []byte {
+	t.Helper()
+	files := map[string]string{}
+	for n := range allowed {
+		files[n] = "conteudo de " + n
+	}
+	if change != nil {
+		change(files)
+	}
+	var b bytes.Buffer
+	gz := gzip.NewWriter(&b)
+	w := tar.NewWriter(gz)
+	for n, v := range files {
+		_ = w.WriteHeader(&tar.Header{Name: n, Size: int64(len(v)), Mode: 0o644, Typeflag: tar.TypeReg})
+		_, _ = io.WriteString(w, v)
+	}
+	w.Close()
+	gz.Close()
+	return b.Bytes()
+}
+
+func serve(t *testing.T, s *Service, b []byte) {
+	t.Helper()
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b) }))
+	t.Cleanup(h.Close)
+	sum := sha256.Sum256(b)
+	s.url, s.sum = h.URL, hex.EncodeToString(sum[:])
+}
+
+func wait(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for range 400 {
+		if ok() {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("nao aconteceu: ", what)
+}
+
+func install(t *testing.T, s *Service) string {
+	t.Helper()
+	if _, err := s.Install(t.Context(), "pt", true); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "fim da instalacao", func() bool { return s.Status(t.Context(), "pt")["installing"] == false })
+	return s.Status(t.Context(), "pt")["install_error"].(string)
+}
+
+func line(t *testing.T, s *Service) M { return s.Status(t.Context(), "pt")["line"].(M) }
+
+func on(v bool) Options { return Options{Enabled: &v} }
+
+func TestInstallRefusesBadPackages(t *testing.T) {
+	s, _, _ := newTest(t, false)
+	if _, err := s.Install(t.Context(), "pt", false); err == nil {
+		t.Fatal("instalou sem aceite")
+	}
+	if _, err := s.Configure(t.Context(), "pt", on(true)); err == nil {
+		t.Fatal("ligou sem instalar")
+	}
+	good := pack(t, nil)
+	serve(t, s, good)
+	s.sum = strings.Repeat("0", 64)
+	if e := install(t, s); !strings.Contains(e, "SHA-256") || s.installed() != "" {
+		t.Fatal(e)
+	}
+	for name, change := range map[string]func(map[string]string){
+		"fora da pasta": func(f map[string]string) { f["../x"] = "x" },
+		"arquivo extra": func(f map[string]string) { f["extra"] = "x" },
+		"falta licenca": func(f map[string]string) { delete(f, "SOURCE.txt") },
+	} {
+		serve(t, s, pack(t, change))
+		if e := install(t, s); e == "" || s.installed() != "" {
+			t.Fatal(name, e)
+		}
+	}
+	serve(t, s, good)
+	if e := install(t, s); e != "" || s.installed() != s.ver {
+		t.Fatal(e)
+	}
+	serve(t, s, good[:len(good)/2]) // download cortado: o que estava instalado continua
+	s.sum = hex.EncodeToString(make([]byte, 32))
+	if e := install(t, s); e == "" || s.installed() != s.ver {
+		t.Fatal(e)
+	}
+	left, _ := os.ReadDir(s.dir)
+	if len(left) != 1 || !strings.Contains(s.License(), "SOURCE.txt") {
+		t.Fatal("sobrou arquivo temporario", left)
+	}
+}
+
+func TestLineLifecycle(t *testing.T) {
+	s, chip, cancel := newTest(t, false)
+	serve(t, s, pack(t, nil))
+	if e := install(t, s); e != "" {
+		t.Fatal(e)
+	}
+	if line(t, s)["state"] != "off" || s.stop != nil {
+		t.Fatal("ligou sem o usuario pedir")
+	}
+	if _, err := s.Configure(t.Context(), "pt", on(true)); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "linha registrada", func() bool { return line(t, s)["state"] == "registered" })
+	l := line(t, s)
+	if l["voice"] != true || l["sms"] != true || l["in_call"] != true || l["expires_at"] == nil || !s.Busy() {
+		t.Fatal(l)
+	}
+	b, err := os.ReadFile(filepath.Join(s.run, "engine.json"))
+	if err != nil || !strings.Contains(string(b), "8901112345678901234") || !strings.Contains(string(b), "epdg.epc.mnc001.mcc001.pub") || !strings.Contains(string(b), "490154203237518") {
+		t.Fatal(err, "configuracao do motor errada")
+	}
+	all, _ := json.Marshal(s.Status(t.Context(), "pt"))
+	for _, secret := range []string{s.cfg.Password, "001010123456789", "490154203237518", "8901112345678901234"} {
+		if strings.Contains(string(all), secret) {
+			t.Fatal("o estado expoe dados da linha")
+		}
+	}
+	if a := s.Account(); a["password"] != s.cfg.Password || a["port"] != sipPort || a["server"] != "192.168.0.1" || len(s.cfg.Password) < 12 {
+		t.Fatal("conta errada")
+	}
+
+	// troca de perfil: a sessao recomeca com o chip novo
+	chip.mu.Lock()
+	chip.iccid = "981011325476981042F5"
+	chip.mu.Unlock()
+	wait(t, "sessao com o perfil novo", func() bool {
+		b, _ := os.ReadFile(filepath.Join(s.run, "engine.json"))
+		return strings.Contains(string(b), "8901112345678901245") && line(t, s)["state"] == "registered"
+	})
+
+	old := s.cfg.Password
+	if _, err := s.Configure(t.Context(), "pt", Options{NewPassword: true}); err != nil || s.cfg.Password == old {
+		t.Fatal(err)
+	}
+	wait(t, "ramal com a senha nova", func() bool {
+		b, _ := os.ReadFile(filepath.Join(s.run, "sip.json"))
+		return strings.Contains(string(b), s.cfg.Password)
+	})
+	x := "0"
+	if _, err := s.Configure(t.Context(), "pt", Options{AreaCode: &x}); err == nil {
+		t.Fatal("aceitou DDD invalido")
+	}
+	wait(t, "linha de novo no ar", func() bool { return line(t, s)["state"] == "registered" })
+
+	// o painel sai: tudo para e os dados da linha somem da RAM
+	cancel()
+	s.Close()
+	if _, err := os.Stat(s.run); !os.IsNotExist(err) {
+		t.Fatal("sobraram dados da linha")
+	}
+	if c, err := net.DialTimeout("tcp", engineAddr, time.Second); err == nil {
+		c.Close()
+		t.Fatal("o motor continua rodando")
+	}
+	// ligado de novo na proxima partida do painel
+	if n := New(filepath.Dir(s.cfgPath), s.d); !n.cfg.Enabled || n.cfg.Password != s.cfg.Password {
+		t.Fatal("a configuracao nao foi guardada")
+	}
+}
+
+func TestCrashWaitsLonger(t *testing.T) {
+	s, chip, _ := newTest(t, true)
+	serve(t, s, pack(t, nil))
+	if e := install(t, s); e != "" {
+		t.Fatal(e)
+	}
+	if _, err := s.Configure(t.Context(), "pt", on(true)); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "falha", func() bool { return line(t, s)["state"] == "failed" })
+	time.Sleep(3 * time.Second)
+	if n := chip.count(); n < 2 || n > 12 {
+		t.Fatal("tentativas demais ou de menos: ", n)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "sms.jsonl"), []byte(`{"id":"1","from":"a","text":"um"}`+"\n"+`{"id":"2","from":"b","text":"dois"}`+"\n{cortado"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := s.SMS(10); err != nil || len(m) != 2 || m[0]["text"] != "dois" {
+		t.Fatal(m, err)
+	}
+	if _, err := s.Remove(t.Context(), "pt", false); err != nil || s.installed() != "" || s.stop != nil {
+		t.Fatal(err)
+	}
+	if m, _ := s.SMS(10); len(m) != 2 {
+		t.Fatal("remover apagou os SMS")
+	}
+	if _, err := s.Remove(t.Context(), "pt", true); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := s.SMS(10); len(m) != 0 {
+		t.Fatal("os SMS continuam")
+	}
+}
+
+func TestIdentity(t *testing.T) {
+	if id := (identity{mcc: "724", mnc: "11"}); id.epdg() != "epdg.epc.mnc011.mcc724.pub.3gppnetwork.org" {
+		t.Fatal(id.epdg())
+	}
+	if !luhn("490154203237518") || luhn("490154203237519") {
+		t.Fatal("luhn")
+	}
+	s := New(t.TempDir(), Deps{AT: func(string) (string, error) { return "ERROR", nil }})
+	if _, err := s.readSIM(); err != fault("sim_unreadable") {
+		t.Fatal(err)
+	}
+}
