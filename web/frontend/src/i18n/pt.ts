@@ -1157,8 +1157,9 @@ const pt: TranslationSchema = {
     alertsTitle: 'Avisos',
     alerts: 'Internet, reinício e temperatura',
     tempMax: 'Avisar acima de (°C)',
-    smsAlert: 'Chegada de SMS, sem mostrar o texto',
-    smsText: 'Permitir ler SMS no Telegram',
+    smsAlert: 'Avisar quando chegar SMS',
+    smsPush: 'Enviar a mensagem completa no aviso',
+    smsText: 'Permitir ler a caixa de SMS com /sms',
     smsTextHint: 'Os SMS passam pelos servidores do Telegram, inclusive códigos de banco e de login.',
     test: 'Enviar teste',
     testSent: 'Mensagem enviada. Confira no Telegram.',
@@ -1223,7 +1224,8 @@ const pt: TranslationSchema = {
     // Telegram
     tgEnabled: 'Liga ou pausa o bot do Telegram embarcado no nx-router (apenas conexões de saída).',
     tgAlerts: 'Envia alertas automáticos no Telegram em queda de internet, reinício e temperatura alta.',
-    tgSmsAlert: 'Avisa no Telegram quando chega um novo SMS sem exibir o texto da mensagem.',
+    tgSmsAlert: 'Avisa no Telegram quando chega um novo SMS. O texto só vai junto se a opção abaixo estiver ligada.',
+    tgSmsPush: 'O aviso traz o remetente, a hora e o texto inteiro do SMS (passa pelos servidores do Telegram).',
     tgSmsText: 'Permite ler o conteúdo completo dos SMS pelo Telegram (passa pelos servidores do Telegram).',
     // Antena & MIMO
     antSource: 'Alterna entre as antenas internas do chassi e os conectores SMA externos traseiros.',

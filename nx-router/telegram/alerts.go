@@ -3,8 +3,9 @@ package telegram
 import (
 	"context"
 	"fmt"
-	"strings"
 	"log"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -51,9 +52,9 @@ func (b *Bot) watch(ctx context.Context) {
 	}
 }
 
-// freshSMS conta as mensagens novas e atualiza seen. A mesma mensagem pelos dois caminhos conta uma vez.
-func freshSMS(seen map[string]map[string]bool, l []SMS, failed []string) int {
-	now, fresh := map[string]map[string]bool{"modem": {}, "vowifi": {}}, 0
+// freshSMS devolve as mensagens novas e atualiza seen. A mesma mensagem pelos dois caminhos conta uma vez.
+func freshSMS(seen map[string]map[string]bool, l []SMS, failed []string) (fresh []SMS) {
+	now := map[string]map[string]bool{"modem": {}, "vowifi": {}}
 	for _, via := range failed {
 		delete(now, via)
 	}
@@ -70,13 +71,31 @@ func freshSMS(seen map[string]map[string]bool, l []SMS, failed []string) int {
 			known = known || seen[via] == nil || seen[via][id]
 		}
 		if !known {
-			fresh++
+			fresh = append(fresh, m)
 		}
 	}
 	for via, ids := range now {
 		seen[via] = ids
 	}
 	return fresh
+}
+
+// maxPush evita uma enxurrada no Telegram: acima disso, vai so a contagem.
+const maxPush = 10
+
+func (l Lang) arrived(n int) string {
+	if n == 1 {
+		return l.T("Chegou um SMS. Para ler, use /sms.", "New SMS. Use /sms to read it.")
+	}
+	return fmt.Sprintf(l.T("Chegaram %d SMS. Para ler, use /sms.", "%d new SMS. Use /sms to read them."), n)
+}
+
+func (l Lang) sms(m SMS) string {
+	via := ""
+	if len(m.Via) == 1 && m.Via[0] == "vowifi" {
+		via = " (VoWiFi)"
+	}
+	return l.T("De ", "From ") + m.From + ", " + m.Time + via + ":\n" + m.Text
 }
 
 func (b *Bot) watchSMS(ctx context.Context) {
@@ -87,12 +106,12 @@ func (b *Bot) watchSMS(ctx context.Context) {
 			l, failed, err := b.panel.Inbox()
 			if err == nil {
 				fresh := freshSMS(seen, l, failed)
-				if fresh == 1 {
-					b.tell("Chegou um SMS. Para ler, use /sms.", "New SMS. Use /sms to read it.")
-				} else if fresh > 1 {
-					b.say(func(l Lang) string {
-						return fmt.Sprintf(l.T("Chegaram %d SMS. Para ler, use /sms.", "%d new SMS. Use /sms to read them."), fresh)
-					})
+				if b.st.Get().SMSPush && len(fresh) <= maxPush {
+					for _, m := range slices.Backward(fresh) { // a caixa vem da mais nova para a mais antiga
+						b.push(m)
+					}
+				} else if len(fresh) > 0 {
+					b.say(func(l Lang) string { return l.arrived(len(fresh)) })
 				}
 			}
 		} else if !b.st.Get().SMSAlert {

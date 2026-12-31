@@ -1155,8 +1155,9 @@ const en = {
     alertsTitle: 'Alerts',
     alerts: 'Internet, restart and temperature',
     tempMax: 'Alert above (°C)',
-    smsAlert: 'New SMS, without showing the text',
-    smsText: 'Allow reading SMS in Telegram',
+    smsAlert: 'Notify when an SMS arrives',
+    smsPush: 'Send the full message in the notification',
+    smsText: 'Allow reading the SMS inbox with /sms',
     smsTextHint: "SMS go through Telegram's servers, including bank and login codes.",
     test: 'Send test',
     testSent: 'Message sent. Check Telegram.',
@@ -1221,7 +1222,8 @@ const en = {
     // Telegram
     tgEnabled: 'Starts or pauses the embedded Telegram bot inside nx-router (outbound polling only).',
     tgAlerts: 'Sends automatic Telegram alerts on WAN drops, reboots, and high temperature.',
-    tgSmsAlert: 'Notifies on Telegram when a new SMS arrives without exposing the message body.',
+    tgSmsAlert: 'Notifies on Telegram when a new SMS arrives. The text is only included if the option below is on.',
+    tgSmsPush: 'The notification includes the sender, the time and the full SMS text (passes through Telegram servers).',
     tgSmsText: 'Allows reading full SMS contents from Telegram (passes through Telegram servers).',
     // Antenna & MIMO
     antSource: 'Switches between internal chassis antennas and rear external SMA connectors.',

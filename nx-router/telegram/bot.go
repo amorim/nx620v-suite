@@ -34,6 +34,7 @@ type ticket struct {
 type notice struct {
 	text string
 	at   time.Time
+	sms  bool // traz o texto de um SMS
 }
 
 type Bot struct {
@@ -63,7 +64,17 @@ func (b *Bot) lang() Lang { return b.st.Get().Lang }
 // say poe na fila; sender insiste ate a internet voltar.
 func (b *Bot) say(f func(Lang) string) {
 	select {
-	case b.out <- notice{f(b.lang()), time.Now()}:
+	case b.out <- notice{text: f(b.lang()), at: time.Now()}:
+	default:
+		log.Print("telegram: fila de mensagens cheia")
+	}
+}
+
+// push poe na fila o SMS inteiro. O texto nunca vai para o registro.
+func (b *Bot) push(m SMS) {
+	l := b.lang()
+	select {
+	case b.out <- notice{text: l.T("Novo SMS\n", "New SMS\n") + l.sms(m), at: time.Now(), sms: true}:
 	default:
 		log.Print("telegram: fila de mensagens cheia")
 	}
@@ -74,6 +85,9 @@ func (b *Bot) tell(pt, en string) { b.say(func(l Lang) string { return l.T(pt, e
 // deliver envia um aviso; se ele atrasou, diz quando aconteceu.
 func (b *Bot) deliver(ctx context.Context, n notice) error {
 	text := n.text
+	if n.sms && !b.st.Get().SMSPush { // desligado enquanto esperava a internet
+		text = b.lang().arrived(1)
+	}
 	if time.Since(n.at) > b.t.late {
 		// Qualquer resposta traz a hora certa: o relogio do roteador pode estar errado ou ter mudado.
 		if _, err := b.tg.Me(ctx); err != nil {
@@ -621,7 +635,9 @@ func (b *Bot) reboot(ctx context.Context) {
 
 func (b *Bot) sms(ctx context.Context) {
 	l := b.lang()
-	set := func(on bool) error { return b.st.Update(func(c *Config) { c.SMSText = on }) }
+	set := func(on bool) error {
+		return b.st.Update(func(c *Config) { c.SMSText, c.SMSPush = on, on && c.SMSPush }) // parar de mostrar vale para os dois
+	}
 	if !b.st.Get().SMSText {
 		b.confirm(ctx, l.T("Mostrar o texto dos SMS aqui?\n\nEles passam pelos servidores do Telegram e ficam nesta conversa. Isso inclui códigos de banco e de login.",
 			"Show the SMS text here?\n\nIt goes through Telegram's servers and stays in this chat. That includes bank and login codes."), func(ctx context.Context) {
@@ -648,11 +664,7 @@ func (b *Bot) sms(ctx context.Context) {
 	}
 	s := note
 	for _, m := range in[:min(5, len(in))] {
-		via := ""
-		if len(m.Via) == 1 && m.Via[0] == "vowifi" {
-			via = " (VoWiFi)"
-		}
-		s += l.T("De ", "From ") + m.From + ", " + m.Time + via + ":\n" + m.Text + "\n\n"
+		s += l.sms(m) + "\n\n"
 	}
 	b.send(ctx, strings.TrimSpace(s), []Button{b.button(l.T("Parar de mostrar SMS aqui", "Stop showing SMS here"), func(ctx context.Context) {
 		if err := set(false); err != nil {
@@ -678,9 +690,39 @@ func (b *Bot) alerts(ctx context.Context) {
 			b.alerts(ctx)
 		})
 	}
+	mode, now := func(name string, alert, push bool) Button {
+		run := func(ctx context.Context) {
+			if err := b.st.Update(func(c *Config) { c.SMSAlert, c.SMSPush = alert, push }); err != nil {
+				b.fail(ctx, err)
+				return
+			}
+			b.alerts(ctx)
+		}
+		if !push {
+			return b.button(name, run)
+		}
+		return b.button(name, func(ctx context.Context) {
+			b.confirm(ctx, l.T("Enviar para cá a mensagem inteira de cada SMS que chegar?\n\nEla passa pelos servidores do Telegram e fica nesta conversa. Isso inclui códigos de banco e de login.",
+				"Send the full text of every new SMS here?\n\nIt goes through Telegram's servers and stays in this chat. That includes bank and login codes."), run)
+		})
+	}, l.T("desligado", "off")
+	var modes []Button
+	if c.SMSAlert {
+		modes = append(modes, mode(l.T("SMS: desligar", "SMS: off"), false, false))
+		now = l.T("só o aviso, sem o texto", "notice only, without the text")
+	}
+	if c.SMSAlert && c.SMSPush {
+		now = l.T("mensagem completa", "full message")
+	}
+	if !c.SMSAlert || c.SMSPush {
+		modes = append(modes, mode(l.T("SMS: só aviso", "SMS: notice only"), true, false))
+	}
+	if !c.SMSAlert || !c.SMSPush {
+		modes = append(modes, mode(l.T("SMS: completo", "SMS: full message"), true, true))
+	}
 	yes := map[bool]string{true: l.T("ligado", "on"), false: l.T("desligado", "off")}
-	b.send(ctx, fmt.Sprintf(l.T("Avisos:\n\nInternet, reinício e temperatura acima de %.0f °C: %s\nChegada de SMS, sem mostrar o texto: %s",
-		"Alerts:\n\nInternet, restart and temperature above %.0f °C: %s\nNew SMS, without showing the text: %s"), c.TempMax, yes[c.Alerts], yes[c.SMSAlert]),
+	b.send(ctx, fmt.Sprintf(l.T("Avisos:\n\nInternet, reinício e temperatura acima de %.0f °C: %s\nChegada de SMS: %s",
+		"Alerts:\n\nInternet, restart and temperature above %.0f °C: %s\nNew SMS: %s"), c.TempMax, yes[c.Alerts], now),
 		[]Button{flip(c.Alerts, l.T("avisos gerais", "general alerts"), func(c *Config, v bool) { c.Alerts = v })},
-		[]Button{flip(c.SMSAlert, "SMS", func(c *Config, v bool) { c.SMSAlert = v })})
+		modes)
 }

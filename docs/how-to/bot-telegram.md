@@ -17,7 +17,7 @@ O idioma do bot é escolhido na mesma aba. Os comandos funcionam nos dois idioma
 - **`/ip`** mostra o IPv4 e o IPv6 que a operadora entregou ao roteador e diz se o IPv4 é compartilhado (CGNAT).
 - **Ordens com mais de 3 minutos**, enviadas com o roteador fora do ar, são ignoradas, e o bot avisa.
 - **O token** fica em `telegram.json`, ao lado da configuração do painel, com permissão `0600`. A página nunca o mostra.
-- **SMS** só aparecem no Telegram se você permitir, porque passam pelos servidores dele.
+- **SMS:** ao chegar um, o bot só avisa. Se você quiser, ele envia a mensagem completa, com remetente, hora e texto: use `/avisos` ou a aba **Telegram**. O texto passa pelos servidores do Telegram, inclusive códigos de banco e de login. A caixa é lida uma vez por minuto.
 - **Quem controla a sua conta do Telegram controla o bot.** Ative a verificação em duas etapas.
 
 Quem usava o `nx-bot` separado, em `/data/nx-bot`, vê o botão **Importar**. O programa antigo é desligado e deixa de iniciar.
@@ -37,7 +37,7 @@ The bot language is chosen in the same tab. Commands work in both languages: `/s
 - **`/ip`** shows the IPv4 and IPv6 the carrier gave the router and says whether the IPv4 is shared (CGNAT).
 - **Orders older than 3 minutes**, sent while the router was offline, are ignored, and the bot tells you.
 - **The token** is kept in `telegram.json`, next to the panel configuration, with `0600` permission. The page never shows it.
-- **SMS** only appear in Telegram if you allow it, because they go through its servers.
+- **SMS:** when one arrives, the bot only notifies you. If you want, it sends the full message, with sender, time and text: use `/alerts` or the **Telegram** tab. The text goes through Telegram's servers, including bank and login codes. The inbox is read once a minute.
 - **Whoever controls your Telegram account controls the bot.** Turn on two-step verification.
 
 If you used the separate `nx-bot` in `/data/nx-bot`, an **Import** button appears. The old program is turned off and no longer starts.

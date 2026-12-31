@@ -495,6 +495,63 @@ func TestAlerts(t *testing.T) {
 	w.wait("codigo secreto")
 }
 
+func TestFullSMS(t *testing.T) {
+	w := newWorld(t)
+	inbox := func(l ...string) {
+		all := []string{}
+		for _, id := range l {
+			all = append(all, `{"ids":["m:`+id+`"],"via":["modem"],"peer":"100","text":"texto `+id+`","time":"t`+id+`"}`)
+		}
+		w.mu.Lock()
+		w.sms = `{"messages":[` + strings.Join(all, ",") + `],"sources":{"modem":"ok","vowifi":"off"}}`
+		w.mu.Unlock()
+	}
+	inbox("1")
+	w.boot()
+	time.Sleep(150 * time.Millisecond) // a primeira leitura so marca o que ja estava na caixa
+	inbox("2", "1")
+	w.wait("Chegou um SMS")
+	w.say("/avisos")
+	w.wait("só o aviso, sem o texto")
+	w.tap("SMS: completo")
+	w.wait("códigos de banco")
+	if w.bot.st.Get().SMSPush {
+		t.Fatal("ligou antes de confirmar")
+	}
+	w.tap("Confirmar")
+	w.wait("Chegada de SMS: mensagem completa")
+	inbox("4", "3", "2", "1")
+	w.wait("De 100, t4:\ntexto 4")
+	if w.has("De 100, t3:\ntexto 3") != 1 || w.has("texto 1") > 0 || w.has("texto 2") > 0 {
+		t.Fatalf("%q", w.sent)
+	}
+	w.say("/avisos")
+	w.wait("mensagem completa")
+	w.tap("SMS: só aviso")
+	w.wait("Chegada de SMS: só o aviso")
+	inbox("5", "4", "3", "2", "1")
+	time.Sleep(200 * time.Millisecond)
+	if w.has("texto 5") > 0 || w.has("Chegou um SMS") != 2 {
+		t.Fatalf("%q", w.sent)
+	}
+}
+
+// Quem desliga a opcao com um SMS ainda na fila nao recebe o texto dele.
+func TestQueuedSMSRespectsSwitch(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		w := newWorld(t).boot()
+		if err := w.bot.st.Update(func(c *Config) { c.SMSPush = on }); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.bot.deliver(context.Background(), notice{text: "segredo", at: time.Now(), sms: true}); err != nil {
+			t.Fatal(err)
+		}
+		if (w.has("segredo") == 1) != on || (w.has("Chegou um SMS") == 1) == on {
+			t.Fatalf("%v %q", on, w.sent)
+		}
+	}
+}
+
 func TestLEDAndReboot(t *testing.T) {
 	w := newWorld(t).boot()
 	w.say("/led")
@@ -543,11 +600,11 @@ func TestFreshSMS(t *testing.T) {
 		{[]SMS{m("m:3"), m("m:2", "v:1"), m("m:1")}, nil, 1},     // novo pelo modem
 		{[]SMS{m("v:2"), m("v:3"), m("m:3")}, []string{"modem"}, 2}, // dois novos com o modem fora
 	} {
-		if n := freshSMS(seen, c.l, c.failed); n != c.want {
+		if n := len(freshSMS(seen, c.l, c.failed)); n != c.want {
 			t.Fatal(i, n)
 		}
 	}
-	if freshSMS(map[string]map[string]bool{}, []SMS{m("v:9")}, []string{"modem"}) != 0 {
+	if freshSMS(map[string]map[string]bool{}, []SMS{m("v:9")}, []string{"modem"}) != nil {
 		t.Fatal("avisou de SMS antigo na primeira leitura")
 	}
 }

@@ -129,7 +129,7 @@ func (s *Service) statusLocked(l Lang) M {
 	c := s.st.Get()
 	o := M{"configured": c.configured(), "enabled": c.Enabled, "running": s.bot != nil, "online": false, "busy": false, "error": "", "pairing": nil,
 		"lang": c.Lang, "bot_username": c.Username, "owner_name": c.OwnerName, "alerts": c.Alerts, "temp_max": c.TempMax,
-		"sms_alert": c.SMSAlert, "sms_text": c.SMSText, "importable": !c.configured() && s.oldConfig() != nil}
+		"sms_alert": c.SMSAlert, "sms_text": c.SMSText, "sms_push": c.SMSPush, "importable": !c.configured() && s.oldConfig() != nil}
 	if s.bot != nil {
 		err := s.bot.getFault()
 		o["busy"], o["online"], o["error"] = s.bot.busy.Load(), err == nil, explain(l, err)
@@ -205,7 +205,7 @@ func (s *Service) waitOwner(ctx context.Context, p *pairing, tg *Telegram, l Lan
 	if err == nil {
 		err = s.st.Update(func(c *Config) {
 			c.Token, c.Username, c.Owner, c.OwnerName, c.Lang, c.Enabled = token, username, u.ID, or(u.Name, u.Username), l, true
-			c.SMSText = false // a permissao era do dono anterior
+			c.SMSText, c.SMSPush = false, false // a permissao era do dono anterior
 		})
 	}
 	if err != nil {
@@ -274,6 +274,7 @@ type Options struct {
 	TempMax  *float64 `json:"temp_max"`
 	SMSAlert *bool    `json:"sms_alert"`
 	SMSText  *bool    `json:"sms_text"`
+	SMSPush  *bool    `json:"sms_push"`
 }
 
 func (s *Service) Configure(l Lang, q Options) (M, error) {
@@ -300,6 +301,7 @@ func (s *Service) Configure(l Lang, q Options) (M, error) {
 		set(&c.Alerts, q.Alerts)
 		set(&c.SMSAlert, q.SMSAlert)
 		set(&c.SMSText, q.SMSText)
+		set(&c.SMSPush, q.SMSPush)
 		if q.TempMax != nil {
 			c.TempMax = *q.TempMax
 		}
