@@ -74,6 +74,7 @@ func TestVolteKeepsUserIMS(t *testing.T) {
 	if v, _ := chip.getIMS(); !v {
 		t.Fatal("desligou o VoLTE que a linha esta usando")
 	}
+	_ = chip.setIMS(false) // o programa desligou por engano ao sair
 	s.Close()
 	if v, _ := chip.getIMS(); !v || s.cfg.IMSVolte || s.cfg.IMSSaved {
 		t.Fatal("o VoLTE do usuario nao voltou")

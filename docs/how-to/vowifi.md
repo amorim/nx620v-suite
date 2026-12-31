@@ -48,7 +48,7 @@ Em **Caminho das chamadas**, escolha por onde a linha sai. O aplicativo do celul
 - **Só um por vez**, para a operadora não dividir as chamadas.
 - **No VoLTE**, o painel liga o IMS do modem enquanto a linha estiver ativa e depois o devolve ao que era. Se faltar energia, ele faz isso quando abrir de novo.
 - **Um telefone na porta analógica** pode tocar junto no VoLTE.
-- **Estado do VoLTE:** receber com áudio nos dois sentidos foi provado em uma chamada, com um programa de teste. Fazer ligações só foi testado em simulação.
+- **Estado do VoLTE:** uma chamada feita e uma recebida funcionaram com um telefone Android, na Vivo. Uso por várias horas ainda não foi testado.
 - **A troca não é automática:** se um caminho falhar, escolha o outro.
 
 ### VoLTE do modem e telefone analógico
@@ -125,7 +125,7 @@ Under **Path for the calls**, choose how the line goes out. The phone app stays 
 - **Only one at a time**, so the carrier does not split the calls.
 - **With VoLTE**, the panel turns the modem's IMS on while the line is active and then puts it back. After a power cut, it does so when it runs again.
 - **A phone on the analog port** may ring too with VoLTE.
-- **State of VoLTE:** an incoming call with audio both ways was proven once, with a test program. Outgoing calls were only simulated.
+- **State of VoLTE:** one outgoing and one incoming call worked with an Android phone, on Vivo. Use for several hours has not been tested.
 - **There is no automatic switch:** if one path fails, choose the other.
 
 ### Modem VoLTE and the analog phone

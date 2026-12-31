@@ -115,6 +115,7 @@ func (s *Service) volteBegin() error {
 	if err != nil {
 		return fault("volte_switch_unavailable")
 	}
+	on = on || saved // acabou de ser religado e pode ainda nao aparecer
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c := s.cfg; !on && !c.IMSVolte {
@@ -123,7 +124,7 @@ func (s *Service) volteBegin() error {
 			return err
 		}
 	}
-	s.volte = true
+	s.volte, s.imsKeep = true, on
 	return nil
 }
 
@@ -131,21 +132,26 @@ func (s *Service) volteBegin() error {
 func (s *Service) volteEnd() {
 	s.imsMu.Lock()
 	defer s.imsMu.Unlock()
-	s.volte = false
+	keep := s.volte && s.imsKeep
+	s.volte, s.imsKeep = false, false
 	s.mu.Lock()
 	pending := s.cfg.IMSVolte
 	s.mu.Unlock()
+	if keep && !pending { // o programa pode ter lido "desligado" por engano e desligado ao sair
+		if on, err := s.d.IMS(); err == nil && !on {
+			if err := s.d.SetIMS(true); err != nil {
+				log.Print("vowifi: religar o IMS do modem: ", err)
+			}
+		}
+	}
 	if pending {
 		s.volteOff()
 	}
 }
 
 func (s *Service) volteOff() {
-	on, err := s.d.IMS()
-	if err == nil && on {
-		err = s.d.SetIMS(false)
-	}
-	if err != nil { // a marca fica: imsTick tenta de novo
+	// Pede sempre: a leitura do firmware pode atrasar, e um VoLTE esquecido ligado dividiria as chamadas.
+	if err := s.d.SetIMS(false); err != nil { // a marca fica: imsTick tenta de novo
 		log.Print("vowifi: desligar o VoLTE do modem: ", err)
 		s.j.add("ims", "error", "Não consegui desligar o VoLTE do modem. Vou tentar de novo.", "Could not turn off the modem's VoLTE. Will try again.", "")
 		return

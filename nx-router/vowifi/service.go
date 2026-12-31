@@ -130,6 +130,7 @@ type Service struct {
 	imsMu             sync.Mutex // protege os dois campos abaixo e as mudancas no modem
 	imsChecked        bool
 	volte             bool // ha uma sessao por VoLTE usando o IMS
+	imsKeep           bool // o usuario ja usava o IMS antes dela
 	smsDoubt          bool // o ultimo SMS desta sessao ficou sem confirmacao
 	sentMu            sync.Mutex
 	lastReg           time.Time
