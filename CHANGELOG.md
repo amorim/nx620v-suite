@@ -4,6 +4,18 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## Não lançado — Telefone: VoLTE e VoWiFi (experimental)
+
+### Painel (`nx-router/`, `web/`)
+- **Aba Telefone:** registra a linha do chip na operadora e a entrega como ramal SIP na rede local. VoLTE é o caminho recomendado; VoWiFi é uma reserva opcional. Não serve para emergências.
+- **Programas à parte (AGPL-3.0):** baixados do [nx620v-phone](https://github.com/diogosilvan/nx620v-phone) só com o aceite do usuário e conferidos por SHA-256.
+- **Autorização por perfil:** cada eSIM ou chip precisa ser autorizado antes do primeiro registro.
+- **Baixa antes das trocas:** a linha encerra o registro antes de trocar eSIM, rede ou um perfil de configuração que mexa no rádio.
+- **SMS em uma caixa só:** modem e VoWiFi juntos na aba Comms, com escolha do caminho de envio e aviso de entrega.
+- **Bot do Telegram:** opção de receber o SMS completo no aviso.
+
+---
+
 ## Não lançado — Bot do Telegram (pt/en)
 
 ### Painel (`nx-router/`, `web/`)

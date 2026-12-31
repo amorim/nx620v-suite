@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -799,6 +800,65 @@ func (m *Modem) ussd(code string) (string, error) {
 		return "", bad("Código USSD inválido ou vazio.")
 	}
 	return m.atWait(`AT+CUSD=1,"`+c+`",15`, 20*time.Second)
+}
+
+var reIMSState = regexp.MustCompile(`(?i)Current:\s*(on|off|enabled?|disabled?|1|0)\b`)
+
+// imsOn informa se o VoLTE do modem esta ligado.
+var (
+	reCIREG    = regexp.MustCompile(`\+CIREG:\s*\d+\s*,\s*(\d+)`)
+	reIMSReply = regexp.MustCompile(`(?i)set ims switch to ([01]), result is (-?\d+)`)
+)
+
+func (m *Modem) imsRegistered() (bool, error) {
+	o, err := m.run("/usr/sbin/mobile_cli send_at_cmd 'AT+CIREG?' 2>&1", 20)
+	if err != nil {
+		return false, err
+	}
+	v := reCIREG.FindStringSubmatch(o)
+	if v == nil {
+		return false, errors.New("estado do IMS desconhecido")
+	}
+	return v[1] == "1", nil
+}
+
+// imsOn: o firmware pode seguir dizendo "Off" depois de ligar o IMS sem reiniciar o modem; o registro na operadora desempata.
+func (m *Modem) imsOn() (bool, error) {
+	if on, err := m.imsRegistered(); err == nil && on {
+		return true, nil
+	}
+	o, err := m.run("mipc_wan_cli --ims_get_config 2>&1", 20)
+	if err != nil {
+		return false, err
+	}
+	switch strings.ToLower(find(reIMSState, o)) {
+	case "on", "enable", "enabled", "1":
+		return true, nil
+	case "off", "disable", "disabled", "0":
+		return false, nil
+	}
+	return false, errors.New("estado do IMS desconhecido")
+}
+
+// setIMS vale pela resposta do comando. Ao desligar, espera o modem sair do registro; ao ligar, sem sinal ele pode demorar.
+func (m *Modem) setIMS(on bool) error {
+	o, err := m.voice(map[bool]string{true: "ims_on", false: "ims_off"}[on], "")
+	if err != nil {
+		return err
+	}
+	if v := reIMSReply.FindStringSubmatch(o); v == nil || (v[1] == "1") != on || v[2] != "0" {
+		return errors.New("o modem nao aceitou a mudanca do IMS")
+	}
+	for range 10 {
+		if now, err := m.imsRegistered(); err == nil && now == on {
+			return nil
+		}
+		m.sleep(time.Second)
+	}
+	if on {
+		return nil
+	}
+	return errors.New("o modem ainda esta registrado no IMS")
 }
 
 func (m *Modem) voice(action, param string) (string, error) {

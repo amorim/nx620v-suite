@@ -53,7 +53,7 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	w := &world{t: t, rat: 21, iccid: "8955000000000000001", lte: []any{"B1", "B3", "B7", "B28"}, nr: []any{"N1", "N78"}, uptime: 90000, peak: 60,
-		sms: `{"result":0,"totalNumber":0,"messageList":[]}`, dead: func(*world) bool { return false }, dir: t.TempDir(), lang: "pt", late: time.Minute}
+		sms: `{"messages":[],"sources":{"modem":"ok","vowifi":"off"}}`, dead: func(*world) bool { return false }, dir: t.TempDir(), lang: "pt", late: time.Minute}
 	w.tg = httptest.NewServer(http.HandlerFunc(w.telegram))
 	t.Cleanup(func() { w.halt(); w.tg.Close() })
 	return w
@@ -186,8 +186,10 @@ func (w *world) nx(rw http.ResponseWriter, r *http.Request) {
 			p = append(p, M{"iccid": id, "name": n, "nickname": "", "active": id == w.iccid})
 		}
 		reply(200, M{"profiles": p})
-	case "/api/sms/list":
-		reply(200, M{"raw": "send sms json: {\"module\":\"x\"}response: " + w.sms})
+	case "/api/sms/inbox":
+		var box M
+		_ = json.Unmarshal([]byte(w.sms), &box)
+		reply(200, box)
 	case "/api/esim/enable":
 		change(func() { w.iccid = str(in["iccid"]) })
 	case "/api/radio/rat":
@@ -463,7 +465,7 @@ func TestBandInput(t *testing.T) {
 func TestAlerts(t *testing.T) {
 	w := newWorld(t)
 	w.uptime = 120
-	w.sms = `{"messageList":[{"index":1,"from":"100","content":"antigo","receivedTime":"t1","unread":true}]}`
+	w.sms = `{"messages":[{"ids":["m:1"],"via":["modem"],"peer":"100","text":"antigo","time":"t1"}],"sources":{"modem":"ok","vowifi":"ok"}}`
 	w.boot()
 	w.wait("O roteador ligou há 2 min")
 	time.Sleep(100 * time.Millisecond)
@@ -472,7 +474,7 @@ func TestAlerts(t *testing.T) {
 	}
 	w.mu.Lock()
 	w.peak = 95
-	w.sms = `{"messageList":[{"index":2,"from":"100","content":"codigo secreto","receivedTime":"t2","unread":true},{"index":1,"from":"100","content":"antigo","receivedTime":"t1","unread":true}]}`
+	w.sms = `{"messages":[{"ids":["v:2"],"via":["vowifi"],"peer":"100","text":"codigo secreto","time":"t2"},{"ids":["m:1"],"via":["modem"],"peer":"100","text":"antigo","time":"t1"}],"sources":{"modem":"ok","vowifi":"ok"}}`
 	w.mu.Unlock()
 	w.wait("Temperatura alta: 95")
 	for range 100 {
@@ -491,6 +493,63 @@ func TestAlerts(t *testing.T) {
 	}
 	w.tap("Confirmar")
 	w.wait("codigo secreto")
+}
+
+func TestFullSMS(t *testing.T) {
+	w := newWorld(t)
+	inbox := func(l ...string) {
+		all := []string{}
+		for _, id := range l {
+			all = append(all, `{"ids":["m:`+id+`"],"via":["modem"],"peer":"100","text":"texto `+id+`","time":"t`+id+`"}`)
+		}
+		w.mu.Lock()
+		w.sms = `{"messages":[` + strings.Join(all, ",") + `],"sources":{"modem":"ok","vowifi":"off"}}`
+		w.mu.Unlock()
+	}
+	inbox("1")
+	w.boot()
+	time.Sleep(150 * time.Millisecond) // a primeira leitura so marca o que ja estava na caixa
+	inbox("2", "1")
+	w.wait("Chegou um SMS")
+	w.say("/avisos")
+	w.wait("só o aviso, sem o texto")
+	w.tap("SMS: completo")
+	w.wait("códigos de banco")
+	if w.bot.st.Get().SMSPush {
+		t.Fatal("ligou antes de confirmar")
+	}
+	w.tap("Confirmar")
+	w.wait("Chegada de SMS: mensagem completa")
+	inbox("4", "3", "2", "1")
+	w.wait("De 100, t4:\ntexto 4")
+	if w.has("De 100, t3:\ntexto 3") != 1 || w.has("texto 1") > 0 || w.has("texto 2") > 0 {
+		t.Fatalf("%q", w.sent)
+	}
+	w.say("/avisos")
+	w.wait("mensagem completa")
+	w.tap("SMS: só aviso")
+	w.wait("Chegada de SMS: só o aviso")
+	inbox("5", "4", "3", "2", "1")
+	time.Sleep(200 * time.Millisecond)
+	if w.has("texto 5") > 0 || w.has("Chegou um SMS") != 2 {
+		t.Fatalf("%q", w.sent)
+	}
+}
+
+// Quem desliga a opcao com um SMS ainda na fila nao recebe o texto dele.
+func TestQueuedSMSRespectsSwitch(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		w := newWorld(t).boot()
+		if err := w.bot.st.Update(func(c *Config) { c.SMSPush = on }); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.bot.deliver(context.Background(), notice{text: "segredo", at: time.Now(), sms: true}); err != nil {
+			t.Fatal(err)
+		}
+		if (w.has("segredo") == 1) != on || (w.has("Chegou um SMS") == 1) == on {
+			t.Fatalf("%v %q", on, w.sent)
+		}
+	}
 }
 
 func TestLEDAndReboot(t *testing.T) {
@@ -521,5 +580,31 @@ func TestTokenNeverInErrors(t *testing.T) {
 	_, err := newTelegram("http://127.0.0.1:1", token).Me(context.Background())
 	if err == nil || strings.Contains(err.Error(), "AAAA") {
 		t.Fatal(err)
+	}
+}
+
+func TestFreshSMS(t *testing.T) {
+	m := func(ids ...string) SMS { return SMS{IDs: ids} }
+	seen := map[string]map[string]bool{}
+	for i, c := range []struct {
+		l      []SMS
+		failed []string
+		want   int
+	}{
+		{[]SMS{m("m:1")}, nil, 0},                                // primeira leitura
+		{[]SMS{m("v:1"), m("m:1")}, nil, 1},                      // chegou pelo VoWiFi
+		{[]SMS{m("m:2", "v:1"), m("m:1")}, nil, 0},               // a mesma, depois pelo modem
+		{[]SMS{m("v:1")}, []string{"modem"}, 0},                  // o modem falhou
+		{[]SMS{m("m:2", "v:1"), m("m:1")}, nil, 0},               // e voltou
+		{[]SMS{m("m:2"), m("m:1")}, []string{"vowifi"}, 0},       // o VoWiFi falhou
+		{[]SMS{m("m:3"), m("m:2", "v:1"), m("m:1")}, nil, 1},     // novo pelo modem
+		{[]SMS{m("v:2"), m("v:3"), m("m:3")}, []string{"modem"}, 2}, // dois novos com o modem fora
+	} {
+		if n := len(freshSMS(seen, c.l, c.failed)); n != c.want {
+			t.Fatal(i, n)
+		}
+	}
+	if freshSMS(map[string]map[string]bool{}, []SMS{m("v:9")}, []string{"modem"}) != nil {
+		t.Fatal("avisou de SMS antigo na primeira leitura")
 	}
 }

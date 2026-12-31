@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"nx-router/telegram"
+	"nx-router/vowifi"
 )
 
 type handler func(r *http.Request) (any, error)
@@ -114,6 +116,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 			return v, err
 		})
 	}
+	// net: a mudanca derruba a internet. O VoWiFi da baixa antes, enquanto ainda alcanca a operadora.
+	net := func(p string, h handler) {
+		act(p, func(r *http.Request) (any, error) {
+			defer s.vw.HoldNetwork()()
+			return h(r)
+		})
+	}
 	m, sys, wifi, esim := s.modem, s.sys, s.wifi, s.esim
 
 	// Reinicio / Persistencia pos-boot
@@ -145,13 +154,25 @@ func (s *Server) routes(mux *http.ServeMux) {
 	})
 
 	// eSIM
-	at("GET /api/esim/info", func(r *http.Request) (any, error) { return esim.Info() })
+	at("GET /api/esim/info", func(r *http.Request) (any, error) {
+		v, err := esim.Info()
+		if ps, ok := v["profiles"].([]M); ok {
+			names := map[string]string{}
+			for _, p := range ps {
+				names[str(p["iccid"])] = or(str(p["nickname"]), or(str(p["name"]), str(p["provider"])))
+			}
+			s.vw.Learn(names)
+		}
+		return v, err
+	})
 	act("POST /api/esim/enable", func(r *http.Request) (any, error) {
 		q := struct{ Iccid, Reset string }{Reset: "cfun0"}
 		if err := decode(r, &q, "iccid"); err != nil {
 			return nil, err
 		}
+		back := s.vw.Hold(q.Iccid) // a linha registrada e a do perfil atual
 		v, err := esim.Enable(q.Iccid, q.Reset)
+		back()
 		m.refresh(true, true, false)
 		return v, err
 	})
@@ -203,7 +224,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	})
 
 	// Radio
-	act("POST /api/radio/lock-earfcn", func(r *http.Request) (any, error) {
+	net("POST /api/radio/lock-earfcn", func(r *http.Request) (any, error) {
 		rat := "4g"
 		q := earfcnReq{Rat: 7, Mode: 3, RatMode: &rat, Cycle: true}
 		if err := decode(r, &q, "earfcn"); err != nil {
@@ -211,7 +232,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return m.lockEarfcn(q)
 	})
-	act("POST /api/radio/lock-5g", func(r *http.Request) (any, error) {
+	net("POST /api/radio/lock-5g", func(r *http.Request) (any, error) {
 		q := struct {
 			Enable             bool
 			Nrarfcn, Pci, Band *int
@@ -241,14 +262,14 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return v, err
 	})
-	act("POST /api/radio/lock-bands", func(r *http.Request) (any, error) {
+	net("POST /api/radio/lock-bands", func(r *http.Request) (any, error) {
 		q := bandsReq{Cycle: true}
 		if err := decode(r, &q); err != nil {
 			return nil, err
 		}
 		return m.lockBands(q)
 	})
-	act("POST /api/radio/unlock", func(r *http.Request) (any, error) {
+	net("POST /api/radio/unlock", func(r *http.Request) (any, error) {
 		q := struct {
 			Rat   string `json:"target_rat"`
 			Bands bool   `json:"restore_bands"`
@@ -258,7 +279,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return m.unlockAll(s.api, q.Rat, q.Bands, true)
 	})
-	act("POST /api/radio/rat", func(r *http.Request) (any, error) {
+	net("POST /api/radio/rat", func(r *http.Request) (any, error) {
 		q := struct {
 			Mode    string
 			Persist bool `json:"persist_web"`
@@ -269,14 +290,14 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return m.setRat(s.api, q.Mode, q.Persist, q.Cycle)
 	})
-	act("POST /api/radio/5g-opt", func(r *http.Request) (any, error) {
+	net("POST /api/radio/5g-opt", func(r *http.Request) (any, error) {
 		c, err := queryBool(r, "cycle", false)
 		if err != nil {
 			return nil, err
 		}
 		return m.set5gOpt(query(r, "opt", ""), c)
 	})
-	act("POST /api/radio/5g-sa", func(r *http.Request) (any, error) {
+	net("POST /api/radio/5g-sa", func(r *http.Request) (any, error) {
 		q := struct{ Enabled, Cycle bool }{Cycle: true}
 		if err := decode(r, &q, "enabled"); err != nil {
 			return nil, err
@@ -345,7 +366,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		return v, err
 	})
 	act("POST /api/radio/fast-dormancy", func(r *http.Request) (any, error) { return m.setDormancy(query(r, "param", "")) })
-	act("POST /api/radio/plmn", func(r *http.Request) (any, error) {
+	net("POST /api/radio/plmn", func(r *http.Request) (any, error) {
 		q := struct {
 			Mode, Plmn string
 			Rat        int
@@ -355,11 +376,11 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return resp(m.setPLMN(q.Mode, q.Plmn, q.Rat))
 	})
-	act("POST /api/radio/cycle", func(r *http.Request) (any, error) {
+	net("POST /api/radio/cycle", func(r *http.Request) (any, error) {
 		o, err := m.atBatch([]string{"AT+CFUN=4", "AT+CFUN=1"}, map[int]float64{0: 1.5}, batchTime)
 		return M{"resp": o}, err
 	})
-	act("POST /api/radio/scan-bands", func(r *http.Request) (any, error) {
+	net("POST /api/radio/scan-bands", func(r *http.Request) (any, error) {
 		var l []int
 		for _, x := range regexp.MustCompile(`\d+`).FindAllString(query(r, "bands", "1,3,7,28"), -1) {
 			if !inRange(atoi(x), 1, 64) {
@@ -443,6 +464,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 	act("POST /api/presets/{id}/apply", func(r *http.Request) (any, error) {
 		for _, p := range s.store.Get().Presets {
 			if p.ID == byID(r) {
+				// O perfil com radio e os presets antigos religam o radio: a linha da baixa antes.
+				if presetCyclesRadio(p.Config) {
+					defer s.vw.HoldNetwork()()
+				}
 				return s.applyConfigProfile(p.Config)
 			}
 		}
@@ -525,10 +550,27 @@ func (s *Server) routes(mux *http.ServeMux) {
 		o, err := m.smsList(box)
 		return M{"box": box, "raw": o}, err
 	})
+	at("GET /api/sms/inbox", func(r *http.Request) (any, error) { // modem e VoWiFi em uma lista so
+		box, err := queryInt(r, "box", 0)
+		if err != nil {
+			return nil, err
+		}
+		if !inRange(box, 0, 1) {
+			return nil, badRequest("caixa invalida")
+		}
+		return s.smsBox(box, s.store.Get().HasPIN())
+	})
 	at("POST /api/sms/send", func(r *http.Request) (any, error) {
-		var q struct{ Number, Text string }
+		var q struct{ Number, Text, Via string }
 		if err := decode(r, &q, "number", "text"); err != nil {
 			return nil, err
+		}
+		if q.Via != "" { // sem via, continua como sempre foi: so o modem
+			if !slices.Contains([]string{"auto", "modem", "vowifi"}, q.Via) {
+				return nil, badRequest("via invalida")
+			}
+			ctx := context.WithoutCancel(r.Context()) // fechar a pagina no meio nao pode deixar o envio em duvida
+			return s.sendSMS(ctx, q.Via, q.Number, q.Text, query(r, "lang", "pt"), s.store.Get().HasPIN())
 		}
 		return raw(m.smsSend(q.Number, q.Text))
 	})
@@ -1324,6 +1366,94 @@ func (s *Server) routes(mux *http.ServeMux) {
 	})
 	at("POST /api/telegram/import", func(r *http.Request) (any, error) { return tgErr(s.tg.Import(tgLang(r))) })
 	at("DELETE /api/telegram", func(r *http.Request) (any, error) { return tgErr(s.tg.Unlink(tgLang(r))) })
+
+	// VoWiFi: componente opcional, instalado a parte
+	vwErr := func(v M, err error) (any, error) {
+		var u vowifi.UserError
+		if errors.As(err, &u) {
+			return nil, badRequest(u)
+		}
+		return v, err
+	}
+	vwLang := func(r *http.Request) string { return query(r, "lang", "pt") }
+	vwPIN := func(r *http.Request) error { // sem PIN, qualquer aparelho da rede faria ligacoes pagas
+		if s.store.Get().HasPIN() {
+			return nil
+		}
+		return badRequest(telegram.ParseLang(vwLang(r)).T("Defina um PIN em Config. antes de usar o VoWiFi.", "Set a PIN in Settings before using VoWiFi."))
+	}
+	at("GET /api/vowifi/status", func(r *http.Request) (any, error) { return s.vw.Status(r.Context(), vwLang(r)), nil })
+	at("GET /api/vowifi/account", func(r *http.Request) (any, error) {
+		if err := vwPIN(r); err != nil {
+			return nil, err
+		}
+		return s.vw.Account(), nil
+	})
+	at("GET /api/vowifi/log", func(r *http.Request) (any, error) {
+		if err := vwPIN(r); err != nil {
+			return nil, err
+		}
+		return s.vw.Log(vwLang(r)), nil
+	})
+	at("POST /api/vowifi/profile", func(r *http.Request) (any, error) {
+		var q struct {
+			ID    string `json:"id"`
+			Allow *bool  `json:"allow"` // nulo: esquecer
+		}
+		if err := decode(r, &q, "id"); err != nil {
+			return nil, err
+		}
+		if err := vwPIN(r); err != nil {
+			return nil, err
+		}
+		return vwErr(s.vw.Approve(r.Context(), vwLang(r), q.ID, q.Allow))
+	})
+	at("DELETE /api/vowifi/log", func(r *http.Request) (any, error) {
+		s.vw.ClearLog()
+		return M{"ok": true}, nil
+	})
+	at("POST /api/vowifi/restart", func(r *http.Request) (any, error) {
+		if err := vwPIN(r); err != nil {
+			return nil, err
+		}
+		return vwErr(s.vw.RestartLine(r.Context(), vwLang(r)))
+	})
+	mux.HandleFunc("GET /api/vowifi/license", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, s.vw.License())
+	}))
+	at("POST /api/vowifi/install", func(r *http.Request) (any, error) {
+		var q struct {
+			Accept bool
+			Part   string
+		}
+		if err := decode(r, &q, "accept"); err != nil {
+			return nil, err
+		}
+		if err := vwPIN(r); err != nil {
+			return nil, err
+		}
+		return vwErr(s.vw.Install(r.Context(), vwLang(r), or(q.Part, vowifi.PartPhone), q.Accept))
+	})
+	at("POST /api/vowifi/config", func(r *http.Request) (any, error) {
+		var q vowifi.Options
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		if off := q.Enabled != nil && !*q.Enabled && q == (vowifi.Options{Enabled: q.Enabled}); !off {
+			if err := vwPIN(r); err != nil {
+				return nil, err
+			}
+		}
+		return vwErr(s.vw.Configure(r.Context(), vwLang(r), q))
+	})
+	at("DELETE /api/vowifi", func(r *http.Request) (any, error) {
+		purge, err := queryBool(r, "purge", false)
+		if err != nil {
+			return nil, err
+		}
+		return vwErr(s.vw.Remove(r.Context(), vwLang(r), or(r.URL.Query().Get("part"), vowifi.PartPhone), purge))
+	})
 
 	// Gravacoes
 	recs := func(extra M) M {

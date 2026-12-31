@@ -38,6 +38,7 @@ type Config struct {
 	TempMax   float64 `json:"temp_max"`
 	SMSAlert  bool    `json:"sms_alert"` // avisa que chegou, sem o texto
 	SMSText   bool    `json:"sms_text"`  // permite mostrar o texto no Telegram
+	SMSPush   bool    `json:"sms_push"`  // o aviso de chegada traz a mensagem inteira
 }
 
 func (c Config) configured() bool { return c.Token != "" && c.Owner != 0 }

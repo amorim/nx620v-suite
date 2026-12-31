@@ -203,7 +203,7 @@ func stop() error {
 	if err != nil {
 		return err
 	}
-	for range 40 {
+	for range 160 { // a linha da baixa na operadora, e a por VoLTE desliga o IMS, antes de sair
 		if f, free := lockFile(lockPath); free {
 			f.Close()
 			fmt.Println("encerrado")
@@ -402,6 +402,7 @@ func run(st *Store, sh Runner) error {
 	go srv.ddns.Start(ctx)
 	go srv.wg.StartDNSWatchdog(ctx)
 	srv.tg.Start(ctx)
+	srv.vw.Start(ctx)
 	go srv.updater.StartLoop(ctx)
 	go srv.watchACSLanIP(ctx)
 	go srv.Loop(ctx.Done())

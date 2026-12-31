@@ -44,10 +44,11 @@ interface TgStatus {
   temp_max: number;
   sms_alert: boolean;
   sms_text: boolean;
+  sms_push: boolean;
   importable: boolean;
 }
 
-type TgOptions = Partial<Pick<TgStatus, 'enabled' | 'lang' | 'alerts' | 'temp_max' | 'sms_alert' | 'sms_text'>>;
+type TgOptions = Partial<Pick<TgStatus, 'enabled' | 'lang' | 'alerts' | 'temp_max' | 'sms_alert' | 'sms_text' | 'sms_push'>>;
 
 export const TelegramPage: React.FC = () => {
   const { t, i18n } = useTranslation();
@@ -320,6 +321,16 @@ export const TelegramPage: React.FC = () => {
               <FormControlLabel
                 control={<Switch checked={status.sms_alert} disabled={busy} onChange={(e) => void config({ sms_alert: e.target.checked })} />}
                 label={<HelpLabel label={t('tg.smsAlert')} tip={t('tips.tgSmsAlert')} />}
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={status.sms_alert && status.sms_push}
+                    disabled={busy || !status.sms_alert}
+                    onChange={(e) => void config({ sms_push: e.target.checked })}
+                  />
+                }
+                label={<HelpLabel label={t('tg.smsPush')} tip={t('tips.tgSmsPush')} />}
               />
               <Box>
                 <FormControlLabel

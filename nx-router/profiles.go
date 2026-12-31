@@ -446,6 +446,12 @@ func profileSafeFilename(name string, id int) string {
 	return "nx620v-profile-" + slug + ".json"
 }
 
+// presetCyclesRadio diz se aplicar o preset derruba a internet por instantes.
+func presetCyclesRadio(cfg M) bool {
+	_, radio := cfg["radio"].(map[string]any)
+	return radio || str(cfg["type"]) != "profile"
+}
+
 // applyConfigProfile aplica um Preset do tipo "profile" (Radio + Hardware + Wi-Fi),
 // delegando presets legados ("earfcn", "bands", "unlock") para Modem.applyPreset.
 func (s *Server) applyConfigProfile(cfg M) (M, error) {

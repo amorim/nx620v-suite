@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -50,30 +52,70 @@ func (b *Bot) watch(ctx context.Context) {
 	}
 }
 
+// freshSMS devolve as mensagens novas e atualiza seen. A mesma mensagem pelos dois caminhos conta uma vez.
+func freshSMS(seen map[string]map[string]bool, l []SMS, failed []string) (fresh []SMS) {
+	now := map[string]map[string]bool{"modem": {}, "vowifi": {}}
+	for _, via := range failed {
+		delete(now, via)
+	}
+	for _, m := range l {
+		known := false
+		for _, id := range m.IDs {
+			via := "modem"
+			if strings.HasPrefix(id, "v:") {
+				via = "vowifi"
+			}
+			if now[via] != nil {
+				now[via][id] = true
+			}
+			known = known || seen[via] == nil || seen[via][id]
+		}
+		if !known {
+			fresh = append(fresh, m)
+		}
+	}
+	for via, ids := range now {
+		seen[via] = ids
+	}
+	return fresh
+}
+
+// maxPush evita uma enxurrada no Telegram: acima disso, vai so a contagem.
+const maxPush = 10
+
+func (l Lang) arrived(n int) string {
+	if n == 1 {
+		return l.T("Chegou um SMS. Para ler, use /sms.", "New SMS. Use /sms to read it.")
+	}
+	return fmt.Sprintf(l.T("Chegaram %d SMS. Para ler, use /sms.", "%d new SMS. Use /sms to read them."), n)
+}
+
+func (l Lang) sms(m SMS) string {
+	via := ""
+	if len(m.Via) == 1 && m.Via[0] == "vowifi" {
+		via = " (VoWiFi)"
+	}
+	return l.T("De ", "From ") + m.From + ", " + m.Time + via + ":\n" + m.Text
+}
+
 func (b *Bot) watchSMS(ctx context.Context) {
-	var seen map[string]bool
+	// Um conjunto por caminho: se um lado falhar e voltar, as mensagens antigas dele nao viram aviso.
+	seen := map[string]map[string]bool{}
 	for {
 		if b.st.Get().SMSAlert && !b.busy.Load() {
-			l, err := b.panel.Inbox()
+			l, failed, err := b.panel.Inbox()
 			if err == nil {
-				now, fresh := map[string]bool{}, 0
-				for _, m := range l {
-					now[m.key()] = true
-					if seen != nil && !seen[m.key()] {
-						fresh++
+				fresh := freshSMS(seen, l, failed)
+				if b.st.Get().SMSPush && len(fresh) <= maxPush {
+					for _, m := range slices.Backward(fresh) { // a caixa vem da mais nova para a mais antiga
+						b.push(m)
 					}
-				}
-				seen = now
-				if fresh == 1 {
-					b.tell("Chegou um SMS. Para ler, use /sms.", "New SMS. Use /sms to read it.")
-				} else if fresh > 1 {
-					b.say(func(l Lang) string {
-						return fmt.Sprintf(l.T("Chegaram %d SMS. Para ler, use /sms.", "%d new SMS. Use /sms to read them."), fresh)
-					})
+				} else if len(fresh) > 0 {
+					b.say(func(l Lang) string { return l.arrived(len(fresh)) })
 				}
 			}
 		} else if !b.st.Get().SMSAlert {
-			seen = nil
+			clear(seen)
 		}
 		if !pause(ctx, b.t.sms) {
 			return

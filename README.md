@@ -22,6 +22,7 @@ O firmware original (BBA 3.0) esconde ou limita boa parte do que o hardware entr
   - **Boost automático**: trava CPU em **2,0 GHz (`performance`)** e ventoinha em **TURBO (100%)** durante qualquer teste WAN ou LAN, restaurando o estado anterior ao finalizar ou cancelar, com histórico persistente e exportação CSV/JSON.
 - **Gestão de eSIM (eUICC removível)**: leitura de EID, memória livre e lista de perfis, troca de perfil ativo, edição de apelido, exclusão de perfis desativados, download de perfis (código de ativação ou QR) e envio de avisos à operadora rodando **nativamente em Go (`euicc-go`)** dentro do `nx-router` via `AT+CCHO`/`AT+CGLA` — sem `lpac` externo (requer cartão eUICC removível na bandeja do SIM; detalhes em [`docs/explanation/gestao-esim-euicc.md`](docs/explanation/gestao-esim-euicc.md)).
 - **Bot do Telegram (aba dedicada, português e inglês)**: consulta sinal, temperatura, consumo e SMS, avisa sobre quedas, reinícios e calor, e troca eSIM, modo ou bandas com confirmação e retorno automático se a internet não voltar. Atende só o dono, usa apenas conexões de saída (funciona sob CGNAT) e exige PIN no painel para vincular. Vem desligado (detalhes em [`docs/how-to/bot-telegram.md`](docs/how-to/bot-telegram.md)).
+- **Telefone (aba dedicada, experimental)**: registra a linha do chip na operadora, por VoLTE (recomendado) ou VoWiFi (reserva opcional), e a entrega como ramal SIP para um aplicativo no celular. Usa programas à parte ([nx620v-phone](https://github.com/diogosilvan/nx620v-phone), AGPL-3.0), baixados só se você pedir. Testado em poucas redes do Brasil. Não serve para emergências.
 
 > **Aviso importante sobre Wi-Fi 160 MHz e posicionamento físico do modem (em desenvolvimento):**
 > O modo **160 MHz (2×2)** no NX620v já atinge `~1,35–1,47 Gbps` (`< 1% PER` em `2S-MCS10/11`) no **Canal 36 (`cen50`)**, mas **essa frente ainda precisa ser trabalhada e refinada**:
@@ -108,6 +109,7 @@ A documentação completa fica em [`docs/`](docs/index.md), dividida no modelo *
   - [Desativar telemetria externa e atualizações automáticas](docs/how-to/desativar-telemetria-e-updates.md)
   - [Acesso root via SSH e terminal web](docs/how-to/acesso-root-ssh-terminal.md)
   - [Controlar o roteador pelo Telegram / Telegram bot](docs/how-to/bot-telegram.md)
+  - [Telefone: VoLTE e VoWiFi / Phone: VoLTE and VoWiFi](docs/how-to/vowifi.md)
   - [Implantar o servidor `nx-acs` self-hosted (boot automático sob CGNAT)](docs/how-to/servidor-nx-acs-self-hosted.md)
 - **Referência**:
   - [Catálogo de suítes e comandos embarcados](docs/reference/suites-e-comandos.md)

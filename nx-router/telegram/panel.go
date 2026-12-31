@@ -9,7 +9,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -76,37 +75,33 @@ func (p *Panel) call(method, path string, in any) (o M, err error) {
 
 func (p *Panel) Telemetry() (M, error) { return p.call("GET", "/api/telemetry?fresh=true", nil) }
 
-type SMS struct {
-	Index   int    `json:"index"`
-	From    string `json:"from"`
-	Content string `json:"content"`
-	Time    string `json:"receivedTime"`
-	Unread  bool   `json:"unread"`
-}
-
-func (s SMS) key() string { return s.From + "|" + s.Time + "|" + s.Content }
-
-var reControl = regexp.MustCompile(`[\x00-\x1f]`)
-
 var errInbox = errors.New("SMS")
 
-// Inbox le a primeira pagina da caixa de entrada; o firmware escreve o pedido e depois "response: {...}".
-func (p *Panel) Inbox() ([]SMS, error) {
-	o, err := p.call("GET", "/api/sms/list", nil)
+// SMS vem da caixa unica do painel: modem e VoWiFi. IDs tem um por caminho.
+type SMS struct {
+	IDs  []string `json:"ids"`
+	Via  []string `json:"via"`
+	From string   `json:"peer"`
+	Text string   `json:"text"`
+	Time string   `json:"time"`
+}
+
+// Inbox devolve tambem os caminhos que nao puderam ser lidos agora.
+func (p *Panel) Inbox() (l []SMS, failed []string, err error) {
+	o, err := p.call("GET", "/api/sms/inbox", nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	_, raw, ok := strings.Cut(str(o["raw"]), "response:")
-	if !ok {
-		return nil, errInbox
+	b, err := json.Marshal(o["messages"])
+	if err != nil || json.Unmarshal(b, &l) != nil {
+		return nil, nil, errInbox
 	}
-	var r struct {
-		List []SMS `json:"messageList"`
+	for _, via := range []string{"modem", "vowifi"} {
+		if str(at(o, "sources", via)) == "error" {
+			failed = append(failed, via)
+		}
 	}
-	if err := json.NewDecoder(strings.NewReader(reControl.ReplaceAllString(raw, " "))).Decode(&r); err != nil {
-		return nil, errInbox
-	}
-	return r.List, nil
+	return l, failed, nil
 }
 
 // --- leitura tolerante de JSON ---
