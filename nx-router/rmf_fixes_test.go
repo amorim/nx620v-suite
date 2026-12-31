@@ -1,8 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -312,6 +316,81 @@ func TestReadSysfsLEDs(t *testing.T) {
 	}
 	if str(leds[0]["name"]) != "led_system_red" || integer(leds[0]["brightness"]) != 128 || str(leds[0]["trigger"]) != "timer" {
 		t.Fatalf("unexpected LED parsed: %+v", leds[0])
+	}
+}
+
+type mockESBPRunner struct {
+	vals map[string]int
+	cmds []string
+}
+
+func (r *mockESBPRunner) Run(script string, _ time.Duration) (string, error) {
+	reCmd := regexp.MustCompile(`__ATB_(\d+)__';?.*?send_at_cmd '([^']+)'|__ATB_(\d+)__"; /usr/sbin/mobile_cli send_at_cmd '([^']+)'`)
+	var out strings.Builder
+	for _, m := range reCmd.FindAllStringSubmatch(script, -1) {
+		idx := m[1]
+		cmd := m[2]
+		if idx == "" {
+			idx = m[3]
+			cmd = m[4]
+		}
+		r.cmds = append(r.cmds, cmd)
+		out.WriteString("__ATB_" + idx + "__\n")
+		if sm := regexp.MustCompile(`AT\+ESBP=([5678]),"([^"]+)"(?:,(\d+))?`).FindStringSubmatch(cmd); sm != nil {
+			op, name, valStr := sm[1], sm[2], sm[3]
+			if op == "5" || op == "6" {
+				v, _ := strconv.Atoi(valStr)
+				r.vals[name] = v
+				out.WriteString("OK\n")
+			} else {
+				out.WriteString(fmt.Sprintf("+ESBP: %d\nOK\n", r.vals[name]))
+			}
+		} else {
+			out.WriteString("OK\n")
+		}
+		out.WriteString("__ATE_" + idx + "__\n")
+	}
+	return out.String(), nil
+}
+
+func TestRfPerfQamIncludesUl256Qam(t *testing.T) {
+	runner := &mockESBPRunner{vals: map[string]int{
+		"SBP_CHECK_DL256QAM_PLMN_TABLE":        1,
+		"SBP_DISABLE_UL_256QAM":                1,
+		"SBP_DISABLE_UL64QAM_WHEN_CA_DISABLED": 1,
+	}}
+	m := NewModem(runner)
+	m.sleep = func(time.Duration) {}
+
+	res, err := m.applyRfPerf(map[string]bool{"qam": true}, false)
+	if err != nil {
+		t.Fatalf("applyRfPerf(qam=true) error: %v", err)
+	}
+	if ok, _ := res["ok"].(bool); !ok {
+		t.Fatalf("expected ok=true, got %+v", res)
+	}
+	if runner.vals["SBP_DISABLE_UL_256QAM"] != 0 {
+		t.Fatalf("expected SBP_DISABLE_UL_256QAM=0, got %d", runner.vals["SBP_DISABLE_UL_256QAM"])
+	}
+	blocks := res["blocks"].(M)
+	qam := blocks["qam"].(M)
+	if active, _ := qam["active"].(bool); !active {
+		t.Fatalf("expected qam block active=true, got %+v", qam)
+	}
+	flags := qam["flags"].(M)
+	if _, exists := flags["SBP_DISABLE_UL_256QAM"]; !exists {
+		t.Fatalf("expected SBP_DISABLE_UL_256QAM in qam flags: %+v", flags)
+	}
+
+	resOff, err := m.applyRfPerf(map[string]bool{"qam": false}, false)
+	if err != nil {
+		t.Fatalf("applyRfPerf(qam=false) error: %v", err)
+	}
+	if ok, _ := resOff["ok"].(bool); !ok {
+		t.Fatalf("expected ok=true on revert, got %+v", resOff)
+	}
+	if runner.vals["SBP_DISABLE_UL_256QAM"] != 1 {
+		t.Fatalf("expected SBP_DISABLE_UL_256QAM=1 on revert, got %d", runner.vals["SBP_DISABLE_UL_256QAM"])
 	}
 }
 

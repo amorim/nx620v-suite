@@ -457,11 +457,12 @@ func TestParity(t *testing.T) {
 	dir := t.TempDir()
 	for i, c := range cases {
 		t.Run(fmt.Sprintf("%d_%s_%s", i, c.Svc, c.Fn), func(t *testing.T) {
-			// Casos superados na v2.0.9 (T4 removido em favor de E0-only; Starlink com snapshot exato, MIPC Fast-Path PDN e eNB ID).
+			// Casos superados após Python v1 (T4 removido em favor de E0-only; Starlink com snapshot exato, MIPC Fast-Path PDN e eNB ID;
+			// bloco qam ampliado com SBP_DISABLE_UL_256QAM).
 			if c.Svc == "starlink" ||
 				(c.Svc == "wifi" && inStr(c.Fn, "apply_160mhz_live", "read_base2_status", "get_full_state", "update_radio_tr181", "collect_wifi_diagnostic", "check_and_enforce_160mhz", "restore_stock_5g_eeprom", "update_ssid_security")) ||
-				(c.Svc == "modem" && inStr(c.Fn, "set_apn_ia", "trigger_pdn", "fast_trigger_pdn", "control_mobiledog")) {
-				t.Skipf("caso legado Python v1 superado pela v2.0.9 (%s.%s)", c.Svc, c.Fn)
+				(c.Svc == "modem" && inStr(c.Fn, "set_apn_ia", "trigger_pdn", "fast_trigger_pdn", "control_mobiledog", "get_rf_perf_profile", "apply_rf_perf_profile")) {
+				t.Skipf("caso legado Python v1 superado (%s.%s)", c.Svc, c.Fn)
 			}
 			st, err := openStore(filepath.Join(dir, fmt.Sprint(i, ".json")))
 			if err != nil {
