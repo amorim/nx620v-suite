@@ -26,11 +26,11 @@ type M = map[string]any
 // Pacotes que esta versao do painel aceita, sempre da mesma versao: o basico, com VoLTE e o ramal, e o VoWiFi, opcional.
 // Trocar a versao e os dois SHA-256 juntos.
 const (
-	pkgVersion = "0.2.0"
-	pkgTag     = "nx620v-phone-v" + pkgVersion
-	phoneSHA   = "47976549df0e295c77507aeed0771d4d009e8401badc82638d80133e15c154d0"
-	wifiSHA    = "859482284c3535aea68dfbd9ce60f86d41d2f3260ad0c3667b03aa05868d330f"
-	SourceURL  = "https://github.com/diogosilvan/mdd-sim-gateway"
+	pkgVersion = "0.2.1"
+	pkgTag     = "v" + pkgVersion
+	phoneSHA   = "884ea498b0ac6cb30fd7e9bd6e24154f40a05a94d65480ab44d17d97dcf3b0de"
+	wifiSHA    = "7cc30e3fb42550279453f2120ffffe228d36f9d793b6bca931fe736a8928037b"
+	SourceURL  = "https://github.com/diogosilvan/nx620v-phone"
 )
 
 const (
