@@ -28,6 +28,12 @@ func (s *Service) imsTick(ctx context.Context) {
 	s.mu.Lock()
 	c, phase, token, held := s.cfg, s.phase, s.token, s.held > 0
 	s.mu.Unlock()
+	if c.IMSVolte && !s.volte && ctx.Err() == nil && !held { // o painel morreu com a linha por VoLTE ligada
+		s.volteOff()
+	}
+	if c.mode() == viaVolte { // a opcao so vale para o VoWiFi
+		c.IMSOff = false
+	}
 	if !c.IMSOff && !c.IMSSaved || ctx.Err() != nil || held {
 		return
 	}
@@ -93,6 +99,64 @@ func (s *Service) imsRestore() {
 	s.imsChecked = false
 	s.j.add("ims", "ok", "VoLTE do modem religado.", "Modem VoLTE turned back on.", "")
 	s.d.Changed()
+}
+
+// volteBegin prepara o IMS para a linha por VoLTE e anota se ele estava desligado, antes de o programa liga-lo.
+func (s *Service) volteBegin() error {
+	s.imsMu.Lock()
+	defer s.imsMu.Unlock()
+	s.mu.Lock()
+	saved := s.cfg.IMSSaved
+	s.mu.Unlock()
+	if saved {
+		s.imsRestore()
+	}
+	on, err := s.d.IMS()
+	if err != nil {
+		return fault("volte_switch_unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.cfg; !on && !c.IMSVolte {
+		c.IMSVolte = true
+		if err := s.save(c); err != nil {
+			return err
+		}
+	}
+	s.volte = true
+	return nil
+}
+
+// volteEnd confere que o IMS voltou ao que era, mesmo que o programa tenha morrido no meio.
+func (s *Service) volteEnd() {
+	s.imsMu.Lock()
+	defer s.imsMu.Unlock()
+	s.volte = false
+	s.mu.Lock()
+	pending := s.cfg.IMSVolte
+	s.mu.Unlock()
+	if pending {
+		s.volteOff()
+	}
+}
+
+func (s *Service) volteOff() {
+	on, err := s.d.IMS()
+	if err == nil && on {
+		err = s.d.SetIMS(false)
+	}
+	if err != nil { // a marca fica: imsTick tenta de novo
+		log.Print("vowifi: desligar o VoLTE do modem: ", err)
+		s.j.add("ims", "error", "Não consegui desligar o VoLTE do modem. Vou tentar de novo.", "Could not turn off the modem's VoLTE. Will try again.", "")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.cfg
+	c.IMSVolte = false
+	if err := s.save(c); err != nil {
+		log.Print("vowifi: ", err)
+	}
 }
 
 // imsClose devolve o VoLTE quando o painel sai: sem ele, ninguem mais o religaria.

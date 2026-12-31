@@ -203,7 +203,7 @@ func stop() error {
 	if err != nil {
 		return err
 	}
-	for range 80 { // a linha VoWiFi da baixa na operadora antes de sair
+	for range 160 { // a linha da baixa na operadora, e a por VoLTE desliga o IMS, antes de sair
 		if f, free := lockFile(lockPath); free {
 			f.Close()
 			fmt.Println("encerrado")

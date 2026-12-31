@@ -22,7 +22,7 @@ const maxPackage = 40 << 20
 
 // Tudo o que o pacote pode trazer, com o tamanho maximo de cada arquivo. O resto e recusado.
 var allowed = map[string]int64{
-	engineBin: 48 << 20, bridgeBin: 24 << 20, phoneBin: 24 << 20,
+	engineBin: 48 << 20, bridgeBin: 24 << 20, phoneBin: 24 << 20, volteBin: 24 << 20,
 	"SOURCE.txt": 1 << 20, "NOTICE.txt": 1 << 20, "LICENSE-AGPL-3.0.txt": 1 << 20, "LICENSE-GPL-3.0.txt": 1 << 20, "THIRD_PARTY_LICENSES.txt": 4 << 20,
 }
 
@@ -178,7 +178,7 @@ func extract(pkg, dir string) error {
 		}
 		seen[h.Name] = true
 		perm := os.FileMode(0o600)
-		if h.Name == engineBin || h.Name == bridgeBin || h.Name == phoneBin {
+		if h.Name == engineBin || h.Name == bridgeBin || h.Name == phoneBin || h.Name == volteBin {
 			perm = 0o700
 		}
 		out, err := os.OpenFile(filepath.Join(dir, h.Name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
@@ -223,7 +223,7 @@ func (s *Service) Remove(ctx context.Context, lang string, purge bool) (M, error
 		return nil, err
 	}
 	if purge {
-		for _, n := range []string{"sms.jsonl", "sent.jsonl"} {
+		for _, n := range []string{"sms.jsonl", "sent.jsonl", "delivery.jsonl"} {
 			if err := os.Remove(filepath.Join(s.dir, n)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return nil, err
 			}

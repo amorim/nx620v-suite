@@ -158,6 +158,10 @@ func (j *journal) program(name, line string) {
 		add("line", "info", "A linha deu baixa na operadora.", "The line signed off from the carrier.")
 	case strings.HasPrefix(l, "line stopped, failed=true"):
 		add("line", "warn", "A baixa na operadora não foi confirmada.", "The carrier did not confirm the sign-off.")
+	case l == "volte: registered=false":
+		add("line", "warn", "O modem perdeu o registro no VoLTE.", "The modem lost its VoLTE registration.")
+	case l == "volte: registered=true":
+		add("line", "ok", "O modem voltou ao VoLTE.", "The modem is back on VoLTE.")
 	case l == "incoming call: the caller gave up":
 		add("call", "warn", "Quem ligou desistiu antes de alguém atender.", "The caller gave up before anyone answered.")
 	case strings.HasPrefix(l, "call refused"):
@@ -168,6 +172,10 @@ func (j *journal) program(name, line string) {
 		add("sim", "warn", "O chip não completou a autenticação.", "The SIM did not complete the authentication.")
 	case l == "SMS stored":
 		add("sms", "ok", "SMS recebido e guardado.", "SMS received and stored.")
+	case l == "SMS delivered":
+		add("sms", "ok", "A operadora confirmou a entrega de um SMS.", "The carrier confirmed the delivery of an SMS.")
+	case strings.HasPrefix(l, "SMS not delivered"):
+		add("sms", "error", "A operadora não entregou um SMS enviado por VoWiFi.", "The carrier did not deliver an SMS sent over VoWiFi.")
 	case reSMSFail.MatchString(l):
 		add("sms", "error", "Não consegui guardar um SMS. O componente tenta de novo.", "Could not store an SMS. The component will try again.")
 	case strings.HasPrefix(l, "extension ready"):

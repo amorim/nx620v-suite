@@ -182,13 +182,28 @@ func (s *Service) blocked(ctx context.Context, id identity, known bool) {
 // Hold da baixa na linha antes de uma troca de perfil. Chame a funcao devolvida quando a troca terminar.
 func (s *Service) Hold(iccid string) func() {
 	s.mu.Lock()
-	if s.stop == nil || related(s.sim.iccid, iccid) {
-		s.mu.Unlock()
+	same := s.stop == nil || related(s.sim.iccid, iccid)
+	s.mu.Unlock()
+	if same {
 		return s.Restart
+	}
+	return s.pause("Troca de eSIM: dando baixa na linha antes.", "eSIM switch: signing the line off first.")
+}
+
+// HoldNetwork da baixa antes de uma mudanca que derruba a internet. Sem linha ligada, nao faz nada.
+func (s *Service) HoldNetwork() func() {
+	return s.pause("Mudança de rede: dando baixa na linha antes.", "Network change: signing the line off first.")
+}
+
+func (s *Service) pause(pt, en string) func() {
+	s.mu.Lock()
+	if s.stop == nil && s.held == 0 {
+		s.mu.Unlock()
+		return func() {}
 	}
 	s.held++
 	s.mu.Unlock()
-	s.j.add("sim", "info", "Troca de eSIM: dando baixa na linha antes.", "eSIM switch: signing the line off first.", "")
+	s.j.add("line", "info", pt, en, "")
 	s.stopAndWait()
 	return func() {
 		s.mu.Lock()

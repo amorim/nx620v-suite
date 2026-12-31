@@ -27,6 +27,7 @@ type smsItem struct {
 	Text        string   `json:"text"`
 	Time        string   `json:"time"` // hora do roteador
 	Unconfirmed bool     `json:"unconfirmed,omitempty"`
+	Delivery    string   `json:"delivery,omitempty"` // delivered ou failed, dito pela operadora
 	at          time.Time
 }
 
@@ -115,7 +116,7 @@ func (s *Server) smsBox(box int, wifiAllowed bool) (M, error) {
 		}
 		zone := telegram.RouterZone()
 		for _, m := range l {
-			it := smsItem{IDs: []string{"v:" + str(m["id"])}, Via: []string{"vowifi"}, Peer: str(m["from"]), Text: str(m["text"]), Unconfirmed: m["unconfirmed"] == true}
+			it := smsItem{IDs: []string{"v:" + str(m["id"])}, Via: []string{"vowifi"}, Peer: str(m["from"]), Text: str(m["text"]), Unconfirmed: m["unconfirmed"] == true, Delivery: str(m["delivery"])}
 			if t, e := time.Parse(time.RFC3339Nano, str(m["at"])); e == nil {
 				if zone != nil {
 					t = t.In(zone)
@@ -153,9 +154,9 @@ func (s *Server) sendSMS(ctx context.Context, via, number, text, lang string, wi
 		case via == "vowifi" && !ready:
 			return nil, badRequest(t("A linha de VoWiFi não está pronta para SMS. Nada foi enviado.", "The VoWiFi line is not ready for SMS. Nothing was sent."))
 		case wifiAllowed && ok && ready && (trusted || via == "vowifi"):
-			err := s.vw.SendSMS(ctx, to, text)
+			state, err := s.vw.SendSMS(ctx, to, text)
 			if err == nil {
-				return M{"via": "vowifi", "state": "sent"}, nil
+				return M{"via": "vowifi", "state": state}, nil
 			}
 			if !errors.Is(err, vowifi.ErrSMSUnavailable) {
 				return M{"via": "vowifi", "state": "unknown"}, nil
@@ -182,5 +183,37 @@ func (s *Server) sendSMS(ctx context.Context, via, number, text, lang string, wi
 			state = map[bool]string{true: "sent", false: "failed"}[r[1] == "0"]
 		}
 	}
+	if state == "sent" {
+		state = s.modem.smsResult(ctx)
+	}
 	return M{"via": "modem", "state": state, "note": note, "raw": raw}, nil
 }
+
+var reSMSCause = regexp.MustCompile(`"cause"\s*:\s*(\d+)`)
+
+// smsResult pergunta ao modem se o SMS que ele aceitou saiu mesmo. O firmware nao documenta os codigos: 0 e sucesso, e
+// um codigo com causa e falha. O resto fica como nao confirmado.
+func (m *Modem) smsResult(ctx context.Context) string {
+	for i := 0; i < 5; i++ {
+		select {
+		case <-ctx.Done():
+			return "unknown"
+		case <-time.After(smsPause):
+		}
+		raw, err := m.run("/usr/sbin/mobile_cli get_result 2>&1", 10)
+		_, body, ok := strings.Cut(raw, "response:")
+		r := reSMSResult.FindStringSubmatch(body)
+		if err != nil || !ok || r == nil {
+			continue
+		}
+		if r[1] == "0" {
+			return "sent"
+		}
+		if c := reSMSCause.FindStringSubmatch(body); c != nil && c[1] != "0" {
+			return "failed"
+		}
+	}
+	return "unknown"
+}
+
+var smsPause = 2 * time.Second

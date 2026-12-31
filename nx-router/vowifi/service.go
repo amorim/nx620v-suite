@@ -38,6 +38,13 @@ const (
 	engineBin   = "mdd-vowifi"
 	bridgeBin   = "mdd-aka-at"
 	phoneBin    = "mdd-sip"
+	volteBin    = "mdd-volte" // no lugar do motor e da ponte, usa as chamadas do proprio modem
+)
+
+// Por onde a linha sai. Nunca os dois juntos: a operadora dividiria as chamadas entre eles.
+const (
+	viaWifi  = "vowifi"
+	viaVolte = "volte"
 )
 
 // UserError e um erro que o usuario pode resolver, ja no idioma dele.
@@ -60,6 +67,8 @@ type Config struct {
 	AreaCode string              `json:"area_code"`
 	Port     int                 `json:"port,omitempty"`             // 0: a porta padrao
 	MaxCall  int                 `json:"max_call_minutes,omitempty"` // 0: 120 minutos
+	Mode     string              `json:"mode,omitempty"`             // vazio: VoWiFi
+	IMSVolte bool                `json:"ims_volte,omitempty"`        // a linha por VoLTE ligou o IMS e o painel precisa desligar
 	IMSOff   bool                `json:"ims_off,omitempty"`          // desligar o VoLTE do modem enquanto a linha estiver registrada
 	IMSSaved bool                `json:"ims_saved,omitempty"`        // o painel desligou o VoLTE e precisa devolver
 	Profiles map[string]approval `json:"profiles,omitempty"`
@@ -71,6 +80,13 @@ func (c Config) port() int {
 		return defaultPort
 	}
 	return c.Port
+}
+
+func (c Config) mode() string {
+	if c.Mode == viaVolte {
+		return viaVolte
+	}
+	return viaWifi
 }
 
 func (c Config) maxCall() int {
@@ -89,9 +105,9 @@ type Deps struct {
 	Changed func()
 }
 
-type timing struct{ ready, poll, sim, noSIM, sms, quick, net, retry, retryMax, stopPhone, stop, ims, imsGrace time.Duration }
+type timing struct{ ready, poll, sim, noSIM, sms, report, quick, net, retry, retryMax, stopPhone, stop, stopVolte, ims, imsGrace time.Duration }
 
-var normal = timing{ready: 10 * time.Second, poll: 2 * time.Second, sim: 30 * time.Second, noSIM: time.Minute, sms: 90 * time.Second, quick: 5 * time.Second, net: time.Minute, ims: 5 * time.Second, imsGrace: 10 * time.Minute, retry: time.Minute, retryMax: 30 * time.Minute, stopPhone: 5 * time.Second, stop: 2 * time.Second}
+var normal = timing{ready: 10 * time.Second, poll: 2 * time.Second, sim: 30 * time.Second, noSIM: time.Minute, sms: 90 * time.Second, report: 8 * time.Second, quick: 5 * time.Second, net: time.Minute, ims: 5 * time.Second, imsGrace: 10 * time.Minute, retry: time.Minute, retryMax: 30 * time.Minute, stopPhone: 5 * time.Second, stop: 2 * time.Second, stopVolte: 15 * time.Second}
 
 type Service struct {
 	mu                sync.Mutex
@@ -113,6 +129,7 @@ type Service struct {
 	lookup            func(ctx context.Context, host string) (bool, error)
 	imsMu             sync.Mutex // protege os dois campos abaixo e as mudancas no modem
 	imsChecked        bool
+	volte             bool // ha uma sessao por VoLTE usando o IMS
 	smsDoubt          bool // o ultimo SMS desta sessao ficou sem confirmacao
 	sentMu            sync.Mutex
 	lastReg           time.Time
@@ -172,6 +189,12 @@ func writeFile(path string, b []byte, perm os.FileMode) error {
 }
 
 func (s *Service) bin(name string) string { return filepath.Join(s.dir, "bin", name) }
+
+// volteReady: pacotes antigos nao trazem o programa de VoLTE.
+func (s *Service) volteReady() bool {
+	st, err := os.Stat(s.bin(volteBin))
+	return err == nil && st.Mode().IsRegular()
+}
 
 func (s *Service) installed() string {
 	b, _ := os.ReadFile(filepath.Join(s.dir, "bin", "VERSION"))
@@ -245,7 +268,7 @@ func (s *Service) Status(ctx context.Context, lang string) M {
 	c, phase, fault, token, running := s.cfg, s.phase, s.fault, s.token, s.stop != nil
 	since, network, pids := s.since, s.network, s.pids
 	o := M{"installed": s.installed(), "available": s.ver, "installing": s.installing, "got": s.got, "total": s.total, "install_error": s.installErr,
-		"enabled": c.Enabled, "area_code": c.AreaCode, "user": c.User, "port": c.port(), "max_call_minutes": c.maxCall(), "ims_off": c.IMSOff, "ims_changed": c.IMSSaved, "source_url": SourceURL + "/tree/nx620v-vowifi-v" + s.ver}
+		"enabled": c.Enabled, "area_code": c.AreaCode, "user": c.User, "port": c.port(), "max_call_minutes": c.maxCall(), "mode": c.mode(), "volte_ready": s.volteReady(), "ims_off": c.IMSOff, "ims_changed": c.IMSSaved, "source_url": SourceURL + "/tree/nx620v-vowifi-v" + s.ver}
 	o["profile"], o["profiles"] = s.profilesLocked()
 	s.mu.Unlock()
 	line := M{"state": "off", "code": fault, "voice": false, "sms": false, "in_call": false, "expires_at": nil}
@@ -303,6 +326,7 @@ type Options struct {
 	Port        *int    `json:"port"`
 	MaxCall     *int    `json:"max_call_minutes"`
 	IMSOff      *bool   `json:"ims_off"`
+	Mode        *string `json:"mode"`
 }
 
 var (
@@ -331,7 +355,12 @@ func (q Options) apply(lang string, c *Config) error {
 	if q.MaxCall != nil {
 		c.MaxCall = *q.MaxCall
 	}
+	if q.Mode != nil {
+		c.Mode = *q.Mode
+	}
 	switch {
+	case q.Mode != nil && *q.Mode != viaWifi && *q.Mode != viaVolte:
+		return UserError(tr(lang, "Escolha VoWiFi ou VoLTE.", "Choose VoWiFi or VoLTE."))
 	case !reArea.MatchString(c.AreaCode):
 		return UserError(tr(lang, "O DDD deve ter dois dígitos, sem zero.", "The area code must have two digits, without zeros."))
 	case !reUser.MatchString(c.User):
@@ -355,6 +384,10 @@ func (s *Service) Configure(ctx context.Context, lang string, q Options) (M, err
 		s.mu.Unlock()
 		return nil, err
 	}
+	if q.Mode != nil && c.mode() == viaVolte && !s.volteReady() {
+		s.mu.Unlock()
+		return nil, UserError(tr(lang, "O componente instalado não traz o VoLTE. Atualize-o antes.", "The installed component does not include VoLTE. Update it first."))
+	}
 	if q.Enabled != nil {
 		if c.Enabled = *q.Enabled; c.Enabled && s.installed() == "" {
 			s.mu.Unlock()
@@ -365,7 +398,7 @@ func (s *Service) Configure(ctx context.Context, lang string, q Options) (M, err
 		c.Password = newPassword()
 	}
 	line := func(c Config) [3]any {
-		return [3]any{c.User + "\n" + c.Password + "\n" + c.AreaCode, c.port(), c.maxCall()}
+		return [3]any{c.User + "\n" + c.Password + "\n" + c.AreaCode + "\n" + c.mode(), c.port(), c.maxCall()}
 	}
 	changed := line(c) != line(s.cfg) // o que so vale depois de reiniciar a linha
 	if err := s.save(c); err != nil {
@@ -489,13 +522,20 @@ func explain(lang string, state, code any) string {
 	case "profile_new":
 		return tr(lang, "Este perfil ainda não foi autorizado. A linha fica parada até você decidir.", "This profile has not been allowed yet. The line stays off until you decide.")
 	case "profile_denied":
-		return tr(lang, "Você não autorizou o VoWiFi neste perfil. A linha está parada.", "You did not allow VoWiFi on this profile. The line is off.")
+		return tr(lang, "Você não autorizou este perfil. A linha está parada.", "You did not allow this profile. The line is off.")
 	case "no_internet":
 		return tr(lang, "Sem internet no momento. O painel tenta de novo sozinho.", "No internet right now. The panel will try again by itself.")
 	case "no_server":
 		return tr(lang, "Não encontrei um servidor de VoWiFi para a operadora deste perfil.", "Could not find a VoWiFi server for this profile's carrier.")
 	case "no_lan":
 		return tr(lang, "Não encontrei o endereço do roteador na rede de casa.", "Could not find the router's address on the home network.")
+	case "volte_not_registered":
+		return tr(lang, "O modem não se registrou no VoLTE. Confira o sinal; a operadora também pode não aceitar este aparelho. O painel tenta de novo.",
+			"The modem did not register for VoLTE. Check the signal; the carrier may also not accept this device. The panel tries again.")
+	case "volte_switch_unavailable", "volte_switch_failed", "voice_path_unavailable":
+		return tr(lang, "O firmware não ligou o VoLTE ou a voz do modem. O painel tenta de novo.", "The firmware did not turn on VoLTE or the modem's voice. The panel tries again.")
+	case "volte_missing":
+		return tr(lang, "O componente instalado não traz o VoLTE. Atualize-o ou volte para o VoWiFi.", "The installed component does not include VoLTE. Update it or go back to VoWiFi.")
 	case "component_stopped", "component_not_ready":
 		return tr(lang, "Um programa do componente parou. O painel tenta de novo sozinho.", "A component program stopped. The panel will try again by itself.")
 	}

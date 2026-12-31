@@ -2,9 +2,11 @@ package vowifi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -49,14 +51,59 @@ func (s *Service) SMS(sent bool, limit int) ([]M, error) {
 		return nil, err
 	}
 	out := []M{}
+	reports := map[string]M{}
+	if sent {
+		reports = s.reports()
+	}
 	lines := strings.Split(string(b), "\n")
 	for i := len(lines) - 1; i >= 0 && len(out) < limit; i-- {
 		var m M
 		if json.Unmarshal([]byte(lines[i]), &m) == nil {
-			out = append(out, M{"id": m["id"], "at": m["at"], "from": m["from"], "text": m["text"], "unconfirmed": m["unconfirmed"] == true})
+			out = append(out, M{"id": m["id"], "at": m["at"], "from": m["from"], "text": m["text"], "unconfirmed": m["unconfirmed"] == true, "delivery": reports[fmt.Sprint("m-", m["id"])]["state"]})
 		}
 	}
 	return out, nil
+}
+
+// reports le o que a operadora disse depois sobre cada SMS enviado: delivered ou failed. Uma falha em qualquer
+// parte de uma mensagem longa vale para ela toda.
+func (s *Service) reports() map[string]M {
+	out := map[string]M{}
+	b, err := os.ReadFile(filepath.Join(s.dir, "delivery.jsonl"))
+	if err != nil {
+		return out
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		var m M
+		if json.Unmarshal([]byte(l), &m) != nil || m["state"] != "delivered" && m["state"] != "failed" {
+			continue
+		}
+		if id := fmt.Sprint(m["message"]); out[id]["state"] != "failed" {
+			out[id] = m
+		}
+	}
+	return out
+}
+
+// lastSMSFailed: a operadora recusou o ultimo SMS; o automatico nao insiste nesse caminho.
+func (s *Service) lastSMSFailed() bool {
+	l, err := s.SMS(true, 1)
+	return err == nil && len(l) == 1 && l[0]["delivery"] == "failed"
+}
+
+// waitReport espera um pouco pelo resultado, que costuma chegar em 2 segundos.
+func (s *Service) waitReport(ctx context.Context, id string) string {
+	for end := time.Now().Add(s.t.report); time.Now().Before(end); {
+		if v, _ := s.reports()["m-"+id]["state"].(string); v != "" {
+			return v
+		}
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-time.After(s.t.report / 20):
+		}
+	}
+	return ""
 }
 
 // SMSNumber aceita so celulares brasileiros; numeros curtos e do exterior ficam com o modem.
@@ -92,13 +139,14 @@ func (s *Service) SMSReady(ctx context.Context) (ready, trusted bool) {
 		return false, false
 	}
 	e, err := s.engine(ctx, token)
-	return err == nil && e.Runtime.Condition == "running" && e.Messaging.Available, !doubt
+	return err == nil && e.Runtime.Condition == "running" && e.Messaging.Available, !doubt && !s.lastSMSFailed()
 }
 
-// SendSMS envia uma vez, sem repetir. to vem de SMSNumber.
-func (s *Service) SendSMS(ctx context.Context, to, text string) error {
+// SendSMS envia uma vez, sem repetir. to vem de SMSNumber. Devolve delivered, failed ou sent, que quer dizer aceito
+// pela operadora e ainda sem o aviso de entrega.
+func (s *Service) SendSMS(ctx context.Context, to, text string) (string, error) {
 	if ready, _ := s.SMSReady(ctx); !ready {
-		return ErrSMSUnavailable
+		return "", ErrSMSUnavailable
 	}
 	s.mu.Lock()
 	token := s.token
@@ -107,13 +155,13 @@ func (s *Service) SendSMS(ctx context.Context, to, text string) error {
 	body, _ := json.Marshal(M{"operation_id": "sms-" + id, "message_id": "m-" + id, "recipient": to, "body": text})
 	r, err := http.NewRequestWithContext(ctx, "POST", "http://"+engineAddr+"/v1/messages/send", bytes.NewReader(body))
 	if err != nil {
-		return err
+		return "", err
 	}
 	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("Content-Type", "application/json")
 	err = s.postSMS(r)
 	if errors.Is(err, ErrSMSUnavailable) {
-		return err
+		return "", err
 	}
 	unknown := err != nil
 	s.mu.Lock()
@@ -126,10 +174,10 @@ func (s *Service) SendSMS(ctx context.Context, to, text string) error {
 	}
 	if unknown {
 		s.j.add("sms", "warn", "SMS enviado sem confirmação da operadora.", "SMS sent without the carrier's confirmation.", "")
-	} else {
-		s.j.add("sms", "ok", "SMS aceito pela operadora.", "SMS accepted by the carrier.", "")
+		return "", err
 	}
-	return err
+	s.j.add("sms", "info", "SMS aceito pela operadora. Falta o aviso de entrega.", "SMS accepted by the carrier. Delivery not confirmed yet.", "")
+	return cmp.Or(s.waitReport(ctx, id), "sent"), nil
 }
 
 func (s *Service) postSMS(r *http.Request) error {

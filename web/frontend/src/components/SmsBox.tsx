@@ -26,6 +26,7 @@ interface Message {
   text: string;
   time: string;
   unconfirmed?: boolean;
+  delivery?: 'delivered' | 'failed';
 }
 
 interface Inbox {
@@ -36,9 +37,13 @@ interface Inbox {
 
 interface Sent {
   via: Via;
-  state: 'sent' | 'failed' | 'unknown';
+  state: 'sent' | 'delivered' | 'failed' | 'unknown';
   note?: 'unavailable' | 'doubt' | '';
 }
+
+// Over VoWiFi, "sent" only means that the carrier took the message.
+const severity = (r: Sent) =>
+  r.state === 'failed' ? 'error' : r.state === 'unknown' ? 'warning' : r.via === 'vowifi' && r.state === 'sent' ? 'info' : 'success';
 
 // SmsBox joins the modem and VoWiFi messages. Without VoWiFi it is the plain modem box.
 export const SmsBox: React.FC = () => {
@@ -91,7 +96,7 @@ export const SmsBox: React.FC = () => {
         body: JSON.stringify({ number: number.trim(), text: text.trim(), via: by }),
       });
       setResult(r);
-      if (r.state === 'sent') setText('');
+      if (r.state === 'sent' || r.state === 'delivered') setText('');
       if (inbox?.box === 1) void read(1);
     } catch (e) {
       notify((e as Error).message, 'error');
@@ -133,11 +138,11 @@ export const SmsBox: React.FC = () => {
       )}
 
       {result && (
-        <Alert severity={result.state === 'sent' ? 'success' : result.state === 'failed' ? 'error' : 'warning'} onClose={() => setResult(null)}>
+        <Alert severity={severity(result)} onClose={() => setResult(null)}>
           {t(`sms.${result.via}_${result.state}`)} {result.note && t(`sms.note_${result.note}`)}
-          {result.via === 'vowifi' && result.state === 'unknown' && (
+          {result.via === 'vowifi' && (result.state === 'unknown' || result.state === 'failed') && (
             <Box sx={{ mt: 1 }}>
-              <Button size="small" color="inherit" variant="outlined" disabled={busy} onClick={() => setResend(true)}>
+              <Button size="small" color="inherit" variant="outlined" disabled={busy} onClick={() => (result.state === 'failed' ? void send('modem') : setResend(true))}>
                 {t('sms.resend')}
               </Button>
             </Box>
@@ -175,6 +180,9 @@ export const SmsBox: React.FC = () => {
                     <Chip key={v} size="small" variant="outlined" color={v === 'vowifi' ? 'info' : 'default'} label={name(v)} />
                   ))}
                   {m.unconfirmed && <Chip size="small" color="warning" variant="outlined" label={t('sms.unconfirmed')} />}
+                  {m.delivery && (
+                    <Chip size="small" color={m.delivery === 'failed' ? 'error' : 'success'} variant="outlined" label={t(`sms.${m.delivery}`)} />
+                  )}
                 </Stack>
                 <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                   {m.text}

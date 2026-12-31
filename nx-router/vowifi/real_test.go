@@ -2,6 +2,7 @@ package vowifi
 
 import (
 	"bytes"
+	"encoding/json"
 	"log"
 	"os"
 	"os/exec"
@@ -55,4 +56,20 @@ func TestRealPrograms(t *testing.T) {
 		}
 	}
 	t.Log(seen, out.String())
+}
+
+// O programa de VoLTE so roda no roteador. Aqui ele tem de aceitar a configuracao antes de dizer isso.
+func TestRealVolteConfig(t *testing.T) {
+	p, _ := filepath.Glob(filepath.Join(os.Getenv("NX_VOWIFI_BIN"), volteBin+"*"))
+	if os.Getenv("NX_VOWIFI_BIN") == "" || len(p) == 0 {
+		t.Skip("NX_VOWIFI_BIN nao definida")
+	}
+	conf := filepath.Join(t.TempDir(), "c.json")
+	b, _ := json.Marshal(M{"listen": engineAddr, "token": newToken()})
+	if err := os.WriteFile(conf, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := exec.Command(p[0], conf).CombinedOutput(); !strings.Contains(string(out), "runs on the router only") {
+		t.Fatal(string(out))
+	}
 }

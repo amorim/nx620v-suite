@@ -97,7 +97,19 @@ func TestHoldSignsOffBeforeTheSwitch(t *testing.T) {
 	wait(t, "linha registrada", func() bool { return state(t, s) == "registered" })
 	s.Hold("8901112345678901234")() // o mesmo perfil nao derruba nada antes da hora
 	wait(t, "linha registrada", func() bool { return state(t, s) == "registered" })
-	back := s.Hold("8901112345678901245")
+	back := s.HoldNetwork()
+	if state(t, s) != "off" {
+		t.Fatal("a linha continuou ligada na mudanca de rede")
+	}
+	nested := s.HoldNetwork()
+	back()
+	if state(t, s) != "off" {
+		t.Fatal("voltou com outra mudanca em andamento")
+	}
+	nested()
+	wait(t, "linha de volta depois da rede", func() bool { return state(t, s) == "registered" })
+
+	back = s.Hold("8901112345678901245")
 	if _, err := os.Stat(s.run); err == nil || state(t, s) != "off" {
 		t.Fatal("a linha nao saiu antes da troca")
 	}

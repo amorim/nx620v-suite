@@ -13,8 +13,11 @@ import {
   DialogContent,
   DialogTitle,
   FormControlLabel,
+  FormLabel,
   LinearProgress,
   Link,
+  Radio,
+  RadioGroup,
   Stack,
   Switch,
   Tab,
@@ -34,6 +37,8 @@ import { useApp } from '../context/AppContext';
 import { HelpLabel } from '../components/HelpTip';
 
 type LineState = 'off' | 'starting' | 'registering' | 'registered' | 'recovering' | 'failed' | 'blocked';
+
+type Mode = 'vowifi' | 'volte';
 
 interface Profile {
   id: string;
@@ -56,6 +61,8 @@ const carrier = (network: string) => (CARRIERS[network] ? `${CARRIERS[network]} 
 interface VwStatus {
   profile: Profile | null;
   profiles: Profile[];
+  mode: Mode;
+  volte_ready: boolean;
   ims_off: boolean;
   ims_changed: boolean;
   installed: string;
@@ -158,7 +165,7 @@ export const VowifiPage: React.FC = () => {
   const [technical, setTechnical] = useState(false);
   const [account, setAccount] = useState<Account | null>(null);
   const [license, setLicense] = useState('');
-  const [dialog, setDialog] = useState<'remove' | 'password' | 'ims' | null>(null);
+  const [dialog, setDialog] = useState<'remove' | 'password' | 'ims' | 'mode' | null>(null);
   const [purge, setPurge] = useState(false);
 
   const load = useCallback(async () => {
@@ -285,6 +292,8 @@ export const VowifiPage: React.FC = () => {
   if (!status) return null;
 
   const line = status.line;
+  const volte = status.mode === 'volte';
+  const other: Mode = volte ? 'vowifi' : 'volte';
   const installed = !!status.installed;
   const canUpdate = installed && status.installed !== status.available;
   const approve = (id: string, allow: boolean | null, done: string) => void run('/api/vowifi/profile', 'POST', { id, allow }, done);
@@ -328,6 +337,28 @@ export const VowifiPage: React.FC = () => {
                   }
                   label={<HelpLabel label={t('vw.enabled')} tip={t('tips.vwEnabled')} />}
                 />
+                <Box>
+                  <FormLabel id="vw-mode">{t('vw.mode')}</FormLabel>
+                  <RadioGroup aria-labelledby="vw-mode" value={status.mode} onChange={() => setDialog('mode')}>
+                    {(['vowifi', 'volte'] as const).map((m) => (
+                      <FormControlLabel
+                        key={m}
+                        value={m}
+                        sx={{ alignItems: 'flex-start', mt: 0.5 }}
+                        disabled={busy || installing || (m === 'volte' && !status.volte_ready && !volte)}
+                        control={<Radio size="small" sx={{ py: 0.25 }} />}
+                        label={
+                          <>
+                            <Typography variant="body2">{t(`vw.modes.${m}`)}</Typography>
+                            <Typography variant="caption" color="text.secondary">
+                              {t(m === 'volte' && !status.volte_ready ? 'vw.volteMissing' : `vw.modeHint.${m}`)}
+                            </Typography>
+                          </>
+                        }
+                      />
+                    ))}
+                  </RadioGroup>
+                </Box>
                 {profile && (
                   <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
                     <Typography variant="body2">
@@ -343,7 +374,7 @@ export const VowifiPage: React.FC = () => {
                 )}
                 {profile && profile.state !== 'allowed' && (
                   <Alert severity="warning">
-                    {t(profile.state === 'new' ? 'vw.askProfile' : 'vw.deniedProfile')} {t(`vw.server_${profile.server ?? 'unknown'}`)}
+                    {t(profile.state === 'new' ? 'vw.askProfile' : 'vw.deniedProfile')} {!volte && t(`vw.server_${profile.server ?? 'unknown'}`)}
                     <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
                       <Button size="small" variant="contained" disabled={busy} onClick={() => approve(profile.id, true, t('vw.allowed'))}>
                         {t('vw.allow')}
@@ -363,7 +394,12 @@ export const VowifiPage: React.FC = () => {
                 {line.state !== 'off' && line.state !== 'blocked' && (
                   <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
                     <Chip size="small" variant="outlined" color={line.voice ? 'success' : 'default'} label={line.voice ? t('vw.voiceOk') : t('vw.voiceNo')} />
-                    <Chip size="small" variant="outlined" color={line.sms ? 'success' : 'default'} label={line.sms ? t('vw.smsOk') : t('vw.smsNo')} />
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      color={line.sms ? 'success' : 'default'}
+                      label={t(line.sms ? 'vw.smsOk' : volte ? 'vw.smsModem' : 'vw.smsNo')}
+                    />
                     {line.in_call && <Chip size="small" color="primary" label={t('vw.inCall')} />}
                     {line.expires_at && (
                       <Chip
@@ -383,7 +419,7 @@ export const VowifiPage: React.FC = () => {
                       [
                         ['onFor', span(now - info.since)],
                         ['network', carrier(info.network)],
-                        ['lastSignal', info.alive_at ? t('vw.ago', { time: span(now - info.alive_at) }) : '--'],
+                        ...(volte ? [] : [['lastSignal', info.alive_at ? t('vw.ago', { time: span(now - info.alive_at) }) : '--'] as const]),
                         ['phones', phones.length ? phones.map((p) => p.ip).join(', ') : t('vw.none')],
                         ['callCount', String(calls.length)],
                         ['restarts', String(status.restarts)],
@@ -530,7 +566,7 @@ export const VowifiPage: React.FC = () => {
                   />
                 ))}
               </Box>
-              <Box>
+              <Box sx={volte ? { display: 'none' } : undefined}>
                 <FormControlLabel
                   control={
                     <Switch
@@ -709,6 +745,22 @@ export const VowifiPage: React.FC = () => {
             }}
           >
             {t('vw.newPassword')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={dialog === 'mode'} onClose={() => setDialog(null)}>
+        <DialogTitle>{t(`vw.modeTitle.${other}`)}</DialogTitle>
+        <DialogContent>{t(`vw.modeConfirm.${other}`)}</DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDialog(null)}>{t('vw.cancel')}</Button>
+          <Button
+            onClick={() => {
+              setDialog(null);
+              void run('/api/vowifi/config', 'POST', { mode: other }, t('vw.saved'));
+            }}
+          >
+            {t('vw.change')}
           </Button>
         </DialogActions>
       </Dialog>

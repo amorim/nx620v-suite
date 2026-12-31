@@ -2,10 +2,12 @@ package vowifi
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSMSNumber(t *testing.T) {
@@ -24,7 +26,7 @@ func TestSendSMS(t *testing.T) {
 	s, _ := started(t)
 	s.cfg.Profiles = map[string]approval{"8901112345678901234": {Allow: true}}
 	const to = "+5511999990000"
-	if err := s.SendSMS(t.Context(), to, "oi"); !errors.Is(err, ErrSMSUnavailable) {
+	if _, err := s.SendSMS(t.Context(), to, "oi"); !errors.Is(err, ErrSMSUnavailable) {
 		t.Fatal("linha desligada: ", err)
 	}
 	if _, err := s.Configure(t.Context(), "pt", on(true)); err != nil {
@@ -39,7 +41,7 @@ func TestSendSMS(t *testing.T) {
 		want    error
 		trusted bool
 	}{{"oi", nil, true}, {"fora", ErrSMSUnavailable, true}, {"falha", ErrSMSUnknown, false}, {"oi", nil, true}, {"trava", ErrSMSUnknown, false}} {
-		if err := s.SendSMS(t.Context(), to, c.text); !errors.Is(err, c.want) {
+		if st, err := s.SendSMS(t.Context(), to, c.text); !errors.Is(err, c.want) || err == nil && st != "sent" {
 			t.Fatal(c.text, err)
 		}
 		if ready, trusted := s.SMSReady(t.Context()); !ready || trusted != c.trusted {
@@ -52,5 +54,30 @@ func TestSendSMS(t *testing.T) {
 	}
 	if in, _ := s.SMS(false, 10); len(in) != 0 {
 		t.Fatal("enviado apareceu como recebido")
+	}
+
+	// A operadora aceita e so depois diz se entregou.
+	for i, want := range []string{"failed", "delivered"} {
+		go func() {
+			for t.Context().Err() == nil {
+				if l, _ := s.SMS(true, 10); len(l) == 5+i {
+					line := fmt.Sprintf(`{"id":"e%d","message":"m-%s","state":"%s","cause":68}`+"\n", i, l[0]["id"], want)
+					f, _ := os.OpenFile(filepath.Join(s.dir, "delivery.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+					_, _ = f.WriteString(line)
+					_ = f.Close()
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+		if st, err := s.SendSMS(t.Context(), to, "oi"); err != nil || st != want {
+			t.Fatal(st, err)
+		}
+		if l, _ := s.SMS(true, 10); l[0]["delivery"] != want {
+			t.Fatal(l[0])
+		}
+		if _, trusted := s.SMSReady(t.Context()); trusted != (want == "delivered") {
+			t.Fatal("o automatico insistiria num caminho que falhou", want)
+		}
 	}
 }

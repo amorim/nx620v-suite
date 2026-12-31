@@ -33,6 +33,14 @@ func TestMain(m *testing.M) {
 		var c struct{ IPC struct{ Token string } }
 		_ = json.Unmarshal(b, &c)
 		fake(engineAddr, c.IPC.Token)
+	case volteBin:
+		b, _ := os.ReadFile(os.Args[1])
+		var c struct{ Listen, Token string }
+		_ = json.Unmarshal(b, &c)
+		if c.Listen != engineAddr || strings.Contains(string(b), "0101") {
+			os.Exit(4)
+		}
+		fake(engineAddr, c.Token)
 	case phoneBin:
 		if os.Getenv("NX_CRASH") != "" {
 			os.Exit(1)
@@ -123,7 +131,7 @@ func newTest(t *testing.T, crash bool) (*Service, *sim, context.CancelFunc) {
 	s.lookup = func(context.Context, string) (bool, error) { return true, nil }
 	s.cfg.Profiles = map[string]approval{"8901112345678901234": {Allow: true}, "8901112345678901245": {Allow: true}}
 	s.run = filepath.Join(root, "run")
-	s.t = timing{sms: 500 * time.Millisecond, noSIM: 400 * time.Millisecond, poll: 20 * time.Millisecond, quick: 100 * time.Millisecond, net: 300 * time.Millisecond, ims: 30 * time.Millisecond, imsGrace: 400 * time.Millisecond, ready: 5 * time.Second, sim: 50 * time.Millisecond, retry: 100 * time.Millisecond, retryMax: time.Second, stopPhone: time.Second, stop: time.Second}
+	s.t = timing{sms: 500 * time.Millisecond, report: 300 * time.Millisecond, noSIM: 400 * time.Millisecond, poll: 20 * time.Millisecond, quick: 100 * time.Millisecond, net: 300 * time.Millisecond, ims: 30 * time.Millisecond, imsGrace: 400 * time.Millisecond, ready: 5 * time.Second, sim: 50 * time.Millisecond, retry: 100 * time.Millisecond, retryMax: time.Second, stopPhone: time.Second, stop: time.Second, stopVolte: time.Second}
 	s.command = func(name string, args ...string) *exec.Cmd {
 		c := exec.Command(os.Args[0], args...)
 		c.Env = append(os.Environ(), "NX_FAKE="+filepath.Base(name))

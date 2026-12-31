@@ -15,6 +15,7 @@ import (
 type smsRouter struct {
 	simRouter
 	inbox, sent string
+	result      string
 	down        bool
 	cmds        []string
 }
@@ -26,6 +27,8 @@ func (r *smsRouter) Run(script string, d time.Duration) (string, error) {
 			return "", errors.New("sem modem")
 		}
 		return "read sms json: {\"module\":\"message\"}response: " + r.inbox, nil
+	case strings.Contains(script, "get_result"):
+		return "send sms json: {}response: " + r.result, nil
 	case strings.Contains(script, "send_sms"):
 		r.cmds = append(r.cmds, script)
 		return "send sms json: {}response: " + r.sent, nil
@@ -44,7 +47,8 @@ func TestSMSBoxAndSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &smsRouter{inbox: `{"result":0,"totalNumber":1,"messageList":[{"index":1,"from":"29000","content":"do modem","receivedTime":"2026-01-02 10:00:00","unread":true}]}`, sent: `{"result":0}`}
+	r := &smsRouter{inbox: `{"result":0,"totalNumber":1,"messageList":[{"index":1,"from":"29000","content":"do modem","receivedTime":"2026-01-02 10:00:00","unread":true}]}`, sent: `{"result":0}`, result: `{"result":0,"cause":0}`}
+	smsPause = time.Millisecond
 	srv, err := NewServer(st, NewModem(r), &fakeDM{})
 	if err != nil {
 		t.Fatal(err)
@@ -110,6 +114,12 @@ func TestSMSBoxAndSend(t *testing.T) {
 	n := len(r.cmds)
 	if c, _ := send("vowifi"); c != 400 || len(r.cmds) != n {
 		t.Fatal("linha parada, via VoWiFi", c)
+	}
+	for v, want := range map[string]string{`{"result":2,"cause":2}`: "failed", `{"result":3}`: "unknown", `estranho`: "unknown"} {
+		r.result = v
+		if _, o := send("modem"); o["state"] != want {
+			t.Fatal("o modem aceitou, mas o resultado foi outro: ", v, o)
+		}
 	}
 	r.sent = `{"result":5}`
 	if _, o := send("modem"); o["state"] != "failed" {

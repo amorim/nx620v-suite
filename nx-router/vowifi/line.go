@@ -40,8 +40,22 @@ func (s *Service) supervise(ctx context.Context) {
 				continue
 			}
 			s.set("starting", "")
-			if err = s.waitServer(ctx, id.epdg()); err == nil {
-				err = s.session(ctx, id)
+			s.mu.Lock()
+			volte := s.cfg.mode() == viaVolte
+			s.mu.Unlock()
+			switch {
+			case volte && !s.volteReady():
+				err = fault("volte_missing")
+			case volte:
+				if err = s.volteBegin(); err == nil {
+					err = s.session(ctx, id, true)
+				}
+				s.volteEnd()
+			default:
+				s.volteEnd() // sobra de uma sessao por VoLTE interrompida: os dois nunca ficam registrados juntos
+				if err = s.waitServer(ctx, id.epdg()); err == nil {
+					err = s.session(ctx, id, false)
+				}
 			}
 		} else {
 			s.forgetSIM()
@@ -210,7 +224,7 @@ func (c *child) end(limit time.Duration) {
 	}
 }
 
-func (s *Service) session(ctx context.Context, id identity) (err error) {
+func (s *Service) session(ctx context.Context, id identity, volte bool) (err error) {
 	ip, err := s.d.LAN()
 	if err != nil {
 		return fault("no_lan")
@@ -225,7 +239,7 @@ func (s *Service) session(ctx context.Context, id identity) (err error) {
 	token, broker, core := newToken(), newToken(), newToken()
 	conf, phone := filepath.Join(s.run, "engine.json"), filepath.Join(s.run, "sip.json")
 	// Estes arquivos identificam a linha: ficam na RAM, so para o root, e somem ao desligar.
-	for path, v := range map[string]M{
+	files := map[string]M{
 		conf: {"line_id": "nx620v", "provider_id": "native", "device_id": "nx620v",
 			"ipc":     M{"listen": engineAddr, "token": token, "state_path": filepath.Join(s.run, "operations.db"), "shutdown_timeout_ms": 8000},
 			"core":    M{"registration_url": "http://" + brokerAddr + "/v1/media/providers", "registration_token": core},
@@ -235,7 +249,11 @@ func (s *Service) session(ctx context.Context, id identity) (err error) {
 			"ims":     M{"access_network_info": "IEEE-802.11", "aka_app_preference": "usim"}},
 		phone: {"listen": net.JoinHostPort(ip, strconv.Itoa(cfg.port())), "user": cfg.User, "password": cfg.Password, "engine": "http://" + engineAddr,
 			"token": token, "area_code": cfg.AreaCode, "register": true, "max_call_minutes": cfg.MaxCall},
-	} {
+	}
+	if volte { // o modem ja tem o chip: nada dele precisa ser escrito
+		files[conf] = M{"listen": engineAddr, "token": token}
+	}
+	for path, v := range files {
 		b, _ := json.Marshal(v)
 		if err := os.WriteFile(path, b, 0o600); err != nil {
 			return err
@@ -243,18 +261,27 @@ func (s *Service) session(ctx context.Context, id identity) (err error) {
 	}
 	ended := make(chan string, 3)
 	var bridge, engine, sip *child
+	stopPhone, stop := s.t.stopPhone, s.t.stop
+	if volte { // desligar a voz e o IMS do modem leva alguns segundos
+		stopPhone, stop = s.t.stopVolte, s.t.stopVolte
+	}
 	defer func() { // o ramal da baixa na linha; o motor e a ponte precisam estar vivos ate la
-		sip.end(s.t.stopPhone)
-		engine.end(s.t.stop)
+		sip.end(stopPhone)
+		engine.end(stop)
 		bridge.end(s.t.stop)
 	}()
-	if bridge, err = s.spawn(ended, bridgeBin, "-config", conf, "-sms", filepath.Join(s.dir, "sms.jsonl")); err != nil {
-		return err
+	if volte {
+		engine, err = s.spawn(ended, volteBin, conf)
+	} else {
+		if bridge, err = s.spawn(ended, bridgeBin, "-config", conf, "-sms", filepath.Join(s.dir, "sms.jsonl")); err != nil {
+			return err
+		}
+		if err := s.ready(ctx, brokerAddr, ended); err != nil {
+			return err
+		}
+		engine, err = s.spawn(ended, engineBin, "-config", conf)
 	}
-	if err := s.ready(ctx, brokerAddr, ended); err != nil {
-		return err
-	}
-	if engine, err = s.spawn(ended, engineBin, "-config", conf); err != nil {
+	if err != nil {
 		return err
 	}
 	if err := s.ready(ctx, engineAddr, ended); err != nil {
@@ -265,7 +292,10 @@ func (s *Service) session(ctx context.Context, id identity) (err error) {
 	}
 	s.mu.Lock()
 	s.smsDoubt = false
-	s.token, s.since, s.network, s.pids = token, time.Now(), id.mcc+"-"+id.mnc, []int{bridge.cmd.Process.Pid, engine.cmd.Process.Pid, sip.cmd.Process.Pid}
+	s.token, s.since, s.network, s.pids = token, time.Now(), id.mcc+"-"+id.mnc, []int{engine.cmd.Process.Pid, sip.cmd.Process.Pid}
+	if bridge != nil {
+		s.pids = append(s.pids, bridge.cmd.Process.Pid)
+	}
 	s.mu.Unlock()
 	s.j.setNext(0)
 	s.set("running", "")

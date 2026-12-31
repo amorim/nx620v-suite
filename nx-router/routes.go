@@ -116,6 +116,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 			return v, err
 		})
 	}
+	// net: a mudanca derruba a internet. O VoWiFi da baixa antes, enquanto ainda alcanca a operadora.
+	net := func(p string, h handler) {
+		act(p, func(r *http.Request) (any, error) {
+			defer s.vw.HoldNetwork()()
+			return h(r)
+		})
+	}
 	m, sys, wifi, esim := s.modem, s.sys, s.wifi, s.esim
 
 	// Reinicio / Persistencia pos-boot
@@ -217,7 +224,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	})
 
 	// Radio
-	act("POST /api/radio/lock-earfcn", func(r *http.Request) (any, error) {
+	net("POST /api/radio/lock-earfcn", func(r *http.Request) (any, error) {
 		rat := "4g"
 		q := earfcnReq{Rat: 7, Mode: 3, RatMode: &rat, Cycle: true}
 		if err := decode(r, &q, "earfcn"); err != nil {
@@ -225,7 +232,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return m.lockEarfcn(q)
 	})
-	act("POST /api/radio/lock-5g", func(r *http.Request) (any, error) {
+	net("POST /api/radio/lock-5g", func(r *http.Request) (any, error) {
 		q := struct {
 			Enable             bool
 			Nrarfcn, Pci, Band *int
@@ -255,14 +262,14 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return v, err
 	})
-	act("POST /api/radio/lock-bands", func(r *http.Request) (any, error) {
+	net("POST /api/radio/lock-bands", func(r *http.Request) (any, error) {
 		q := bandsReq{Cycle: true}
 		if err := decode(r, &q); err != nil {
 			return nil, err
 		}
 		return m.lockBands(q)
 	})
-	act("POST /api/radio/unlock", func(r *http.Request) (any, error) {
+	net("POST /api/radio/unlock", func(r *http.Request) (any, error) {
 		q := struct {
 			Rat   string `json:"target_rat"`
 			Bands bool   `json:"restore_bands"`
@@ -272,7 +279,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return m.unlockAll(s.api, q.Rat, q.Bands, true)
 	})
-	act("POST /api/radio/rat", func(r *http.Request) (any, error) {
+	net("POST /api/radio/rat", func(r *http.Request) (any, error) {
 		q := struct {
 			Mode    string
 			Persist bool `json:"persist_web"`
@@ -283,14 +290,14 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return m.setRat(s.api, q.Mode, q.Persist, q.Cycle)
 	})
-	act("POST /api/radio/5g-opt", func(r *http.Request) (any, error) {
+	net("POST /api/radio/5g-opt", func(r *http.Request) (any, error) {
 		c, err := queryBool(r, "cycle", false)
 		if err != nil {
 			return nil, err
 		}
 		return m.set5gOpt(query(r, "opt", ""), c)
 	})
-	act("POST /api/radio/5g-sa", func(r *http.Request) (any, error) {
+	net("POST /api/radio/5g-sa", func(r *http.Request) (any, error) {
 		q := struct{ Enabled, Cycle bool }{Cycle: true}
 		if err := decode(r, &q, "enabled"); err != nil {
 			return nil, err
@@ -359,7 +366,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		return v, err
 	})
 	act("POST /api/radio/fast-dormancy", func(r *http.Request) (any, error) { return m.setDormancy(query(r, "param", "")) })
-	act("POST /api/radio/plmn", func(r *http.Request) (any, error) {
+	net("POST /api/radio/plmn", func(r *http.Request) (any, error) {
 		q := struct {
 			Mode, Plmn string
 			Rat        int
@@ -369,11 +376,11 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return resp(m.setPLMN(q.Mode, q.Plmn, q.Rat))
 	})
-	act("POST /api/radio/cycle", func(r *http.Request) (any, error) {
+	net("POST /api/radio/cycle", func(r *http.Request) (any, error) {
 		o, err := m.atBatch([]string{"AT+CFUN=4", "AT+CFUN=1"}, map[int]float64{0: 1.5}, batchTime)
 		return M{"resp": o}, err
 	})
-	act("POST /api/radio/scan-bands", func(r *http.Request) (any, error) {
+	net("POST /api/radio/scan-bands", func(r *http.Request) (any, error) {
 		var l []int
 		for _, x := range regexp.MustCompile(`\d+`).FindAllString(query(r, "bands", "1,3,7,28"), -1) {
 			if !inRange(atoi(x), 1, 64) {
