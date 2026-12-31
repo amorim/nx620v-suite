@@ -29,7 +29,8 @@ func parseZone(s string) *time.Location {
 	return time.FixedZone("local", off)
 }
 
-func routerZone() *time.Location {
+// RouterZone devolve nil quando o fuso nao e conhecido.
+func RouterZone() *time.Location {
 	b, err := os.ReadFile("/etc/TZ")
 	if err != nil {
 		return nil

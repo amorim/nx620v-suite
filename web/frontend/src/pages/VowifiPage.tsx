@@ -134,13 +134,6 @@ const span = (s: number) => {
   return h ? `${h} h ${m} min` : m ? `${m} min ${n % 60} s` : `${n} s`;
 };
 
-interface Sms {
-  id: string;
-  at: string;
-  from: string;
-  text: string;
-}
-
 const COLORS: Record<LineState, 'default' | 'info' | 'success' | 'warning' | 'error'> = {
   off: 'default',
   starting: 'info',
@@ -153,7 +146,7 @@ const COLORS: Record<LineState, 'default' | 'info' | 'success' | 'warning' | 'er
 
 export const VowifiPage: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { notify } = useApp();
+  const { notify, setActiveTab } = useApp();
   const lang = i18n.language.startsWith('pt') ? 'pt' : 'en';
 
   const [status, setStatus] = useState<VwStatus | null>(null);
@@ -164,7 +157,6 @@ export const VowifiPage: React.FC = () => {
   const [kind, setKind] = useState<(typeof KINDS)[number]>('all');
   const [technical, setTechnical] = useState(false);
   const [account, setAccount] = useState<Account | null>(null);
-  const [sms, setSms] = useState<Sms[] | null>(null);
   const [license, setLicense] = useState('');
   const [dialog, setDialog] = useState<'remove' | 'password' | 'ims' | null>(null);
   const [purge, setPurge] = useState(false);
@@ -680,28 +672,11 @@ export const VowifiPage: React.FC = () => {
             title={t('vw.smsTitle')}
             subheader={t('vw.smsHint')}
             action={
-              <Button size="small" onClick={() => void read<{ messages: Sms[] }>('/api/vowifi/sms', (d) => setSms(d.messages))}>
-                {sms ? t('vw.refresh') : t('vw.show')}
+              <Button size="small" onClick={() => setActiveTab('comms')}>
+                {t('vw.smsOpen')}
               </Button>
             }
           />
-          {sms && (
-            <CardContent>
-              {sms.length === 0 && <Typography variant="body2">{t('vw.smsEmpty')}</Typography>}
-              <Stack spacing={1.5}>
-                {sms.map((m) => (
-                  <div key={m.id}>
-                    <Typography variant="caption" color="text.secondary">
-                      {m.from} · {new Date(m.at).toLocaleString()}
-                    </Typography>
-                    <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                      {m.text}
-                    </Typography>
-                  </div>
-                ))}
-              </Stack>
-            </CardContent>
-          )}
         </Card>
       )}
 
@@ -768,7 +743,6 @@ export const VowifiPage: React.FC = () => {
             onClick={() => {
               setDialog(null);
               setAccount(null);
-              setSms(null);
               setAccepted(false);
               void run(`/api/vowifi?purge=${purge}`, 'DELETE', undefined, t('vw.removed'));
             }}

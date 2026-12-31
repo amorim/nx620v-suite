@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"fmt"
+	"strings"
 	"log"
 	"time"
 )
@@ -50,20 +51,42 @@ func (b *Bot) watch(ctx context.Context) {
 	}
 }
 
+// freshSMS conta as mensagens novas e atualiza seen. A mesma mensagem pelos dois caminhos conta uma vez.
+func freshSMS(seen map[string]map[string]bool, l []SMS, failed []string) int {
+	now, fresh := map[string]map[string]bool{"modem": {}, "vowifi": {}}, 0
+	for _, via := range failed {
+		delete(now, via)
+	}
+	for _, m := range l {
+		known := false
+		for _, id := range m.IDs {
+			via := "modem"
+			if strings.HasPrefix(id, "v:") {
+				via = "vowifi"
+			}
+			if now[via] != nil {
+				now[via][id] = true
+			}
+			known = known || seen[via] == nil || seen[via][id]
+		}
+		if !known {
+			fresh++
+		}
+	}
+	for via, ids := range now {
+		seen[via] = ids
+	}
+	return fresh
+}
+
 func (b *Bot) watchSMS(ctx context.Context) {
-	var seen map[string]bool
+	// Um conjunto por caminho: se um lado falhar e voltar, as mensagens antigas dele nao viram aviso.
+	seen := map[string]map[string]bool{}
 	for {
 		if b.st.Get().SMSAlert && !b.busy.Load() {
-			l, err := b.panel.Inbox()
+			l, failed, err := b.panel.Inbox()
 			if err == nil {
-				now, fresh := map[string]bool{}, 0
-				for _, m := range l {
-					now[m.key()] = true
-					if seen != nil && !seen[m.key()] {
-						fresh++
-					}
-				}
-				seen = now
+				fresh := freshSMS(seen, l, failed)
 				if fresh == 1 {
 					b.tell("Chegou um SMS. Para ler, use /sms.", "New SMS. Use /sms to read it.")
 				} else if fresh > 1 {
@@ -73,7 +96,7 @@ func (b *Bot) watchSMS(ctx context.Context) {
 				}
 			}
 		} else if !b.st.Get().SMSAlert {
-			seen = nil
+			clear(seen)
 		}
 		if !pause(ctx, b.t.sms) {
 			return

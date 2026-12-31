@@ -223,8 +223,10 @@ func (s *Service) Remove(ctx context.Context, lang string, purge bool) (M, error
 		return nil, err
 	}
 	if purge {
-		if err := os.Remove(filepath.Join(s.dir, "sms.jsonl")); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
+		for _, n := range []string{"sms.jsonl", "sent.jsonl"} {
+			if err := os.Remove(filepath.Join(s.dir, n)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
 		}
 	}
 	return s.Status(ctx, lang), nil

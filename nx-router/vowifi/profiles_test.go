@@ -180,3 +180,28 @@ func TestModemIMSAlreadyOff(t *testing.T) {
 		t.Fatal("mexeu em um IMS que ja estava desligado")
 	}
 }
+
+// Chip retirado: a linha nao pode continuar registrada sem ele. Uma falha curta de leitura nao derruba nada.
+func TestSIMRemoved(t *testing.T) {
+	s, chip := started(t)
+	s.cfg.Profiles = map[string]approval{"8901112345678901234": {Allow: true}}
+	if _, err := s.Configure(t.Context(), "pt", on(true)); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "linha registrada", func() bool { return state(t, s) == "registered" })
+	restarts := s.Status(t.Context(), "pt")["restarts"]
+	chip.swap("")
+	time.Sleep(200 * time.Millisecond)
+	chip.swap(chipA)
+	time.Sleep(600 * time.Millisecond)
+	if state(t, s) != "registered" || s.Status(t.Context(), "pt")["restarts"] != restarts {
+		t.Fatal("uma falha curta derrubou a linha")
+	}
+	chip.swap("")
+	wait(t, "baixa sem o chip", func() bool { return line(t, s)["code"] == "sim_unreadable" })
+	if _, err := os.Stat(s.run); err == nil || current(t, s) != nil {
+		t.Fatal("a linha continua sem o chip")
+	}
+	chip.swap(chipA)
+	wait(t, "volta com o chip", func() bool { return state(t, s) == "registered" })
+}

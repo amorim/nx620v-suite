@@ -51,6 +51,23 @@ func fake(addr, token string) {
 			w.WriteHeader(401)
 			return
 		}
+		if r.URL.Path == "/v1/messages/send" {
+			var q struct{ Body string }
+			_ = json.NewDecoder(r.Body).Decode(&q)
+			switch q.Body { // o texto escolhe o defeito
+			case "fora":
+				w.WriteHeader(412)
+				io.WriteString(w, `{"kind":"not_ready","code":"messaging_transport_unavailable"}`)
+			case "falha":
+				w.WriteHeader(500)
+				io.WriteString(w, `{"kind":"failed","code":"message_send_failed"}`)
+			case "trava":
+				time.Sleep(5 * time.Second)
+			default:
+				io.WriteString(w, `{"operation_id":"x","accepted":true,"code":"sent","message_id":"y","status":{}}`)
+			}
+			return
+		}
 		io.WriteString(w, `{"runtime":{"condition":"running","health":{"ims_expires_at":"2030-01-01T00:00:00Z"}},"tunnel":{"condition":"ready"},"ims":{"condition":"ready","available":true},"voice":{"available":true},"messaging":{"available":true},"active_call":{"call_id":"x"}}`)
 	}))
 }
@@ -74,6 +91,8 @@ func (c *sim) at(cmd string) (string, error) {
 		return `+CRSM: 144,0,"00000002"` + "\nOK", nil
 	case strings.Contains(cmd, "28486"):
 		return `+CRSM: 144,0,"0156697669E1FFFFFFFFFFFFFFFFFFFFFF"` + "\nOK", nil
+	case cmd == "AT+CSCA?":
+		return `+CSCA: "551199990000",145` + "\nOK", nil
 	case cmd == "AT+CIMI":
 		return "001010123456789\nOK", nil
 	}
@@ -104,7 +123,7 @@ func newTest(t *testing.T, crash bool) (*Service, *sim, context.CancelFunc) {
 	s.lookup = func(context.Context, string) (bool, error) { return true, nil }
 	s.cfg.Profiles = map[string]approval{"8901112345678901234": {Allow: true}, "8901112345678901245": {Allow: true}}
 	s.run = filepath.Join(root, "run")
-	s.t = timing{poll: 20 * time.Millisecond, quick: 100 * time.Millisecond, net: 300 * time.Millisecond, ims: 30 * time.Millisecond, imsGrace: 400 * time.Millisecond, ready: 5 * time.Second, sim: 50 * time.Millisecond, retry: 100 * time.Millisecond, retryMax: time.Second, stopPhone: time.Second, stop: time.Second}
+	s.t = timing{sms: 500 * time.Millisecond, noSIM: 400 * time.Millisecond, poll: 20 * time.Millisecond, quick: 100 * time.Millisecond, net: 300 * time.Millisecond, ims: 30 * time.Millisecond, imsGrace: 400 * time.Millisecond, ready: 5 * time.Second, sim: 50 * time.Millisecond, retry: 100 * time.Millisecond, retryMax: time.Second, stopPhone: time.Second, stop: time.Second}
 	s.command = func(name string, args ...string) *exec.Cmd {
 		c := exec.Command(os.Args[0], args...)
 		c.Env = append(os.Environ(), "NX_FAKE="+filepath.Base(name))
@@ -298,19 +317,19 @@ func TestCrashWaitsLonger(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.dir, "sms.jsonl"), []byte(`{"id":"1","from":"a","text":"um"}`+"\n"+`{"id":"2","from":"b","text":"dois"}`+"\n{cortado"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if m, err := s.SMS(10); err != nil || len(m) != 2 || m[0]["text"] != "dois" {
+	if m, err := s.SMS(false, 10); err != nil || len(m) != 2 || m[0]["text"] != "dois" {
 		t.Fatal(m, err)
 	}
 	if _, err := s.Remove(t.Context(), "pt", false); err != nil || s.installed() != "" || s.stop != nil {
 		t.Fatal(err)
 	}
-	if m, _ := s.SMS(10); len(m) != 2 {
+	if m, _ := s.SMS(false, 10); len(m) != 2 {
 		t.Fatal("remover apagou os SMS")
 	}
 	if _, err := s.Remove(t.Context(), "pt", true); err != nil {
 		t.Fatal(err)
 	}
-	if m, _ := s.SMS(10); len(m) != 0 {
+	if m, _ := s.SMS(false, 10); len(m) != 0 {
 		t.Fatal("os SMS continuam")
 	}
 }

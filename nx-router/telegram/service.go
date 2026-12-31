@@ -60,7 +60,7 @@ func New(dir string, h http.Handler, changed func()) *Service {
 		log.Print("telegram: configuracao ilegivel: ", err)
 	}
 	old := filepath.Join(filepath.Dir(dir), "nx-bot")
-	return &Service{st: st, h: h, api: telegramAPI, t: normal, zone: routerZone, changed: changed, old: old, oldRun: func(arg string) error {
+	return &Service{st: st, h: h, api: telegramAPI, t: normal, zone: RouterZone, changed: changed, old: old, oldRun: func(arg string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		return exec.CommandContext(ctx, filepath.Join(old, "nx-bot"), arg).Run()

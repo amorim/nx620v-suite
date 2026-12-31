@@ -89,9 +89,9 @@ type Deps struct {
 	Changed func()
 }
 
-type timing struct{ ready, poll, sim, quick, net, retry, retryMax, stopPhone, stop, ims, imsGrace time.Duration }
+type timing struct{ ready, poll, sim, noSIM, sms, quick, net, retry, retryMax, stopPhone, stop, ims, imsGrace time.Duration }
 
-var normal = timing{ready: 10 * time.Second, poll: 2 * time.Second, sim: 30 * time.Second, quick: 5 * time.Second, net: time.Minute, ims: 5 * time.Second, imsGrace: 10 * time.Minute, retry: time.Minute, retryMax: 30 * time.Minute, stopPhone: 5 * time.Second, stop: 2 * time.Second}
+var normal = timing{ready: 10 * time.Second, poll: 2 * time.Second, sim: 30 * time.Second, noSIM: time.Minute, sms: 90 * time.Second, quick: 5 * time.Second, net: time.Minute, ims: 5 * time.Second, imsGrace: 10 * time.Minute, retry: time.Minute, retryMax: 30 * time.Minute, stopPhone: 5 * time.Second, stop: 2 * time.Second}
 
 type Service struct {
 	mu                sync.Mutex
@@ -113,6 +113,8 @@ type Service struct {
 	lookup            func(ctx context.Context, host string) (bool, error)
 	imsMu             sync.Mutex // protege os dois campos abaixo e as mudancas no modem
 	imsChecked        bool
+	smsDoubt          bool // o ultimo SMS desta sessao ficou sem confirmacao
+	sentMu            sync.Mutex
 	lastReg           time.Time
 	pids              []int
 	j                 journal
@@ -407,23 +409,6 @@ func (s *Service) RestartLine(ctx context.Context, lang string) (M, error) {
 	return s.Status(ctx, lang), nil
 }
 
-// SMS le as mensagens que chegaram por VoWiFi, da mais nova para a mais antiga.
-func (s *Service) SMS(limit int) ([]M, error) {
-	b, err := os.ReadFile(filepath.Join(s.dir, "sms.jsonl"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	out := []M{}
-	lines := strings.Split(string(b), "\n")
-	for i := len(lines) - 1; i >= 0 && len(out) < limit; i-- {
-		var m M
-		if json.Unmarshal([]byte(lines[i]), &m) == nil {
-			out = append(out, M{"id": m["id"], "at": m["at"], "from": m["from"], "text": m["text"]})
-		}
-	}
-	return out, nil
-}
-
 // --- Estado do motor ---
 
 type layer struct {
@@ -500,7 +485,7 @@ func (e engineStatus) line() M {
 func explain(lang string, state, code any) string {
 	switch code {
 	case "sim_unreadable":
-		return tr(lang, "Não consegui ler o chip. Confira se há um perfil ativo.", "Could not read the SIM. Check that a profile is active.")
+		return tr(lang, "Não consegui ler o chip. Confira se ele está no lugar e se há um perfil ativo.", "Could not read the SIM. Check that it is in place and that a profile is active.")
 	case "profile_new":
 		return tr(lang, "Este perfil ainda não foi autorizado. A linha fica parada até você decidir.", "This profile has not been allowed yet. The line stays off until you decide.")
 	case "profile_denied":

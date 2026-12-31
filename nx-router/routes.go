@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -477,10 +478,27 @@ func (s *Server) routes(mux *http.ServeMux) {
 		o, err := m.smsList(box)
 		return M{"box": box, "raw": o}, err
 	})
+	at("GET /api/sms/inbox", func(r *http.Request) (any, error) { // modem e VoWiFi em uma lista so
+		box, err := queryInt(r, "box", 0)
+		if err != nil {
+			return nil, err
+		}
+		if !inRange(box, 0, 1) {
+			return nil, badRequest("caixa invalida")
+		}
+		return s.smsBox(box, s.store.Get().HasPIN())
+	})
 	at("POST /api/sms/send", func(r *http.Request) (any, error) {
-		var q struct{ Number, Text string }
+		var q struct{ Number, Text, Via string }
 		if err := decode(r, &q, "number", "text"); err != nil {
 			return nil, err
+		}
+		if q.Via != "" { // sem via, continua como sempre foi: so o modem
+			if !slices.Contains([]string{"auto", "modem", "vowifi"}, q.Via) {
+				return nil, badRequest("via invalida")
+			}
+			ctx := context.WithoutCancel(r.Context()) // fechar a pagina no meio nao pode deixar o envio em duvida
+			return s.sendSMS(ctx, q.Via, q.Number, q.Text, query(r, "lang", "pt"), s.store.Get().HasPIN())
 		}
 		return raw(m.smsSend(q.Number, q.Text))
 	})
@@ -1278,13 +1296,6 @@ func (s *Server) routes(mux *http.ServeMux) {
 			return nil, err
 		}
 		return s.vw.Account(), nil
-	})
-	at("GET /api/vowifi/sms", func(r *http.Request) (any, error) {
-		if err := vwPIN(r); err != nil {
-			return nil, err
-		}
-		v, err := s.vw.SMS(100)
-		return M{"messages": v}, err
 	})
 	at("GET /api/vowifi/log", func(r *http.Request) (any, error) {
 		if err := vwPIN(r); err != nil {

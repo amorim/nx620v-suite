@@ -55,7 +55,7 @@ type Bot struct {
 
 func newBot(st *Store, tgBase string, h http.Handler) *Bot {
 	return &Bot{st: st, tg: newTelegram(tgBase, st.Get().Token), panel: &Panel{h}, t: normal,
-		out: make(chan notice, 32), zone: routerZone, ticks: map[string]ticket{}}
+		out: make(chan notice, 32), zone: RouterZone, ticks: map[string]ticket{}}
 }
 
 func (b *Bot) lang() Lang { return b.st.Get().Lang }
@@ -633,18 +633,26 @@ func (b *Bot) sms(ctx context.Context) {
 		})
 		return
 	}
-	in, err := b.panel.Inbox()
+	in, failed, err := b.panel.Inbox()
 	if err != nil {
 		b.fail(ctx, err)
 		return
 	}
+	note := ""
+	if len(failed) > 0 {
+		note = l.T("Não consegui ler os SMS de: ", "I could not read the SMS from: ") + strings.Join(failed, ", ") + ".\n\n"
+	}
 	if len(in) == 0 {
-		b.send(ctx, l.T("A caixa de entrada está vazia.", "The inbox is empty."))
+		b.send(ctx, note+l.T("A caixa de entrada está vazia.", "The inbox is empty."))
 		return
 	}
-	s := ""
+	s := note
 	for _, m := range in[:min(5, len(in))] {
-		s += l.T("De ", "From ") + m.From + ", " + m.Time + ":\n" + m.Content + "\n\n"
+		via := ""
+		if len(m.Via) == 1 && m.Via[0] == "vowifi" {
+			via = " (VoWiFi)"
+		}
+		s += l.T("De ", "From ") + m.From + ", " + m.Time + via + ":\n" + m.Text + "\n\n"
 	}
 	b.send(ctx, strings.TrimSpace(s), []Button{b.button(l.T("Parar de mostrar SMS aqui", "Stop showing SMS here"), func(ctx context.Context) {
 		if err := set(false); err != nil {

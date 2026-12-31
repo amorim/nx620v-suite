@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Button, Card, CardContent, CardHeader, Grid2 as Grid, Stack, TextField } from '@mui/material';
+import { Button, Card, CardContent, CardHeader, Divider, Grid2 as Grid, Stack, TextField } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import { apiFetch, isModemError } from '../api/client';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { ConsoleBox } from '../components/ConsoleBox';
+import { SmsBox } from '../components/SmsBox';
 import { useApp } from '../context/AppContext';
 import { AC_SIM_EF, AC_USSD } from '../data/catalogs';
 
@@ -12,39 +13,11 @@ export const CommsPage: React.FC = () => {
   const { notify } = useApp();
 
   const [ussdCode, setUssdCode] = useState('');
-  const [smsNum, setSmsNum] = useState('');
-  const [smsText, setSmsText] = useState('');
-  const [smsOut, setSmsOut] = useState('--');
+  const [ussdOut, setUssdOut] = useState('--');
 
   const [simEfId, setSimEfId] = useState('6F7B');
   const [voiceNum, setVoiceNum] = useState('');
   const [simVoiceOut, setSimVoiceOut] = useState('--');
-
-  const readSms = async (box: number) => {
-    try {
-      const r = await apiFetch(`/api/sms/list?box=${box}`);
-      setSmsOut(r.raw || '--');
-    } catch (e) {
-      notify((e as Error).message, 'error');
-    }
-  };
-
-  const sendSms = async () => {
-    if (!smsNum.trim() || !smsText.trim()) {
-      notify('Informe o número e a mensagem do SMS.', 'warning');
-      return;
-    }
-    try {
-      const r = await apiFetch('/api/sms/send', {
-        method: 'POST',
-        body: JSON.stringify({ number: smsNum.trim(), text: smsText.trim() }),
-      });
-      setSmsOut(r.raw || 'OK');
-      notify(isModemError(r.raw) ? 'Erro ao enviar SMS' : 'SMS enviado', isModemError(r.raw) ? 'error' : 'success');
-    } catch (e) {
-      notify((e as Error).message, 'error');
-    }
-  };
 
   const sendUssd = async () => {
     if (!ussdCode.trim()) {
@@ -53,7 +26,7 @@ export const CommsPage: React.FC = () => {
     }
     try {
       const r = await apiFetch(`/api/ussd/send?code=${encodeURIComponent(ussdCode.trim())}`, { method: 'POST' });
-      setSmsOut(r.raw || '--');
+      setUssdOut(r.raw || '--');
       if (isModemError(r.raw)) notify('Erro USSD', 'error');
     } catch (e) {
       notify((e as Error).message, 'error');
@@ -116,13 +89,9 @@ export const CommsPage: React.FC = () => {
           <CardHeader title={t('comms.smsUssd')} />
           <CardContent>
             <Stack spacing={1.5}>
+              <SmsBox />
+              <Divider />
               <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                <Button size="small" variant="outlined" onClick={() => readSms(0)}>
-                  {t('comms.inbox')}
-                </Button>
-                <Button size="small" variant="outlined" onClick={() => readSms(1)}>
-                  {t('comms.outbox')}
-                </Button>
                 <CatalogAutocomplete
                   label={t('comms.ussdCode')}
                   value={ussdCode}
@@ -137,27 +106,7 @@ export const CommsPage: React.FC = () => {
                 </Button>
               </Stack>
 
-              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                <TextField
-                  size="small"
-                  label={t('comms.number')}
-                  value={smsNum}
-                  onChange={(e) => setSmsNum(e.target.value)}
-                  sx={{ width: 145 }}
-                />
-                <TextField
-                  size="small"
-                  label={t('comms.message')}
-                  value={smsText}
-                  onChange={(e) => setSmsText(e.target.value)}
-                  sx={{ flex: 1, minWidth: 160 }}
-                />
-                <Button size="small" variant="contained" onClick={sendSms}>
-                  {t('common.send')}
-                </Button>
-              </Stack>
-
-              <ConsoleBox maxHeight={260}>{smsOut}</ConsoleBox>
+              {ussdOut !== '--' && <ConsoleBox maxHeight={260}>{ussdOut}</ConsoleBox>}
             </Stack>
           </CardContent>
         </Card>

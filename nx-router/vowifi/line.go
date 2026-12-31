@@ -44,6 +44,7 @@ func (s *Service) supervise(ctx context.Context) {
 				err = s.session(ctx, id)
 			}
 		} else {
+			s.forgetSIM()
 			err = fault("sim_unreadable") // o chip reinicia por alguns segundos em uma troca
 		}
 		if ctx.Err() != nil {
@@ -87,7 +88,10 @@ func (s *Service) supervise(ctx context.Context) {
 	}
 }
 
-type identity struct{ iccid, imsi, imei, mcc, mnc string }
+// forgetSIM tira da pagina o perfil que nao esta mais no aparelho.
+func (s *Service) forgetSIM() { s.mu.Lock(); s.sim = active{}; s.mu.Unlock() }
+
+type identity struct{ iccid, imsi, imei, mcc, mnc, smsc string }
 
 var (
 	reEF   = regexp.MustCompile(`\+CRSM:\s*144\s*,\s*0\s*,\s*"?([0-9A-Fa-f]+)`)
@@ -161,6 +165,7 @@ func (s *Service) readSIM() (identity, error) {
 		}
 	}
 	id.mnc = id.imsi[3 : 3+n]
+	id.smsc = s.smsc() // so melhora o envio de SMS; sem ela a linha funciona igual
 	return id, nil
 }
 
@@ -225,7 +230,7 @@ func (s *Service) session(ctx context.Context, id identity) (err error) {
 			"ipc":     M{"listen": engineAddr, "token": token, "state_path": filepath.Join(s.run, "operations.db"), "shutdown_timeout_ms": 8000},
 			"core":    M{"registration_url": "http://" + brokerAddr + "/v1/media/providers", "registration_token": core},
 			"agent":   M{"broker_url": "http://" + brokerAddr + "/v1/agent/aka", "broker_token": broker, "card_id": id.iccid},
-			"sim":     M{"imsi": id.imsi, "mcc": id.mcc, "mnc": id.mnc, "imei": id.imei},
+			"sim":     M{"imsi": id.imsi, "mcc": id.mcc, "mnc": id.mnc, "imei": id.imei, "smsc": id.smsc},
 			"network": M{"epdg_address": id.epdg()},
 			"ims":     M{"access_network_info": "IEEE-802.11", "aka_app_preference": "usim"}},
 		phone: {"listen": net.JoinHostPort(ip, strconv.Itoa(cfg.port())), "user": cfg.User, "password": cfg.Password, "engine": "http://" + engineAddr,
@@ -259,12 +264,14 @@ func (s *Service) session(ctx context.Context, id identity) (err error) {
 		return err
 	}
 	s.mu.Lock()
+	s.smsDoubt = false
 	s.token, s.since, s.network, s.pids = token, time.Now(), id.mcc+"-"+id.mnc, []int{bridge.cmd.Process.Pid, engine.cmd.Process.Pid, sip.cmd.Process.Pid}
 	s.mu.Unlock()
 	s.j.setNext(0)
 	s.set("running", "")
 	check := time.NewTicker(s.t.sim)
 	defer check.Stop()
+	var missing time.Time // desde quando o chip nao responde
 	for {
 		select {
 		case <-ctx.Done():
@@ -276,6 +283,18 @@ func (s *Service) session(ctx context.Context, id identity) (err error) {
 			return errRestart
 		case <-check.C:
 			now, err := s.iccid()
+			switch f := fault(""); {
+			case err == nil:
+				missing = time.Time{}
+			case !errors.As(err, &f): // o modem estava ocupado: nao diz nada sobre o chip
+			case missing.IsZero():
+				missing = time.Now()
+			case time.Since(missing) >= s.t.noSIM:
+				log.Print("vowifi: o chip nao responde")
+				s.forgetSIM()
+				s.j.add("sim", "warn", "O chip parou de responder. A linha deu baixa e volta quando ele voltar.", "The SIM stopped answering. The line signed off and returns when the SIM does.", "")
+				return f
+			}
 			if err == nil && now != id.iccid {
 				log.Print("vowifi: o perfil do chip mudou")
 				s.j.add("sim", "info", "O perfil do chip mudou. A linha recomeça com o novo.", "The SIM profile changed. The line restarts with the new one.", "")
