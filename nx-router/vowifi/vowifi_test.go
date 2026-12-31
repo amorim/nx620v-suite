@@ -59,6 +59,8 @@ type sim struct {
 	mu    sync.Mutex
 	iccid string // com os digitos trocados, como o chip guarda
 	asked int
+	ims   bool
+	sets  []bool
 }
 
 func (c *sim) at(cmd string) (string, error) {
@@ -70,10 +72,23 @@ func (c *sim) at(cmd string) (string, error) {
 		return `+CRSM: 144,0,"` + c.iccid + `"` + "\nOK", nil
 	case strings.Contains(cmd, "28589"):
 		return `+CRSM: 144,0,"00000002"` + "\nOK", nil
+	case strings.Contains(cmd, "28486"):
+		return `+CRSM: 144,0,"0156697669E1FFFFFFFFFFFFFFFFFFFFFF"` + "\nOK", nil
 	case cmd == "AT+CIMI":
 		return "001010123456789\nOK", nil
 	}
 	return "+CGSN: \"490154203237518\"\nOK", nil
+}
+
+func (c *sim) swap(iccid string) { c.mu.Lock(); c.iccid = iccid; c.mu.Unlock() }
+
+func (c *sim) getIMS() (bool, error) { c.mu.Lock(); defer c.mu.Unlock(); return c.ims, nil }
+
+func (c *sim) setIMS(on bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ims, c.sets = on, append(c.sets, on)
+	return nil
 }
 
 func (c *sim) count() int { c.mu.Lock(); defer c.mu.Unlock(); return c.asked }
@@ -85,9 +100,11 @@ func newTest(t *testing.T, crash bool) (*Service, *sim, context.CancelFunc) {
 	if err := os.Mkdir(filepath.Join(root, "nx-router"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	s := New(filepath.Join(root, "nx-router"), Deps{AT: chip.at, LAN: func() (string, error) { return "192.168.0.1", nil }, Changed: func() {}})
+	s := New(filepath.Join(root, "nx-router"), Deps{AT: chip.at, LAN: func() (string, error) { return "192.168.0.1", nil }, IMS: chip.getIMS, SetIMS: chip.setIMS, Changed: func() {}})
+	s.lookup = func(context.Context, string) (bool, error) { return true, nil }
+	s.cfg.Profiles = map[string]approval{"8901112345678901234": {Allow: true}, "8901112345678901245": {Allow: true}}
 	s.run = filepath.Join(root, "run")
-	s.t = timing{ready: 5 * time.Second, sim: 50 * time.Millisecond, retry: 100 * time.Millisecond, retryMax: time.Second, stopPhone: time.Second, stop: time.Second}
+	s.t = timing{poll: 20 * time.Millisecond, quick: 100 * time.Millisecond, net: 300 * time.Millisecond, ims: 30 * time.Millisecond, imsGrace: 400 * time.Millisecond, ready: 5 * time.Second, sim: 50 * time.Millisecond, retry: 100 * time.Millisecond, retryMax: time.Second, stopPhone: time.Second, stop: time.Second}
 	s.command = func(name string, args ...string) *exec.Cmd {
 		c := exec.Command(os.Args[0], args...)
 		c.Env = append(os.Environ(), "NX_FAKE="+filepath.Base(name))

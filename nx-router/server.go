@@ -115,6 +115,22 @@ func NewServer(st *Store, m *Modem, api DataModel) (*Server, error) {
 			return m.atWait(cmd, 20*time.Second)
 		},
 		LAN:     lanIP,
+		IMS: func() (bool, error) {
+			return m.imsOn()
+		},
+		SetIMS: func(on bool) error {
+			action := map[bool]string{true: "ims_on", false: "ims_off"}[on]
+			if _, err := m.voice(action, ""); err != nil {
+				return err
+			}
+			for range 5 {
+				if now, err := m.imsOn(); err == nil && now == on {
+					return nil
+				}
+				time.Sleep(time.Second)
+			}
+			return errors.New("o modem nao confirmou a mudanca do IMS")
+		},
 		Changed: func() { s.broadcastState("vowifi") },
 	})
 	s.updater = NewUpdater(st, baseDir, m.sh, s.updateBusyReason, s.broadcastState)

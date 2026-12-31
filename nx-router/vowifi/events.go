@@ -19,7 +19,7 @@ const (
 // event guarda o texto nos dois idiomas; raw e a linha original do programa. Nenhum traz telefone nem dado do chip.
 type event struct {
 	at     time.Time
-	kind   string // line, call, phone, sms, sim, program
+	kind   string // line, call, phone, sms, sim, ims, program
 	level  string // info, ok, warn, error, debug
 	pt, en string
 	raw    string
@@ -59,8 +59,8 @@ func (j *journal) add(kind, level, pt, en, raw string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	now := time.Now()
-	if n := len(j.list); n > 0 && raw != "" {
-		if l := &j.list[n-1]; l.raw == raw && l.kind == kind {
+	if n := len(j.list); n > 0 {
+		if l := &j.list[n-1]; l.raw == raw && l.pt == pt && l.kind == kind {
 			l.at, l.n = now, l.n+1
 			return
 		}

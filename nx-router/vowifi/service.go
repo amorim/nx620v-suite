@@ -54,13 +54,16 @@ func tr(lang, pt, en string) string {
 
 // Config fica em vowifi.json, legivel so pelo root: a senha do ramal permite fazer ligacoes pagas.
 type Config struct {
-	Enabled  bool   `json:"enabled"`
-	User     string `json:"user"`
-	Password string `json:"password"`
-	AreaCode string `json:"area_code"`
-	Port     int    `json:"port,omitempty"`             // 0: a porta padrao
-	MaxCall  int    `json:"max_call_minutes,omitempty"` // 0: 120 minutos
-	Accepted string `json:"accepted"`                   // versao do pacote cujos termos o usuario aceitou
+	Enabled  bool                `json:"enabled"`
+	User     string              `json:"user"`
+	Password string              `json:"password"`
+	AreaCode string              `json:"area_code"`
+	Port     int                 `json:"port,omitempty"`             // 0: a porta padrao
+	MaxCall  int                 `json:"max_call_minutes,omitempty"` // 0: 120 minutos
+	IMSOff   bool                `json:"ims_off,omitempty"`          // desligar o VoLTE do modem enquanto a linha estiver registrada
+	IMSSaved bool                `json:"ims_saved,omitempty"`        // o painel desligou o VoLTE e precisa devolver
+	Profiles map[string]approval `json:"profiles,omitempty"`
+	Accepted string              `json:"accepted"` // versao do pacote cujos termos o usuario aceitou
 }
 
 func (c Config) port() int {
@@ -81,12 +84,14 @@ func (c Config) maxCall() int {
 type Deps struct {
 	AT      func(cmd string) (string, error)
 	LAN     func() (string, error)
+	IMS     func() (bool, error) // o VoLTE do modem esta ligado?
+	SetIMS  func(on bool) error
 	Changed func()
 }
 
-type timing struct{ ready, poll, sim, retry, retryMax, stopPhone, stop time.Duration }
+type timing struct{ ready, poll, sim, quick, net, retry, retryMax, stopPhone, stop, ims, imsGrace time.Duration }
 
-var normal = timing{ready: 10 * time.Second, poll: 2 * time.Second, sim: 5 * time.Minute, retry: time.Minute, retryMax: 30 * time.Minute, stopPhone: 5 * time.Second, stop: 2 * time.Second}
+var normal = timing{ready: 10 * time.Second, poll: 2 * time.Second, sim: 30 * time.Second, quick: 5 * time.Second, net: time.Minute, ims: 5 * time.Second, imsGrace: 10 * time.Minute, retry: time.Minute, retryMax: 30 * time.Minute, stopPhone: 5 * time.Second, stop: 2 * time.Second}
 
 type Service struct {
 	mu                sync.Mutex
@@ -102,6 +107,13 @@ type Service struct {
 	phase, fault      string // fase do ciclo de vida e codigo da ultima falha
 	token, network    string // network: MCC-MNC da operadora
 	since             time.Time
+	sim               active
+	names             map[string]string // ICCID -> nome, vindo da aba eSIM
+	held              int
+	lookup            func(ctx context.Context, host string) (bool, error)
+	imsMu             sync.Mutex // protege os dois campos abaixo e as mudancas no modem
+	imsChecked        bool
+	lastReg           time.Time
 	pids              []int
 	j                 journal
 	installing        bool
@@ -113,7 +125,7 @@ type Service struct {
 // New le a configuracao; nada roda ate Start. dir e a pasta do painel.
 func New(dir string, d Deps) *Service {
 	s := &Service{d: d, cfgPath: filepath.Join(dir, "vowifi.json"), dir: filepath.Join(filepath.Dir(dir), "nx-vowifi"), run: filepath.Join(os.TempDir(), "nx-vowifi"),
-		url: pkgURL, sum: pkgSHA256, ver: pkgVersion, t: normal, command: exec.Command, kick: make(chan struct{}, 1), phase: "off",
+		url: pkgURL, sum: pkgSHA256, ver: pkgVersion, t: normal, command: exec.Command, lookup: hostExists, kick: make(chan struct{}, 1), phase: "off",
 		cfg: Config{User: "casa"}, api: &http.Client{Timeout: 3 * time.Second}}
 	b, err := os.ReadFile(s.cfgPath)
 	if err == nil {
@@ -168,12 +180,13 @@ func (s *Service) installed() string {
 func (s *Service) Start(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.ctx = ctx
+	s.ctx, s.lastReg = ctx, time.Now()
+	go s.imsLoop(ctx)
 	s.startLocked()
 }
 
 func (s *Service) startLocked() {
-	if s.ctx == nil || s.ctx.Err() != nil || s.stop != nil || !s.cfg.Enabled || s.installing || s.installed() == "" {
+	if s.ctx == nil || s.ctx.Err() != nil || s.stop != nil || s.held > 0 || !s.cfg.Enabled || s.installing || s.installed() == "" {
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
@@ -202,7 +215,7 @@ func (s *Service) stopAndWait() {
 }
 
 // Close espera a linha dar baixa antes de o painel sair.
-func (s *Service) Close() { s.stopAndWait() }
+func (s *Service) Close() { s.stopAndWait(); s.imsClose() }
 
 // Restart refaz a sessao, por exemplo depois de trocar o eSIM.
 func (s *Service) Restart() {
@@ -230,7 +243,8 @@ func (s *Service) Status(ctx context.Context, lang string) M {
 	c, phase, fault, token, running := s.cfg, s.phase, s.fault, s.token, s.stop != nil
 	since, network, pids := s.since, s.network, s.pids
 	o := M{"installed": s.installed(), "available": s.ver, "installing": s.installing, "got": s.got, "total": s.total, "install_error": s.installErr,
-		"enabled": c.Enabled, "area_code": c.AreaCode, "user": c.User, "port": c.port(), "max_call_minutes": c.maxCall(), "source_url": SourceURL + "/tree/nx620v-vowifi-v" + s.ver}
+		"enabled": c.Enabled, "area_code": c.AreaCode, "user": c.User, "port": c.port(), "max_call_minutes": c.maxCall(), "ims_off": c.IMSOff, "ims_changed": c.IMSSaved, "source_url": SourceURL + "/tree/nx620v-vowifi-v" + s.ver}
+	o["profile"], o["profiles"] = s.profilesLocked()
 	s.mu.Unlock()
 	line := M{"state": "off", "code": fault, "voice": false, "sms": false, "in_call": false, "expires_at": nil}
 	var info M
@@ -286,6 +300,7 @@ type Options struct {
 	Password    *string `json:"password"`
 	Port        *int    `json:"port"`
 	MaxCall     *int    `json:"max_call_minutes"`
+	IMSOff      *bool   `json:"ims_off"`
 }
 
 var (
@@ -307,6 +322,9 @@ func (q Options) apply(lang string, c *Config) error {
 	}
 	if q.Port != nil {
 		c.Port = *q.Port
+	}
+	if q.IMSOff != nil {
+		c.IMSOff = *q.IMSOff
 	}
 	if q.MaxCall != nil {
 		c.MaxCall = *q.MaxCall
@@ -344,9 +362,10 @@ func (s *Service) Configure(ctx context.Context, lang string, q Options) (M, err
 	if c.Password == "" || q.NewPassword {
 		c.Password = newPassword()
 	}
-	was, now := s.cfg, c
-	was.Enabled, now.Enabled = false, false
-	changed := was != now
+	line := func(c Config) [3]any {
+		return [3]any{c.User + "\n" + c.Password + "\n" + c.AreaCode, c.port(), c.maxCall()}
+	}
+	changed := line(c) != line(s.cfg) // o que so vale depois de reiniciar a linha
 	if err := s.save(c); err != nil {
 		s.mu.Unlock()
 		return nil, err
@@ -482,6 +501,14 @@ func explain(lang string, state, code any) string {
 	switch code {
 	case "sim_unreadable":
 		return tr(lang, "Não consegui ler o chip. Confira se há um perfil ativo.", "Could not read the SIM. Check that a profile is active.")
+	case "profile_new":
+		return tr(lang, "Este perfil ainda não foi autorizado. A linha fica parada até você decidir.", "This profile has not been allowed yet. The line stays off until you decide.")
+	case "profile_denied":
+		return tr(lang, "Você não autorizou o VoWiFi neste perfil. A linha está parada.", "You did not allow VoWiFi on this profile. The line is off.")
+	case "no_internet":
+		return tr(lang, "Sem internet no momento. O painel tenta de novo sozinho.", "No internet right now. The panel will try again by itself.")
+	case "no_server":
+		return tr(lang, "Não encontrei um servidor de VoWiFi para a operadora deste perfil.", "Could not find a VoWiFi server for this profile's carrier.")
 	case "no_lan":
 		return tr(lang, "Não encontrei o endereço do roteador na rede de casa.", "Could not find the router's address on the home network.")
 	case "component_stopped", "component_not_ready":

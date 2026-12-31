@@ -25,20 +25,34 @@ var errRestart = errors.New("reinicio pedido")
 
 // supervise mantem os tres programas de pe. Cada sessao autentica na operadora, entao as falhas esperam cada vez mais.
 func (s *Service) supervise(ctx context.Context) {
-	wait := s.t.retry
+	wait, quick := s.t.retry, 0
 	for ctx.Err() == nil {
 		select { // um pedido antigo nao reinicia a sessao nova
 		case <-s.kick:
 		default:
 		}
 		began := time.Now()
-		err := s.session(ctx)
+		id, err := s.readSIM()
+		if err == nil {
+			if a, known := s.identify(ctx, id); !a.Allow {
+				s.blocked(ctx, id, known)
+				wait, quick = s.t.retry, 0
+				continue
+			}
+			s.set("starting", "")
+			if err = s.waitServer(ctx, id.epdg()); err == nil {
+				err = s.session(ctx, id)
+			}
+		} else {
+			err = fault("sim_unreadable") // o chip reinicia por alguns segundos em uma troca
+		}
 		if ctx.Err() != nil {
 			return
 		}
 		if errors.Is(err, errRestart) {
 			s.j.restarted()
 			s.set("starting", "")
+			quick = 0
 			continue
 		}
 		if time.Since(began) > 10*time.Minute {
@@ -49,20 +63,27 @@ func (s *Service) supervise(ctx context.Context) {
 		if errors.As(err, &f) {
 			code = string(f)
 		}
-		log.Printf("vowifi: %s; nova tentativa em %s", code, wait)
+		pause := wait
+		if code == "sim_unreadable" || code == "no_lan" || code == "no_internet" { // nada foi enviado a operadora: pode tentar logo
+			if pause = s.t.quick; quick >= 24 {
+				pause = s.t.sim
+			}
+			quick++
+		} else {
+			quick, wait = 0, min(wait*3, s.t.retryMax)
+			s.j.restarted()
+		}
+		log.Printf("vowifi: %s; nova tentativa em %s", code, pause)
 		s.set("failed", code)
-		s.j.setNext(wait)
-		s.j.restarted()
-		s.j.add("program", "error", explain("pt", "failed", code)+" ("+wait.String()+")", explain("en", "failed", code)+" ("+wait.String()+")", "")
+		s.j.setNext(pause)
+		s.j.add("program", "error", explain("pt", "failed", code)+" ("+pause.String()+")", explain("en", "failed", code)+" ("+pause.String()+")", "")
 		select {
 		case <-ctx.Done():
 			return
 		case <-s.kick:
 			wait = s.t.retry
-		case <-time.After(wait):
-			wait = min(wait*3, s.t.retryMax)
+		case <-time.After(pause):
 		}
-		s.set("starting", "")
 	}
 }
 
@@ -184,11 +205,7 @@ func (c *child) end(limit time.Duration) {
 	}
 }
 
-func (s *Service) session(ctx context.Context) (err error) {
-	id, err := s.readSIM()
-	if err != nil {
-		return err
-	}
+func (s *Service) session(ctx context.Context, id identity) (err error) {
 	ip, err := s.d.LAN()
 	if err != nil {
 		return fault("no_lan")

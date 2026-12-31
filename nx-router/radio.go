@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -755,6 +756,23 @@ func (m *Modem) ussd(code string) (string, error) {
 		return "", bad("Código USSD inválido ou vazio.")
 	}
 	return m.atWait(`AT+CUSD=1,"`+c+`",15`, 20*time.Second)
+}
+
+var reIMSState = regexp.MustCompile(`(?i)Current:\s*(on|off|enabled?|disabled?|1|0)\b`)
+
+// imsOn informa se o VoLTE do modem esta ligado.
+func (m *Modem) imsOn() (bool, error) {
+	o, err := m.run("mipc_wan_cli --ims_get_config 2>&1", 20)
+	if err != nil {
+		return false, err
+	}
+	switch strings.ToLower(find(reIMSState, o)) {
+	case "on", "enable", "enabled", "1":
+		return true, nil
+	case "off", "disable", "disabled", "0":
+		return false, nil
+	}
+	return false, errors.New("estado do IMS desconhecido")
 }
 
 func (m *Modem) voice(action, param string) (string, error) {

@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -79,7 +80,7 @@ func TestSettings(t *testing.T) {
 	before := s.cfg
 	for name, q := range map[string]Options{"usuario": {User: str("a b")}, "senha curta": {Password: str("curta")}, "senha com aspas": {Password: str(`abcdefghijkl"m`)},
 		"porta 5060": {Port: num(5060)}, "porta baixa": {Port: num(80)}, "porta zero": {Port: num(0)}, "duracao": {MaxCall: num(0)}} {
-		if _, err := s.Configure(t.Context(), "pt", q); err == nil || s.cfg != before {
+		if _, err := s.Configure(t.Context(), "pt", q); err == nil || !reflect.DeepEqual(s.cfg, before) {
 			t.Fatal("aceitou ", name)
 		}
 	}

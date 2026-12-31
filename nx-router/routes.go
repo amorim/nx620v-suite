@@ -146,14 +146,25 @@ func (s *Server) routes(mux *http.ServeMux) {
 	})
 
 	// eSIM
-	at("GET /api/esim/info", func(r *http.Request) (any, error) { return esim.Info() })
+	at("GET /api/esim/info", func(r *http.Request) (any, error) {
+		v, err := esim.Info()
+		if ps, ok := v["profiles"].([]M); ok {
+			names := map[string]string{}
+			for _, p := range ps {
+				names[str(p["iccid"])] = or(str(p["nickname"]), or(str(p["name"]), str(p["provider"])))
+			}
+			s.vw.Learn(names)
+		}
+		return v, err
+	})
 	act("POST /api/esim/enable", func(r *http.Request) (any, error) {
 		q := struct{ Iccid, Reset string }{Reset: "cfun0"}
 		if err := decode(r, &q, "iccid"); err != nil {
 			return nil, err
 		}
+		back := s.vw.Hold(q.Iccid) // a linha registrada e a do perfil atual
 		v, err := esim.Enable(q.Iccid, q.Reset)
-		s.vw.Restart() // a linha registrada era a do perfil anterior
+		back()
 		m.refresh(true, true, false)
 		return v, err
 	})
@@ -1280,6 +1291,19 @@ func (s *Server) routes(mux *http.ServeMux) {
 			return nil, err
 		}
 		return s.vw.Log(vwLang(r)), nil
+	})
+	at("POST /api/vowifi/profile", func(r *http.Request) (any, error) {
+		var q struct {
+			ID    string `json:"id"`
+			Allow *bool  `json:"allow"` // nulo: esquecer
+		}
+		if err := decode(r, &q, "id"); err != nil {
+			return nil, err
+		}
+		if err := vwPIN(r); err != nil {
+			return nil, err
+		}
+		return vwErr(s.vw.Approve(r.Context(), vwLang(r), q.ID, q.Allow))
 	})
 	at("DELETE /api/vowifi/log", func(r *http.Request) (any, error) {
 		s.vw.ClearLog()

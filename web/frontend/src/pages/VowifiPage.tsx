@@ -33,9 +33,31 @@ import { apiFetch } from '../api/client';
 import { useApp } from '../context/AppContext';
 import { HelpLabel } from '../components/HelpTip';
 
-type LineState = 'off' | 'starting' | 'registering' | 'registered' | 'recovering' | 'failed';
+type LineState = 'off' | 'starting' | 'registering' | 'registered' | 'recovering' | 'failed' | 'blocked';
+
+interface Profile {
+  id: string;
+  tail: string;
+  name: string;
+  network: string;
+  state: 'new' | 'allowed' | 'denied';
+  active: boolean;
+  server?: 'yes' | 'no' | 'unknown';
+}
+
+// the common Brazilian networks; any other shows its code
+const CARRIERS: Record<string, string> = {
+  '724-02': 'TIM', '724-03': 'TIM', '724-04': 'TIM', '724-05': 'Claro', '724-06': 'Vivo', '724-10': 'Vivo', '724-11': 'Vivo', '724-23': 'Vivo',
+  '724-32': 'Algar', '724-33': 'Algar', '724-34': 'Algar',
+};
+
+const carrier = (network: string) => (CARRIERS[network] ? `${CARRIERS[network]} (${network})` : network);
 
 interface VwStatus {
+  profile: Profile | null;
+  profiles: Profile[];
+  ims_off: boolean;
+  ims_changed: boolean;
   installed: string;
   available: string;
   installing: boolean;
@@ -73,7 +95,7 @@ interface Account {
 
 interface LogEvent {
   at: number;
-  kind: 'line' | 'call' | 'phone' | 'sms' | 'sim' | 'program';
+  kind: 'line' | 'call' | 'phone' | 'sms' | 'sim' | 'ims' | 'program';
   level: 'info' | 'ok' | 'warn' | 'error' | 'debug';
   text: string;
   raw: string;
@@ -100,7 +122,7 @@ interface Journal {
 
 const LEVEL_COLOR = { info: 'text.secondary', ok: 'success.main', warn: 'warning.main', error: 'error.main', debug: 'text.disabled' } as const;
 
-const KINDS = ['all', 'line', 'call', 'phone', 'sms', 'sim'] as const;
+const KINDS = ['all', 'line', 'call', 'phone', 'sms', 'sim', 'ims'] as const;
 
 const clock = (s: number) => new Date(s * 1000).toLocaleTimeString();
 const stamp = (s: number) => new Date(s * 1000).toLocaleString();
@@ -126,6 +148,7 @@ const COLORS: Record<LineState, 'default' | 'info' | 'success' | 'warning' | 'er
   registered: 'success',
   recovering: 'warning',
   failed: 'error',
+  blocked: 'warning',
 };
 
 export const VowifiPage: React.FC = () => {
@@ -143,7 +166,7 @@ export const VowifiPage: React.FC = () => {
   const [account, setAccount] = useState<Account | null>(null);
   const [sms, setSms] = useState<Sms[] | null>(null);
   const [license, setLicense] = useState('');
-  const [dialog, setDialog] = useState<'remove' | 'password' | null>(null);
+  const [dialog, setDialog] = useState<'remove' | 'password' | 'ims' | null>(null);
   const [purge, setPurge] = useState(false);
 
   const load = useCallback(async () => {
@@ -272,6 +295,9 @@ export const VowifiPage: React.FC = () => {
   const line = status.line;
   const installed = !!status.installed;
   const canUpdate = installed && status.installed !== status.available;
+  const approve = (id: string, allow: boolean | null, done: string) => void run('/api/vowifi/profile', 'POST', { id, allow }, done);
+  const profile = status.profile;
+  const label = (p: Profile) => `${p.name || carrier(p.network)} · …${p.tail}`;
   const now = Date.now() / 1000;
   const info = status.info;
   const phones = journal?.phones ?? [];
@@ -310,11 +336,39 @@ export const VowifiPage: React.FC = () => {
                   }
                   label={<HelpLabel label={t('vw.enabled')} tip={t('tips.vwEnabled')} />}
                 />
+                {profile && (
+                  <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
+                    <Typography variant="body2">
+                      {t('vw.profile')}: <strong>{label(profile)}</strong> · {carrier(profile.network)}
+                    </Typography>
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      color={profile.state === 'allowed' ? 'success' : profile.state === 'denied' ? 'error' : 'warning'}
+                      label={t(`vw.pstate.${profile.state}`)}
+                    />
+                  </Stack>
+                )}
+                {profile && profile.state !== 'allowed' && (
+                  <Alert severity="warning">
+                    {t(profile.state === 'new' ? 'vw.askProfile' : 'vw.deniedProfile')} {t(`vw.server_${profile.server ?? 'unknown'}`)}
+                    <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+                      <Button size="small" variant="contained" disabled={busy} onClick={() => approve(profile.id, true, t('vw.allowed'))}>
+                        {t('vw.allow')}
+                      </Button>
+                      {profile.state === 'new' && (
+                        <Button size="small" color="inherit" disabled={busy} onClick={() => approve(profile.id, false, t('vw.refused'))}>
+                          {t('vw.refuse')}
+                        </Button>
+                      )}
+                    </Stack>
+                  </Alert>
+                )}
                 {status.next_attempt && (
                   <Alert severity="info">{t('vw.nextAttempt', { time: clock(status.next_attempt) })}</Alert>
                 )}
-                {line.message && <Alert severity={line.state === 'failed' ? 'error' : 'info'}>{line.message}</Alert>}
-                {line.state !== 'off' && (
+                {line.message && line.state !== 'blocked' && <Alert severity={line.state === 'failed' ? 'error' : 'info'}>{line.message}</Alert>}
+                {line.state !== 'off' && line.state !== 'blocked' && (
                   <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
                     <Chip size="small" variant="outlined" color={line.voice ? 'success' : 'default'} label={line.voice ? t('vw.voiceOk') : t('vw.voiceNo')} />
                     <Chip size="small" variant="outlined" color={line.sms ? 'success' : 'default'} label={line.sms ? t('vw.smsOk') : t('vw.smsNo')} />
@@ -336,7 +390,7 @@ export const VowifiPage: React.FC = () => {
                     {(
                       [
                         ['onFor', span(now - info.since)],
-                        ['network', info.network],
+                        ['network', carrier(info.network)],
                         ['lastSignal', info.alive_at ? t('vw.ago', { time: span(now - info.alive_at) }) : '--'],
                         ['phones', phones.length ? phones.map((p) => p.ip).join(', ') : t('vw.none')],
                         ['callCount', String(calls.length)],
@@ -484,6 +538,19 @@ export const VowifiPage: React.FC = () => {
                   />
                 ))}
               </Box>
+              <Box>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={status.ims_off}
+                      disabled={busy}
+                      onChange={(e) => (e.target.checked ? setDialog('ims') : void run('/api/vowifi/config', 'POST', { ims_off: false }, t('vw.saved')))}
+                    />
+                  }
+                  label={<HelpLabel label={t('vw.imsOff')} tip={t('tips.vwIms')} />}
+                />
+                {status.ims_changed && <Alert severity="warning">{t('vw.imsChanged')}</Alert>}
+              </Box>
               <Stack direction="row" spacing={1}>
                 <Button variant="contained" disabled={busy || !dirty} onClick={() => void saveSettings()}>
                   {t('vw.save')}
@@ -492,6 +559,35 @@ export const VowifiPage: React.FC = () => {
                   {t('vw.discard')}
                 </Button>
               </Stack>
+            </Stack>
+          </CardContent>
+        </Card>
+      )}
+
+      {installed && status.profiles.length > 0 && (
+        <Card>
+          <CardHeader title={t('vw.profilesTitle')} subheader={t('vw.profilesHint')} />
+          <CardContent>
+            <Stack spacing={1}>
+              {status.profiles.map((p) => (
+                <Stack key={p.id} direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
+                  <Typography variant="body2" sx={{ flexGrow: 1 }}>
+                    {label(p)}
+                    {p.active && ` · ${t('vw.inUse')}`}
+                  </Typography>
+                  <Chip size="small" variant="outlined" color={p.state === 'allowed' ? 'success' : 'error'} label={t(`vw.pstate.${p.state}`)} />
+                  <Button
+                    size="small"
+                    disabled={busy}
+                    onClick={() => approve(p.id, p.state !== 'allowed', t(p.state === 'allowed' ? 'vw.refused' : 'vw.allowed'))}
+                  >
+                    {t(p.state === 'allowed' ? 'vw.refuse' : 'vw.allow')}
+                  </Button>
+                  <Button size="small" color="error" disabled={busy} onClick={() => approve(p.id, null, t('vw.forgotten'))}>
+                    {t('vw.forget')}
+                  </Button>
+                </Stack>
+              ))}
             </Stack>
           </CardContent>
         </Card>
@@ -638,6 +734,23 @@ export const VowifiPage: React.FC = () => {
             }}
           >
             {t('vw.newPassword')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={dialog === 'ims'} onClose={() => setDialog(null)}>
+        <DialogTitle>{t('vw.imsOff')}</DialogTitle>
+        <DialogContent>{t('vw.imsConfirm')}</DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDialog(null)}>{t('vw.cancel')}</Button>
+          <Button
+            color="warning"
+            onClick={() => {
+              setDialog(null);
+              void run('/api/vowifi/config', 'POST', { ims_off: true }, t('vw.saved'));
+            }}
+          >
+            {t('vw.imsEnable')}
           </Button>
         </DialogActions>
       </Dialog>

@@ -25,7 +25,7 @@ func TestVowifiRoutes(t *testing.T) {
 		srv.Handler().ServeHTTP(w, r)
 		return w.Code, w.Body.String()
 	}
-	for _, x := range [][3]string{{"POST", "config", `{"enabled":true}`}, {"POST", "config", `{"new_password":true}`}, {"POST", "install", `{"accept":true}`}, {"GET", "account", ""}, {"GET", "log", ""}, {"POST", "restart", ""}, {"POST", "config", `{"enabled":false,"port":5070}`}, {"GET", "sms", ""}} {
+	for _, x := range [][3]string{{"POST", "config", `{"enabled":true}`}, {"POST", "config", `{"new_password":true}`}, {"POST", "install", `{"accept":true}`}, {"GET", "account", ""}, {"GET", "log", ""}, {"POST", "restart", ""}, {"POST", "profile", `{"id":"x","allow":true}`}, {"POST", "config", `{"enabled":false,"port":5070}`}, {"GET", "sms", ""}} {
 		if c, b := do(x[0], "/api/vowifi/"+x[1]+"?lang=en", x[2], ""); c != 400 || !strings.Contains(b, "Set a PIN") {
 			t.Fatal(x, c, b)
 		}
@@ -33,7 +33,7 @@ func TestVowifiRoutes(t *testing.T) {
 	if err := st.Update(func(c *Config) { c.PIN = "123456" }); err != nil {
 		t.Fatal(err)
 	}
-	for _, x := range [][2]string{{"GET", "/api/vowifi/status"}, {"GET", "/api/vowifi/account"}, {"GET", "/api/vowifi/sms"}, {"GET", "/api/vowifi/license"}, {"GET", "/api/vowifi/log"}, {"DELETE", "/api/vowifi/log"}, {"POST", "/api/vowifi/restart"},
+	for _, x := range [][2]string{{"GET", "/api/vowifi/status"}, {"GET", "/api/vowifi/account"}, {"GET", "/api/vowifi/sms"}, {"GET", "/api/vowifi/license"}, {"GET", "/api/vowifi/log"}, {"DELETE", "/api/vowifi/log"}, {"POST", "/api/vowifi/restart"}, {"POST", "/api/vowifi/profile"},
 		{"POST", "/api/vowifi/install"}, {"POST", "/api/vowifi/config"}, {"DELETE", "/api/vowifi"}} {
 		if c, b := do(x[0], x[1], "{}", ""); c != 401 {
 			t.Fatal(x, c, b)
