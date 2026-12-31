@@ -298,11 +298,15 @@ export interface ThrottlingStatus {
 
 export interface PowerRailInfo {
   id: string;
+  channel?: string;
   name: string;
   label: string;
-  group: 'input' | 'cpu' | 'modem' | 'memory' | 'pmic' | 'sim' | string;
+  group: 'input' | 'crystal' | 'pmic_adc' | 'auxadc' | string;
+  kind?: 'voltage_adc' | 'adc_sensor' | string;
+  unit?: 'V' | 'mV' | string;
   mv: number;
   v: number;
+  raw?: number;
   state: string;
   source?: string;
 }
@@ -310,8 +314,87 @@ export interface PowerRailInfo {
 export interface PowerTelemetry {
   available?: boolean;
   source?: string;
+  measured_only?: boolean;
   vsys_mv?: number | null;
+  vsys_v?: number | null;
+  vsys_raw?: number | null;
+  vsys_min_mv?: number | null;
+  vsys_max_mv?: number | null;
+  vsys_droop_mv?: number | null;
+  vsys_samples?: number | null;
+  channels?: PowerRailInfo[];
   rails?: PowerRailInfo[];
+}
+
+export interface ThermalZoneDetail {
+  id: string;
+  zone: string;
+  label: string;
+  group: 'soc' | 'modem' | 'pmic' | 'wifi' | string;
+  temp_c: number;
+  passive_trip_c?: number | null;
+  critical_trip_c?: number | null;
+  headroom_c?: number | null;
+}
+
+export interface CpuResidencyState {
+  mhz: number;
+  ticks: number;
+  pct: number;
+}
+
+export interface CpuResidencyInfo {
+  available?: boolean;
+  cur_mhz?: number | null;
+  total_ticks?: number;
+  total_trans?: number | null;
+  states?: CpuResidencyState[];
+}
+
+export interface PcieLinkInfo {
+  slot: string;
+  vendor: string;
+  device: string;
+  label: string;
+  is_bridge?: boolean;
+  cur_speed: string;
+  cur_width: number;
+  max_speed: string;
+  max_width: number;
+  degraded?: boolean;
+}
+
+export interface HwSensorsTelemetry {
+  thermal_zones?: ThermalZoneDetail[];
+  cpu_residency?: CpuResidencyInfo;
+  pcie_links?: PcieLinkInfo[];
+}
+
+export interface HwHistorySample {
+  ts: number;
+  vsys_mv?: number | null;
+  tsx_mv?: number | null;
+  dcxo_mv?: number | null;
+  soc_c?: number | null;
+  md5g_c?: number | null;
+  nrpa_c?: number | null;
+  pmic_c?: number | null;
+  wifi5_c?: number | null;
+  cpu_mhz?: number | null;
+  fan_rpm?: number | null;
+}
+
+export interface HwHistoryResponse {
+  interval_s: number;
+  capacity: number;
+  count: number;
+  vsys_stats?: {
+    min_mv?: number | null;
+    max_mv?: number | null;
+    droop_mv?: number | null;
+    samples?: number;
+  };
+  samples: HwHistorySample[];
 }
 
 export interface EstimatedTower {
@@ -373,6 +456,7 @@ export interface TelemetryData {
   thermals?: Record<string, number | null>;
   throttling?: ThrottlingStatus;
   power?: PowerTelemetry;
+  hw_sensors?: HwSensorsTelemetry;
   system?: {
     uptime_sec?: number | null;
     cpu_pct?: number | null;

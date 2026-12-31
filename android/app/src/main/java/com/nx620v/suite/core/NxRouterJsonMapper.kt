@@ -13,6 +13,11 @@ import com.nx620v.suite.data.CellInfo
 import com.nx620v.suite.data.ConfigProfileItem
 import com.nx620v.suite.data.CoolingDeviceInfo
 import com.nx620v.suite.data.CpuFreqInfo
+import com.nx620v.suite.data.CpuResidencyInfo
+import com.nx620v.suite.data.CpuResidencyState
+import com.nx620v.suite.data.HwSensorsTelemetry
+import com.nx620v.suite.data.PcieLinkInfo
+import com.nx620v.suite.data.ThermalZoneDetail
 import com.nx620v.suite.data.DaemonStatus
 import com.nx620v.suite.data.DdnsProfile
 import com.nx620v.suite.data.DdnsProviderMeta
@@ -435,6 +440,7 @@ object NxRouterJsonMapper {
             thermals = thermMap,
             throttling = throttling,
             power = parsePower(o.obj("power")),
+            hwSensors = parseHwSensors(o.obj("hw_sensors")),
             system = system,
             ethPorts = ethList,
             wifi24 = parseWifiSummary("ra0", ra0Up, check160 = false),
@@ -579,27 +585,87 @@ object NxRouterJsonMapper {
                 logControld = diagObj.boolNull("log_controld") ?: false,
             ),
             power = parsePower(o.obj("power")),
+            hwSensors = parseHwSensors(o.obj("hw_sensors")),
         )
     }
 
     private fun parsePower(o: JsonObject?): PowerTelemetry {
         if (o == null) return PowerTelemetry()
-        val rails = o.arr("rails").map { r ->
+        val arr = o.arr("channels").ifEmpty { o.arr("rails") }
+        val rails = arr.map { r ->
             PowerRailInfo(
                 id = r.strOr("id"),
+                channel = r.strOr("channel"),
                 name = r.strOr("name"),
                 label = r.strOr("label").ifBlank { r.strOr("name") },
                 group = r.strOr("group"),
+                unit = r.strOr("unit", "mV"),
                 mv = r.dblNull("mv") ?: 0.0,
                 v = r.dblNull("v") ?: ((r.dblNull("mv") ?: 0.0) / 1000.0),
-                state = r.strOr("state", "enabled"),
+                raw = r.intNull("raw"),
+                state = r.strOr("state", "measured"),
             )
         }
         return PowerTelemetry(
             available = (o.boolNull("available") ?: false) && rails.isNotEmpty(),
             source = o.strOr("source"),
+            measuredOnly = o.boolNull("measured_only") ?: true,
             vsysMv = o.dblNull("vsys_mv"),
+            vsysRaw = o.intNull("vsys_raw"),
+            vsysMinMv = o.dblNull("vsys_min_mv"),
+            vsysMaxMv = o.dblNull("vsys_max_mv"),
+            vsysDroopMv = o.dblNull("vsys_droop_mv"),
+            vsysSamples = o.intNull("vsys_samples"),
             rails = rails,
+        )
+    }
+
+    private fun parseHwSensors(o: JsonObject?): HwSensorsTelemetry {
+        if (o == null) return HwSensorsTelemetry()
+        val zones = o.arr("thermal_zones").map { z ->
+            ThermalZoneDetail(
+                id = z.strOr("id"),
+                zone = z.strOr("zone"),
+                label = z.strOr("label").ifBlank { z.strOr("id") },
+                group = z.strOr("group", "soc"),
+                tempC = z.dblNull("temp_c") ?: 0.0,
+                passiveTripC = z.dblNull("passive_trip_c"),
+                criticalTripC = z.dblNull("critical_trip_c"),
+                headroomC = z.dblNull("headroom_c"),
+            )
+        }
+        val cpuObj = o.obj("cpu_residency")
+        val cpuRes = CpuResidencyInfo(
+            available = cpuObj.boolNull("available") ?: false,
+            curMhz = cpuObj.intNull("cur_mhz"),
+            totalTicks = cpuObj.longNull("total_ticks") ?: 0L,
+            totalTrans = cpuObj.longNull("total_trans"),
+            states = cpuObj.arr("states").map { st ->
+                CpuResidencyState(
+                    mhz = st.intNull("mhz") ?: 0,
+                    ticks = st.longNull("ticks") ?: 0L,
+                    pct = st.dblNull("pct") ?: 0.0,
+                )
+            },
+        )
+        val pcie = o.arr("pcie_links").map { p ->
+            PcieLinkInfo(
+                slot = p.strOr("slot"),
+                vendor = p.strOr("vendor"),
+                device = p.strOr("device"),
+                label = p.strOr("label").ifBlank { p.strOr("slot") },
+                isBridge = p.boolNull("is_bridge") ?: false,
+                curSpeed = p.strOr("cur_speed"),
+                curWidth = p.intNull("cur_width") ?: 0,
+                maxSpeed = p.strOr("max_speed"),
+                maxWidth = p.intNull("max_width") ?: 0,
+                degraded = p.boolNull("degraded") ?: false,
+            )
+        }
+        return HwSensorsTelemetry(
+            thermalZones = zones,
+            cpuResidency = cpuRes,
+            pcieLinks = pcie,
         )
     }
 
