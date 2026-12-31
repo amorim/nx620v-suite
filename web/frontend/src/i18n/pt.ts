@@ -13,7 +13,7 @@ const pt: TranslationSchema = {
     wireguard: 'WireGuard',
     ddns: 'DDNS',
     telegram: 'Telegram',
-    vowifi: 'VoWiFi',
+    vowifi: 'Telefone',
     comms: 'Comms',
     esim: 'eSIM',
     eng: 'Engenharia',

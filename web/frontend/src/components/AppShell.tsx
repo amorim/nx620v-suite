@@ -154,7 +154,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       { label: t('nav.wireguard'), category: 'Tab', run: () => setActiveTab('wireguard') },
       { label: t('nav.ddns'), category: 'Tab', run: () => setActiveTab('ddns') },
       { label: t('nav.telegram'), category: 'Tab', run: () => setActiveTab('telegram') },
-      { label: t('nav.vowifi'), category: 'Tab', run: () => setActiveTab('vowifi') },
+      { label: `${t('nav.vowifi')} (VoWiFi / VoLTE)`, category: 'Tab', run: () => setActiveTab('vowifi') },
       { label: t('nav.comms'), category: 'Tab', run: () => setActiveTab('comms') },
       { label: t('nav.esim'), category: 'Tab', run: () => setActiveTab('esim') },
       {

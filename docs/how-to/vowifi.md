@@ -4,14 +4,14 @@
 
 ## Português
 
-A aba **VoWiFi** registra a linha do seu chip na operadora pela internet e a entrega como um ramal SIP. Você liga e atende por um aplicativo comum, como o Linphone, com o celular no Wi-Fi do roteador.
+A aba **Telefone** registra a linha do seu chip na operadora, por VoWiFi ou VoLTE, e a entrega como um ramal SIP. Você liga e atende por um aplicativo comum, como o Linphone, com o celular no Wi-Fi do roteador.
 
 É um recurso **experimental**, sem vínculo com a operadora. Só foi testado com a Vivo.
 
 ### Usar
 
 1. Defina um PIN em **Config.** Sem ele, a aba não deixa instalar nem ligar a linha.
-2. Na aba **VoWiFi**, leia os avisos, aceite a licença e toque em **Baixar e instalar**.
+2. Na aba **Telefone**, leia os avisos, aceite a licença e toque em **Baixar e instalar**.
 3. Ative **Linha ligada**, autorize o perfil do chip e espere o estado **Registrada**.
 4. Em **Conta para o telefone**, toque em **Mostrar** e copie os dados para o aplicativo SIP.
 5. No aplicativo, use UDP, sem criptografia de mídia, e ponha o G.722 no topo dos codecs.
@@ -81,14 +81,14 @@ Toque em **Remover**. Os programas são apagados; os SMS recebidos só saem se v
 
 > **Not for emergencies.** Numbers such as 190, 192 and 193 are refused. Always keep another phone at hand.
 
-The **VoWiFi** tab registers your SIM's line with the carrier over the internet and offers it as a SIP extension. You make and answer calls from an ordinary app such as Linphone, with the phone on the router's Wi-Fi.
+The **Phone** tab registers your SIM's line with the carrier, over VoWiFi or VoLTE, and offers it as a SIP extension. You make and answer calls from an ordinary app such as Linphone, with the phone on the router's Wi-Fi.
 
 It is **experimental** and not affiliated with the carrier. It has only been tested with Vivo, in Brazil.
 
 ### Using it
 
 1. Set a PIN in **Settings**. Without one, the tab will not install the component or turn the line on.
-2. In the **VoWiFi** tab, read the notices, accept the license and tap **Download and install**.
+2. In the **Phone** tab, read the notices, accept the license and tap **Download and install**.
 3. Turn **Line on**, allow the SIM profile and wait for the **Registered** state.
 4. In **Phone account**, tap **Show** and copy the details into the SIP app.
 5. In the app, use UDP, no media encryption, and put G.722 first in the codec list.

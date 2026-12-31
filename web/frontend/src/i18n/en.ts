@@ -11,7 +11,7 @@ const en = {
     wireguard: 'WireGuard',
     ddns: 'DDNS',
     telegram: 'Telegram',
-    vowifi: 'VoWiFi',
+    vowifi: 'Phone',
     comms: 'Comms',
     esim: 'eSIM',
     eng: 'Engineering',
