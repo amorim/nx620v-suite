@@ -252,6 +252,9 @@ func (s *Service) session(ctx context.Context, id identity, volte bool) (err err
 		phone: {"listen": net.JoinHostPort(ip, strconv.Itoa(cfg.port())), "user": cfg.User, "password": cfg.Password, "engine": "http://" + engineAddr,
 			"token": token, "area_code": cfg.AreaCode, "register": true, "max_call_minutes": cfg.MaxCall},
 	}
+	if cfg.Intl && s.intlReady() {
+		files[phone]["international"] = true
+	}
 	if volte { // o modem ja tem o chip: nada dele precisa ser escrito
 		files[conf] = M{"listen": engineAddr, "token": token}
 	}

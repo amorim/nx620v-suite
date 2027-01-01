@@ -66,6 +66,8 @@ interface VwStatus {
   wifi_ready: boolean;
   outdated: boolean;
   ims_off: boolean;
+  international: boolean;
+  international_ready: boolean;
   ims_changed: boolean;
   installed: string;
   available: string;
@@ -167,7 +169,7 @@ export const VowifiPage: React.FC = () => {
   const [technical, setTechnical] = useState(false);
   const [account, setAccount] = useState<Account | null>(null);
   const [license, setLicense] = useState('');
-  const [dialog, setDialog] = useState<'remove' | 'password' | 'ims' | 'mode' | 'wifi' | 'removeWifi' | null>(null);
+  const [dialog, setDialog] = useState<'remove' | 'password' | 'ims' | 'intl' | 'mode' | 'wifi' | 'removeWifi' | null>(null);
   const [purge, setPurge] = useState(false);
 
   const load = useCallback(async () => {
@@ -580,6 +582,25 @@ export const VowifiPage: React.FC = () => {
                   />
                 ))}
               </Box>
+              <Box>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={status.international && status.international_ready}
+                      disabled={busy || !status.international_ready}
+                      onChange={(e) =>
+                        e.target.checked ? setDialog('intl') : void run('/api/vowifi/config', 'POST', { international: false }, t('vw.saved'))
+                      }
+                    />
+                  }
+                  label={<HelpLabel label={t('vw.intl')} tip={t('tips.vwIntl')} />}
+                />
+                {!status.international_ready && (
+                  <Typography variant="body2" color="text.secondary">
+                    {t('vw.intlOld')}
+                  </Typography>
+                )}
+              </Box>
               <Box sx={volte ? { display: 'none' } : undefined}>
                 <FormControlLabel
                   control={
@@ -792,6 +813,23 @@ export const VowifiPage: React.FC = () => {
             }}
           >
             {t('vw.imsEnable')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={dialog === 'intl'} onClose={() => setDialog(null)}>
+        <DialogTitle>{t('vw.intl')}</DialogTitle>
+        <DialogContent>{t('vw.intlConfirm')}</DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDialog(null)}>{t('vw.cancel')}</Button>
+          <Button
+            color="warning"
+            onClick={() => {
+              setDialog(null);
+              void run('/api/vowifi/config', 'POST', { international: true }, t('vw.saved'));
+            }}
+          >
+            {t('vw.intlEnable')}
           </Button>
         </DialogActions>
       </Dialog>

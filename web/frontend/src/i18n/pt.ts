@@ -1176,6 +1176,10 @@ const pt: TranslationSchema = {
     profilesTitle: 'Perfis conhecidos',
     profilesHint: 'Um perfil autorizado registra sozinho quando volta a ser usado.',
     imsOff: 'Desligar o VoLTE do modem com a linha registrada',
+    intl: 'Permitir ligações internacionais',
+    intlConfirm: 'Essas ligações podem custar caro, e a cobrança vem na sua linha. Quem tiver a senha do ramal também poderá fazê-las. Disque com + e o código do país, como +351. Satélite, 0900 e números especiais continuam bloqueados. Salvar reinicia a linha.',
+    intlEnable: 'Entendi, permitir',
+    intlOld: 'Exige o componente 0.2.2 ou mais novo.',
     imsConfirm: 'O telefone analógico ligado ao roteador pode parar de fazer e receber chamadas, inclusive para o 190. A internet pode cair por instantes. O painel religa o VoLTE quando você desliga a linha, quando ela fica 10 minutos fora ou quando o painel é encerrado. Se faltar energia, ele só volta depois que o painel abrir de novo.',
     imsEnable: 'Entendi, ativar',
     imsChanged: 'O VoLTE do modem está desligado pelo painel.',
@@ -1277,6 +1281,7 @@ const pt: TranslationSchema = {
     slPauseMobiledog: 'Pausa o watchdog do firmware para evitar reset do modem durante a passagem do satélite.',
     slKeepalive: 'Envia sondas leves periódicas para manter ativa a sessão de dados via satélite.',
     // VoWiFi
+    vwIntl: 'Libera números de outros países, sempre discados com +. Depende de a sua operadora e o seu plano permitirem.',
     vwIms: 'Evita que a operadora divida chamadas e SMS entre o modem e o VoWiFi. Só age com a linha registrada.',
     vwEnabled: 'Registra a sua linha na operadora pelo caminho escolhido e a mantém ligada, inclusive depois de o painel reiniciar.',
     // Telegram

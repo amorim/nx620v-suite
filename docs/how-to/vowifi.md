@@ -20,7 +20,7 @@ A aba **Telefone** registra a linha do seu chip na operadora, por VoLTE ou VoWiF
 
 - **Custo:** as chamadas saem pela sua linha, conforme o seu plano. Quem tiver a senha do ramal pode ligar.
 - **SMS:** no VoLTE, ficam com o modem. No VoWiFi, podem chegar por ele. A aba **Comms** e o bot do Telegram mostram os dois caminhos juntos.
-- **Uma chamada por vez**, e só para números brasileiros comuns: nada de 0800, 0900 ou internacional.
+- **Uma chamada por vez**, e só para números brasileiros comuns: nada de 0800 ou 0900. Ligações internacionais são opcionais; veja **Ajustes**.
 - **Rede:** o ramal só atende na rede de casa. A voz entre o celular e o roteador não é criptografada.
 - **Tela apagada:** no Android, permita que o aplicativo rode em segundo plano. No iPhone, ele só toca enquanto estiver aberto.
 - **Trocar o eSIM:** a linha dá baixa antes da troca. Um perfil novo fica parado até você autorizar; um já autorizado registra sozinho. Trocas feitas fora do painel são notadas em cerca de 30 segundos.
@@ -31,6 +31,7 @@ A aba **Telefone** registra a linha do seu chip na operadora, por VoLTE ou VoWiF
 ### Ajustes e registro
 
 - **Ajustes:** usuário, senha própria, porta, DDD e duração máxima das chamadas. Salvar reinicia a linha.
+- **Ligações internacionais:** vêm desligadas, porque podem custar caro e qualquer um com a senha do ramal poderia fazê-las. Ligue a opção em **Ajustes** e disque com `+` e o código do país, como `+351`. Satélite, números premium e serviços especiais continuam bloqueados. Exige o componente 0.2.2 e nunca foi testado em uma operadora.
 - **Chamadas:** duração, codec, pacotes perdidos e quem encerrou. Os números não são guardados.
 - **Registro:** o que aconteceu com a linha, os telefones, os SMS e o chip, com filtro, detalhes técnicos e botão para baixar. Fica só na memória e recomeça com o painel.
 - **O telefone não conecta?** Veja o filtro **Telefones**: senha errada aparece ali. Se nada aparecer, o celular não está chegando ao roteador.
@@ -48,8 +49,9 @@ A aba **Telefone** registra a linha do seu chip na operadora, por VoLTE ou VoWiF
 
 - **Só um por vez**, para a operadora não dividir as chamadas.
 - **No VoLTE**, o painel liga o IMS do modem enquanto a linha estiver ativa e depois o devolve ao que era. Se faltar energia, ele faz isso quando abrir de novo.
+- **Ajustes gravados no modem:** desde o componente 0.2.2, a linha por VoLTE corrige os ajustes de IMS que impedem o registro em algumas operadoras. Eles **continuam gravados** depois de desligar a linha. Quando algum muda, a internet cai por alguns segundos.
 - **Um telefone na porta analógica** pode tocar junto no VoLTE.
-- **Estado do VoLTE:** chamadas funcionaram com um telefone Android na Vivo e na rede 724-77; na 724-02, o modem não registrou. Uso por várias horas ainda não foi testado.
+- **Estado do VoLTE:** chamadas funcionaram com um telefone Android na Vivo e na rede 724-77. Na 724-02, uma chamada feita pelo Android funcionou com o componente 0.2.2; receber ainda não foi testado. O projeto dos programas também relata chamadas na 724-03 e na 724-10. Uso por várias horas ainda não foi testado.
 - **Estado do VoWiFi:** funcionou na Vivo; a rede 724-77 recusou a linha.
 - **A troca não é automática:** se um caminho falhar, escolha o outro.
 
@@ -99,7 +101,7 @@ It is **experimental** and not affiliated with the carrier. It has been tested o
 
 - **Cost:** calls go through your line, according to your plan. Anyone with the extension password can call.
 - **SMS:** with VoLTE, they stay with the modem. With VoWiFi, they may arrive over it. The **Comms** tab and the Telegram bot show both paths together.
-- **One call at a time**, and only to ordinary Brazilian numbers: no toll-free, premium or international numbers.
+- **One call at a time**, and only to ordinary Brazilian numbers: no toll-free or premium numbers. International calls are optional; see **Settings**.
 - **Network:** the extension only works on the home network. Voice between the phone and the router is not encrypted.
 - **Screen off:** on Android, let the app run in the background. On iPhone, it rings only while open.
 - **Switching eSIM profiles:** the line signs off before the switch. A new profile stays off until you allow it; an allowed one registers by itself. Switches made outside the panel are noticed in about 30 seconds.
@@ -110,6 +112,7 @@ It is **experimental** and not affiliated with the carrier. It has been tested o
 ### Settings and log
 
 - **Settings:** user, your own password, port, area code and longest call. Saving restarts the line.
+- **International calls:** off by default, because they can be expensive and anyone with the extension password could make them. Turn the option on in **Settings** and dial with `+` and the country code, such as `+351`. Satellite, premium and special-service numbers stay blocked. It needs component 0.2.2 and was never tested on a carrier.
 - **Calls:** duration, codec, lost packets and who ended them. Numbers are not stored.
 - **Log:** what happened to the line, phones, SMS and SIM, with filters, technical details and a download button. It stays in memory only and starts over with the panel.
 - **Phone will not connect?** Check the **Phones** filter: a wrong password shows up there. If nothing does, the phone is not reaching the router.
@@ -127,8 +130,9 @@ It is **experimental** and not affiliated with the carrier. It has been tested o
 
 - **Only one at a time**, so the carrier does not split the calls.
 - **With VoLTE**, the panel turns the modem's IMS on while the line is active and then puts it back. After a power cut, it does so when it runs again.
+- **Settings saved in the modem:** since component 0.2.2, the VoLTE line corrects the IMS settings that block registration on some carriers. They **stay saved** after the line is turned off. When one changes, the internet drops for some seconds.
 - **A phone on the analog port** may ring too with VoLTE.
-- **State of VoLTE:** calls worked with an Android phone on Vivo and on network 724-77; on 724-02 the modem did not register. Use for several hours has not been tested.
+- **State of VoLTE:** calls worked with an Android phone on Vivo and on network 724-77. On 724-02, a call made from the Android phone worked with component 0.2.2; receiving one was not tested. The programs' project also reports calls on 724-03 and 724-10. Use for several hours has not been tested.
 - **State of VoWiFi:** it worked on Vivo; network 724-77 refused the line.
 - **There is no automatic switch:** if one path fails, choose the other.
 

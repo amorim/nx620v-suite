@@ -1174,6 +1174,10 @@ const en = {
     profilesTitle: 'Known profiles',
     profilesHint: 'An allowed profile registers by itself when it is used again.',
     imsOff: 'Turn off the modem\'s VoLTE while the line is registered',
+    intl: 'Allow international calls',
+    intlConfirm: 'These calls can be expensive, and they are charged to your line. Anyone with the extension password can make them too. Dial with + and the country code, such as +351. Satellite, premium and special numbers stay blocked. Saving restarts the line.',
+    intlEnable: 'I understand, allow',
+    intlOld: 'Requires component 0.2.2 or newer.',
     imsConfirm: 'The analog phone plugged into the router may stop making and receiving calls, including to emergency numbers. The internet may drop for a moment. The panel turns VoLTE back on when you turn the line off, when it has been down for 10 minutes, or when the panel is stopped. After a power cut, it only comes back once the panel is running again.',
     imsEnable: 'I understand, enable',
     imsChanged: 'The panel has turned the modem\'s VoLTE off.',
@@ -1275,6 +1279,7 @@ const en = {
     slPauseMobiledog: 'Pauses the firmware watchdog so it does not reset the modem during satellite pass acquisition.',
     slKeepalive: 'Sends lightweight periodic probes to keep the satellite data session alive.',
     // VoWiFi
+    vwIntl: 'Allows numbers of other countries, always dialed with +. It depends on your carrier and plan.',
     vwIms: 'Keeps the carrier from splitting calls and SMS between the modem and VoWiFi. It only acts while the line is registered.',
     vwEnabled: 'Registers your line with the carrier through the chosen path and keeps it on, even after the panel restarts.',
     // Telegram
