@@ -103,7 +103,7 @@ func NewServer(st *Store, m *Modem, api DataModel) (*Server, error) {
 	}
 	baseDir := filepath.Dir(st.path)
 	s.data = NewDataDB(filepath.Join(baseDir, "nx-data.db"))
-	s.anatel = NewAnatel(s.data, baseDir, m.sh)
+	s.anatel = NewAnatel()
 	s.wg = NewWireGuard(m.sh, st, baseDir)
 	s.ddns = NewDDNS(m.sh, baseDir, s.wg.detectWAN)
 	s.clat = NewClatService(m.sh, st, func() { s.broadcastState("/api/clat/status") })
@@ -184,15 +184,27 @@ func (s *Server) beamRatContext() BeamRatContext {
 	if r, ok := toFloat(tel["rat_active"]); ok {
 		rat = int(r)
 	}
+	var scsKhz, pci, arfcn int
+	if srv, ok := tel["serving"].(M); ok {
+		if v, ok := toFloat(srv["scs_khz"]); ok && v > 0 {
+			scsKhz = int(v)
+		}
+		if v, ok := toFloat(srv["pci"]); ok && v >= 0 {
+			pci = int(v)
+		}
+		if v, ok := toFloat(srv["arfcn"]); ok && v > 0 {
+			arfcn = int(v)
+		}
+	}
 	switch {
 	case isEndc || strings.Contains(badge, "NSA") || strings.Contains(badge, "EN-DC"):
-		return BeamRatContext{Mode: "5g_nsa", HasNR: nrCnt > 0, IsNSA: true}
+		return BeamRatContext{Mode: "5g_nsa", HasNR: nrCnt > 0, IsNSA: true, SCSKhz: scsKhz, PCI: pci, ARFCN: arfcn}
 	case rat == 11 || strings.Contains(badge, "5G") || nrCnt > 0:
-		return BeamRatContext{Mode: "5g_sa", HasNR: true}
+		return BeamRatContext{Mode: "5g_sa", HasNR: true, SCSKhz: scsKhz, PCI: pci, ARFCN: arfcn}
 	case rat == 7 || strings.Contains(badge, "4G") || strings.Contains(badge, "LTE"):
-		return BeamRatContext{Mode: "4g", HasNR: false, Is4G: true}
+		return BeamRatContext{Mode: "4g", HasNR: false, Is4G: true, SCSKhz: scsKhz, PCI: pci, ARFCN: arfcn}
 	default:
-		return BeamRatContext{Mode: "other", HasNR: nrCnt > 0}
+		return BeamRatContext{Mode: "other", HasNR: nrCnt > 0, SCSKhz: scsKhz, PCI: pci, ARFCN: arfcn}
 	}
 }
 
@@ -470,7 +482,7 @@ func (s *Server) Handler() http.Handler {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		if r.TLS == nil && s.tlsInfo.Enabled && s.store.S("tls_force_https") == "1" && !isLoopbackAddr(r.RemoteAddr) &&
 			r.URL.Path != "/healthz" && r.URL.Path != "/api/tls/cert.pem" && r.URL.Path != "/api/tls/info" {
 			target := "https://" + r.Host + r.URL.RequestURI()
@@ -645,8 +657,8 @@ func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		"settings":          s.settingsSnapshot(),
 		"supported_bands":   M{"umts": supportedUMTS, "lte": supportedLTE, "nr": supportedNR},
 		"ufs":               brUFs, "presets": c.Presets, "fan": s.fan.Status(), "starlink_passes": s.sl.Passes(),
-		"anatel":      s.data.AnatelStatus(),
-		"anatel_sync": s.anatel.SyncState(),
+		"anatel":      M{"total_sites": 0, "ufs": []M{}},
+		"anatel_sync": M{"running": false, "phase": "idle", "progress": 0},
 		"sessions":    s.rec.List(100, 0), "telemetry": last,
 	}
 	for k, v := range page {
@@ -836,7 +848,7 @@ func (s *Server) collectWithOpts(sc Scope, needPayload bool) (json.RawMessage, e
 	tel["fan"] = s.fan.evaluate(tel["fan"].(M))
 	s.sl.Process(tel)
 	if !needPayload {
-		// Sem clientes WS nem gravacao: evita query SQLite Anatel e serializacao JSON desnecessarias.
+		// Sem clientes WS nem gravacao: evita serializacao JSON desnecessaria.
 		return nil, nil
 	}
 	for k, v := range s.states() {
@@ -844,19 +856,6 @@ func (s *Server) collectWithOpts(sc Scope, needPayload bool) (json.RawMessage, e
 	}
 	run, _ := s.ubus.State()
 	est := []M{}
-	if cfg := s.store.Get(); cfg.Lat != "" && cfg.Lon != "" {
-		if lat, e1 := strconv.ParseFloat(cfg.Lat, 64); e1 == nil {
-			if lon, e2 := strconv.ParseFloat(cfg.Lon, 64); e2 == nil {
-				serving, _ := tel["serving"].(M)
-				op := str(serving["operator"])
-				tech := or(str(tel["tech_badge"]), str(serving["rat_name"]))
-				band := str(serving["band"])
-				if towers, err := s.anatel.EstimateServingTower(lat, lon, op, tech, band, 15.0); err == nil && len(towers) > 0 {
-					est = towers
-				}
-			}
-		}
-	}
 	if pwr, ok := tel["power"].(M); ok && s.hwHist != nil {
 		tel["power"] = s.hwHist.EnrichPower(pwr)
 	}
@@ -917,6 +916,23 @@ func (s *Server) collectWithOpts(sc Scope, needPayload bool) (json.RawMessage, e
 						}
 					}
 				}
+			}
+		}
+		if ta := s.beam.TimingAdvance(); ta != nil {
+			if srv, ok := tel["serving"].(M); ok {
+				srv["timing_advance"] = ta.Value
+				srv["ta_distance_m"] = ta.DistanceM
+				srv["ta_source"] = ta.Source
+				srv["ta_tech"] = ta.Tech
+				if ta.SCSKhz > 0 {
+					srv["ta_scs_khz"] = ta.SCSKhz
+				}
+				srv["ta_updated_at"] = ta.UpdatedAt
+			}
+			if ex, ok := tel["extra_rf"].(M); ok {
+				ex["timing_advance"] = ta.Value
+				ex["ta_distance_m"] = ta.DistanceM
+				ex["ta_source"] = ta.Source
 			}
 		}
 	}

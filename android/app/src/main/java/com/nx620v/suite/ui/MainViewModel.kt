@@ -23,8 +23,10 @@ import com.nx620v.suite.core.RouterConfig
 import com.nx620v.suite.core.SettingsStore
 import com.nx620v.suite.core.SshBridge
 import com.nx620v.suite.core.TPLinkGdprClient
+import com.nx620v.suite.data.AnatelCluster
 import com.nx620v.suite.data.AnatelSite
 import com.nx620v.suite.data.AnatelStatus
+import com.nx620v.suite.data.anatel.LocalAnatelStore
 import com.nx620v.suite.data.BandScanEntry
 import com.nx620v.suite.data.BeamformingSnapshot
 import com.nx620v.suite.data.ConfigProfileItem
@@ -179,6 +181,8 @@ data class AppUiState(
     val recordingSessionId: Int? = null,
     val anatelStatus: AnatelStatus = AnatelStatus(),
     val anatelSites: List<AnatelSite> = emptyList(),
+    val anatelClusters: List<AnatelCluster> = emptyList(),
+    val anatelInViewCount: Int = 0,
     val anatelBusy: Boolean = false,
     val antennaLat: String = "",
     val antennaLon: String = "",
@@ -213,6 +217,7 @@ data class AppUiState(
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val settingsStore = SettingsStore(app)
+    private val localAnatelStore = LocalAnatelStore(app)
     private val nxRouter = NxRouterClient { _, sha256 ->
         settingsStore.savePinnedCertSha256(sha256)
         _state.update { it.copy(config = it.config.copy(pinnedCertSha256 = sha256), tlsFingerprint = sha256) }
@@ -2942,22 +2947,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun sessionExportUrl(id: Int, fmt: String): String = remoteGateway.sessionExportUrl(id, fmt)
 
     fun refreshAnatelAll() {
-        if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
             _state.update { it.copy(anatelBusy = true) }
             try {
-                val stRes = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getAnatelStatus() } }
-                stRes.onSuccess { st ->
-                    _state.update { it.copy(anatelStatus = st) }
-                    if (st.sync.running) pollAnatelSync()
-                }
-                val coordsRes = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getAntennaCoords() } }
-                coordsRes.onSuccess { (lat, lon) ->
-                    _state.update { it.copy(antennaLat = lat, antennaLon = lon) }
-                    val dLat = lat.toDoubleOrNull()
-                    val dLon = lon.toDoubleOrNull()
-                    if (dLat != null && dLon != null && (_state.value.anatelStatus.totalSites > 0)) {
-                        searchAnatelSites(radiusKm = 10.0)
+                // Load local phone SQLite cache into RAM (zero NX620v CPU / flash load)
+                val localSt = localAnatelStore.loadIntoMemory()
+                _state.update { it.copy(anatelStatus = localSt) }
+                if (hasLocalNetworkAccess() && _state.value.connected) {
+                    val coordsRes = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getAntennaCoords() } }
+                    coordsRes.onSuccess { (lat, lon) ->
+                        _state.update { it.copy(antennaLat = lat, antennaLon = lon) }
                     }
                 }
             } finally {
@@ -2967,21 +2966,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startAnatelSync(uf: String) {
-        if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
+            if (_state.value.anatelStatus.sync.running) return@launch
             _state.update { it.copy(anatelBusy = true) }
             try {
-                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.syncAnatel(uf) } }
-                res.onSuccess { sync ->
-                    _state.update {
-                        it.copy(
-                            anatelStatus = it.anatelStatus.copy(sync = sync),
-                            snackbarMessage = if (uf.isBlank()) "Sincronizando base Anatel (Brasil)..." else "Sincronizando base Anatel ($uf)...",
-                        )
-                    }
-                    pollAnatelSync()
-                }.onFailure { err ->
-                    _state.update { it.copy(snackbarMessage = "Erro ao sincronizar Anatel: ${err.message}") }
+                val st = localAnatelStore.syncFromGitHub(uf) { sync ->
+                    _state.update { it.copy(anatelStatus = it.anatelStatus.copy(sync = sync)) }
+                }
+                _state.update {
+                    it.copy(
+                        anatelStatus = st.copy(
+                            sync = it.anatelStatus.sync.copy(running = false, progress = 100, error = ""),
+                        ),
+                        snackbarMessage = "Base Anatel salva localmente (${st.totalSites} ERBs, ${st.seiSites} SEI).",
+                    )
+                }
+            } catch (err: Throwable) {
+                val msg = err.message ?: "Erro ao sincronizar base Anatel"
+                _state.update {
+                    it.copy(
+                        anatelStatus = it.anatelStatus.copy(
+                            sync = it.anatelStatus.sync.copy(running = false, phase = "Erro", error = msg),
+                        ),
+                        snackbarMessage = "Erro Anatel: $msg",
+                    )
                 }
             } finally {
                 _state.update { it.copy(anatelBusy = false) }
@@ -2989,24 +2997,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun pollAnatelSync() {
-        if (anatelSyncPollJob?.isActive == true) return
-        anatelSyncPollJob = viewModelScope.launch {
-            while (isActive) {
-                delay(1_200L)
-                val res = runCatchingNonCancel { withContext(Dispatchers.IO) { remoteGateway.getAnatelStatus() } }
-                val st = res.getOrNull() ?: break
-                _state.update { it.copy(anatelStatus = st) }
-                if (!st.sync.running) {
-                    if (st.sync.error.isBlank()) {
-                        _state.update { it.copy(snackbarMessage = "Base Anatel atualizada (${st.totalSites} estações).") }
-                        searchAnatelSites()
-                    }
-                    break
-                }
+    fun clearLocalAnatel() {
+        viewModelScope.launch {
+            localAnatelStore.clearAll()
+            _state.update {
+                it.copy(
+                    anatelStatus = AnatelStatus(),
+                    anatelSites = emptyList(),
+                    anatelClusters = emptyList(),
+                    anatelInViewCount = 0,
+                    snackbarMessage = "Cache local Anatel limpo.",
+                )
             }
         }
     }
+
+    suspend fun getAnatelSitesByIds(ids: List<Long>): List<AnatelSite> =
+        localAnatelStore.getSitesByIds(ids)
 
     fun saveAntennaCoordsAndSearch(lat: String, lon: String, radiusKm: Double = 10.0) {
         if (!hasLocalNetworkAccess()) return
@@ -3035,43 +3042,99 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun saveAntennaCoords(lat: String, lon: String) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            runCatchingNonCancel {
+                withContext(Dispatchers.IO) { remoteGateway.saveAntennaCoords(lat, lon) }
+            }.onSuccess {
+                _state.update {
+                    it.copy(
+                        antennaLat = lat.trim(),
+                        antennaLon = lon.trim(),
+                        snackbarMessage = "Coordenadas da antena salvas no roteador.",
+                    )
+                }
+                refreshTelemetryNow(includeExtraRf = false)
+            }.onFailure { err ->
+                _state.update { it.copy(snackbarMessage = "Erro ao salvar coordenadas: ${err.message}") }
+            }
+        }
+    }
+
+    fun loadAnatelViewport(
+        south: Double,
+        north: Double,
+        west: Double,
+        east: Double,
+        zoom: Double,
+        operator: String = "",
+        tech: String = "",
+        band: String = "",
+        massiveMimo: Boolean = false,
+        showSei: Boolean = true,
+        seiOnly: Boolean = false,
+    ) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.Default) {
+                localAnatelStore.queryViewport(
+                    south = south, north = north, west = west, east = east, zoom = zoom,
+                    operator = operator, tech = tech, band = band,
+                    massiveMimo = massiveMimo, showSei = showSei, seiOnly = seiOnly,
+                )
+            }
+            when (res) {
+                is LocalAnatelStore.ViewportResult.Clusters -> _state.update {
+                    it.copy(anatelClusters = res.items, anatelSites = emptyList(), anatelInViewCount = res.total)
+                }
+                is LocalAnatelStore.ViewportResult.Pins -> _state.update {
+                    it.copy(anatelSites = res.items, anatelClusters = emptyList(), anatelInViewCount = res.total)
+                }
+            }
+        }
+    }
+
+    suspend fun searchAnatelSitesSuspend(
+        operator: String = "",
+        tech: String = "",
+        band: String = "",
+        search: String = "",
+        massiveMimo: Boolean = false,
+        showSei: Boolean = true,
+        seiOnly: Boolean = false,
+        limit: Int = 50,
+    ): List<AnatelSite> = localAnatelStore.searchSites(
+        query = search,
+        operator = operator,
+        tech = tech,
+        band = band,
+        massiveMimo = massiveMimo,
+        showSei = showSei,
+        seiOnly = seiOnly,
+        limit = limit,
+    )
+
     fun searchAnatelSites(
         operator: String = "",
         tech: String = "",
         band: String = "",
         search: String = "",
         massiveMimo: Boolean = false,
+        showSei: Boolean = true,
+        seiOnly: Boolean = false,
         radiusKm: Double = 10.0,
     ) {
-        if (!hasLocalNetworkAccess()) return
         viewModelScope.launch {
-            _state.update { it.copy(anatelBusy = true) }
-            try {
-                val cur = _state.value
-                val refLat = cur.antennaLat.toDoubleOrNull()
-                val refLon = cur.antennaLon.toDoubleOrNull()
-                val res = runCatchingNonCancel {
-                    withContext(Dispatchers.IO) {
-                        remoteGateway.queryAnatelSites(
-                            refLat = refLat,
-                            refLon = refLon,
-                            radiusKm = radiusKm,
-                            operator = operator,
-                            tech = tech,
-                            band = band,
-                            search = search,
-                            massiveMimo = massiveMimo,
-                        )
-                    }
-                }
-                res.onSuccess { list ->
-                    _state.update { it.copy(anatelSites = list) }
-                }.onFailure { err ->
-                    _state.update { it.copy(snackbarMessage = "Erro ao consultar torres Anatel: ${err.message}") }
-                }
-            } finally {
-                _state.update { it.copy(anatelBusy = false) }
-            }
+            val list = localAnatelStore.searchSites(
+                query = search,
+                operator = operator,
+                tech = tech,
+                band = band,
+                massiveMimo = massiveMimo,
+                showSei = showSei,
+                seiOnly = seiOnly,
+            )
+            _state.update { it.copy(anatelSites = list, anatelInViewCount = list.size) }
         }
     }
 

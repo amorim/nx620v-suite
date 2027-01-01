@@ -55,6 +55,12 @@ export interface CellInfo {
   pusch_tx_pwr?: number | null;
   pucch_tx_pwr?: number | null;
   path_loss_db?: number | null;
+  timing_advance?: number | null;
+  ta_distance_m?: number | null;
+  ta_source?: string | null;
+  ta_tech?: string | null;
+  ta_scs_khz?: number | null;
+  ta_updated_at?: number | null;
   ca_combo?: string;
   ca_count?: number;
   total_dl_bw_mhz?: number | null;
@@ -106,6 +112,12 @@ export interface CaCarrier {
   pusch_tx_pwr?: number | null;
   pucch_tx_pwr?: number | null;
   path_loss_db?: number | null;
+  timing_advance?: number | null;
+  ta_distance_m?: number | null;
+  ta_source?: string | null;
+  ta_tech?: string | null;
+  ta_scs_khz?: number | null;
+  ta_updated_at?: number | null;
 }
 
 export interface PhysicalEthPort {
@@ -172,6 +184,12 @@ export interface CaInfo {
   pusch_tx_pwr?: number | null;
   pucch_tx_pwr?: number | null;
   path_loss_db?: number | null;
+  timing_advance?: number | null;
+  ta_distance_m?: number | null;
+  ta_source?: string | null;
+  ta_tech?: string | null;
+  ta_scs_khz?: number | null;
+  ta_updated_at?: number | null;
   scs_khz?: number | null;
   carriers?: CaCarrier[];
   source?: string;
@@ -412,11 +430,19 @@ export interface EstimatedTower {
   entity: string;
   city: string;
   uf: string;
+  lat?: number;
+  lon?: number;
   distance_km: number;
   bearing_from_user: number;
   has_massive_mimo?: boolean;
   bands_text?: string;
   score?: number;
+  is_sei?: boolean;
+  sei_upgrade?: boolean;
+  sei_upgraded_bands?: string[];
+  indicative_name?: string;
+  sei_protocol?: string;
+  sei_date?: string;
 }
 
 export interface TelemetryData {
@@ -652,7 +678,7 @@ export interface BootstrapData {
   boot_all?: BootAllStatus;
   reboot_prompt?: RebootPromptState;
   starlink_passes?: StarlinkPass[];
-  anatel: { total_sites: number; ufs: Array<{ uf: string; count: number } | string> };
+  anatel: { total_sites: number; sei_sites?: number; ufs: Array<{ uf: string; count: number } | string> };
   anatel_sync: { running: boolean; phase: string; progress: number; error?: string };
   sessions: SessionItem[];
   recording_session_id: number | null;

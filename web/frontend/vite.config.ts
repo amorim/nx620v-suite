@@ -13,7 +13,7 @@ export default defineConfig(({ command }) => ({
         manualChunks: {
           mui: ['@mui/material', '@mui/icons-material', '@emotion/react', '@emotion/styled'],
           charts: ['chart.js', 'react-chartjs-2'],
-          map: ['leaflet'],
+          map: ['maplibre-gl'],
           terminal: ['@xterm/xterm', '@xterm/addon-fit'],
         },
       },

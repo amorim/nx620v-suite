@@ -213,7 +213,7 @@ func TestTodasAsRotas(t *testing.T) {
 		{"GET", "/api/speedtest/netload/servers"}, {"GET", "/api/speedtest/netload/status"},
 		{"POST", "/api/speedtest/netload/start"}, {"POST", "/api/speedtest/netload/control"},
 		{"POST", "/api/speedtest/netload/stop"}, {"POST", "/api/speedtest/netload/reset"},
-		{"GET", "/api/anatel/status"}, {"POST", "/api/anatel/sync"}, {"GET", "/api/anatel/sites"}, {"GET", "/api/anatel/estimate"},
+		{"GET", "/api/anatel/cache/manifest"}, {"GET", "/api/anatel/cache/archive"},
 		// Starlink, Sessions & Engineering
 		{"POST", "/api/starlink/activate"}, {"POST", "/api/starlink/restore"}, {"GET", "/api/starlink/status"},
 		{"POST", "/api/starlink/trigger-pdn"}, {"GET", "/api/sessions"}, {"POST", "/api/sessions/start"},

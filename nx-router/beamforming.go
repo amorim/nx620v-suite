@@ -22,21 +22,37 @@ const (
 	beamMaxHistory   = 512
 	beamDefaultPort  = 10001
 	mtkCodeServingNR    = 0x9001
+	mtkCodeRachNR       = 0x9006
 	mtkCodePucchNR      = 0x900E
 	mtkCodePuschNR      = 0x9011
 	mtkCodeCsiNR        = 0x9015
 	mtkCodeCsiRsNR      = 0x9016
 	mtkCodePuschStatsNR = 0x9037
+	mtkCodeRachLTE      = 0x7006
+	mtkCodeRachTryLTE   = 0x7581
+	mtkCodeTimingNR     = 0x9506
+	mtkCodeRachTryNR    = 0x9581
+	mtkCodeMacTaNR      = 0x9584
 	beamPowerWindow     = 4 * time.Second
+	beamTAWindow        = 60 * time.Minute
 )
 
 var beamRecordIDs = []int{
+	mtkCodeRachLTE,
 	mtkCodeServingNR,
+	mtkCodeRachNR,
 	mtkCodePucchNR,
 	mtkCodePuschNR,
 	mtkCodeCsiNR,
 	mtkCodeCsiRsNR,
 	mtkCodePuschStatsNR,
+}
+
+var beamEventIDs = []int{
+	mtkCodeRachTryLTE,
+	mtkCodeTimingNR,
+	mtkCodeRachTryNR,
+	mtkCodeMacTaNR,
 }
 
 var mtkSyncBytes = []byte{0xAC, 0xDB, 0xCF, 0xE5}
@@ -136,6 +152,21 @@ type BeamRatContext struct {
 	HasNR  bool
 	IsNSA  bool
 	Is4G   bool
+	SCSKhz int
+	PCI    int
+	ARFCN  int
+}
+
+// BeamTimingAdvance representa a ultima leitura de Timing Advance (TA) extraida do stream ICD MediaTek.
+type BeamTimingAdvance struct {
+	Value     int     `json:"timing_advance"`
+	Tech      string  `json:"ta_tech"`
+	SCSKhz    int     `json:"ta_scs_khz,omitempty"`
+	DistanceM float64 `json:"ta_distance_m"`
+	Source    string  `json:"ta_source"`
+	PCI       int     `json:"ta_pci,omitempty"`
+	ARFCN     int     `json:"ta_arfcn,omitempty"`
+	UpdatedAt int64   `json:"ta_updated_at"`
 }
 
 type BeamformingService struct {
@@ -178,12 +209,30 @@ type BeamformingService struct {
 	seenMaxI11H   int // maior i1,1 em Rank 3-4
 	seenHalfProof bool
 	seenFullI11   map[int]bool
+
+	// Estado de Timing Advance (TA) lido dos eventos/registros ICD (0x9506/0x9584/0x9581/0x9006/0x7006/0x7581)
+	taVal        *int
+	taTech       string
+	taSCS        int
+	taDistM      *float64
+	taSource     string
+	taPCI        int
+	taARFCN      int
+	taUpdatedAt  time.Time
+	nrRachBaseTA *int
+	nrRachSCS    int
+	nrMacDelta   int
+	nrHasNTA     bool
+	taRawSeen    map[int]int
+	taLastVer    map[int]int
+	taRejected   map[int]int
 }
 
 func NewBeamforming(hub *DiagHub, ratFn func() BeamRatContext) *BeamformingService {
 	if hub == nil {
 		hub = NewDiagHub(lanIP, beamRecordIDs)
 	}
+	hub.SetMergeEventIDs(beamEventIDs)
 	svc := &BeamformingService{
 		hub:         hub,
 		ratFn:       ratFn,
@@ -191,6 +240,11 @@ func NewBeamforming(hub *DiagHub, ratFn func() BeamRatContext) *BeamformingServi
 		port:        beamDefaultPort,
 		ssbs:        map[int]BeamSSB{},
 		seenFullI11: map[int]bool{},
+		taPCI:       -1,
+		taARFCN:     -1,
+		taRawSeen:   map[int]int{},
+		taLastVer:   map[int]int{},
+		taRejected:  map[int]int{},
 	}
 	svc.parser = newMtkStreamParser(svc.onICDRecord)
 	return svc
@@ -239,6 +293,81 @@ func (b *BeamformingService) TxPowers() (pusch *float64, pucch *float64, pathLos
 		pathLoss = &v
 	}
 	return pusch, pucch, pathLoss
+}
+
+// TimingAdvance retorna o TA mais recente valido (NR ou LTE) dentro da janela de retencao.
+func (b *BeamformingService) TimingAdvance() *BeamTimingAdvance {
+	now := b.now()
+	ratCtx := BeamRatContext{}
+	if b.ratFn != nil {
+		ratCtx = b.ratFn()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.timingAdvanceLocked(now, ratCtx)
+}
+
+func (b *BeamformingService) timingAdvanceLocked(now time.Time, ratCtx BeamRatContext) *BeamTimingAdvance {
+	if b.taVal == nil || b.taDistM == nil || b.taUpdatedAt.IsZero() {
+		return nil
+	}
+	if now.Sub(b.taUpdatedAt) > beamTAWindow {
+		return nil
+	}
+	// Nao mistura TA de outra tecnologia nem de outro PCI conhecido da celula servidora.
+	if ratCtx.Is4G && !ratCtx.HasNR && b.taTech == "NR" {
+		return nil
+	}
+	if ratCtx.HasNR && !ratCtx.IsNSA && b.taTech == "LTE" {
+		return nil
+	}
+	if ratCtx.PCI > 0 && b.taPCI > 0 && ratCtx.PCI != b.taPCI {
+		return nil
+	}
+	out := &BeamTimingAdvance{
+		Value:     *b.taVal,
+		Tech:      b.taTech,
+		SCSKhz:    b.taSCS,
+		DistanceM: math.Round(*b.taDistM*10) / 10,
+		Source:    b.taSource,
+		UpdatedAt: b.taUpdatedAt.Unix(),
+	}
+	if b.taPCI >= 0 {
+		out.PCI = b.taPCI
+	}
+	if b.taARFCN >= 0 {
+		out.ARFCN = b.taARFCN
+	}
+	return out
+}
+
+func taStepMeters(tech string, scsKhz int) float64 {
+	if strings.EqualFold(tech, "NR") {
+		switch {
+		case scsKhz <= 15:
+			return 78.12
+		case scsKhz <= 30:
+			return 39.06
+		default:
+			return 19.53
+		}
+	}
+	return 78.12
+}
+
+func (b *BeamformingService) resetTALocked() {
+	b.taVal = nil
+	b.taTech = ""
+	b.taSCS = 0
+	b.taDistM = nil
+	b.taSource = ""
+	b.taPCI = -1
+	b.taARFCN = -1
+	b.taUpdatedAt = time.Time{}
+	b.nrRachBaseTA = nil
+	b.nrRachSCS = 0
+	b.nrMacDelta = 0
+	b.nrHasNTA = false
 }
 
 func (b *BeamformingService) ensureRunning() {
@@ -398,6 +527,7 @@ func (b *BeamformingService) runHandshakeViaHub() {
 		}
 	}
 	setFilter(3, nil)
+	setFilter(0, beamEventIDs)
 	setFilter(1, beamRecordIDs)
 	_ = transact(3, []byte{0}, 500*time.Millisecond)
 
@@ -432,6 +562,7 @@ func (b *BeamformingService) onICDRecord(code int, body []byte) {
 			b.seenMaxI11H = 0
 			b.seenHalfProof = false
 			b.seenFullI11 = map[int]bool{}
+			b.resetTALocked()
 		} else if cell.Band > 0 {
 			b.cell.Band = cell.Band
 		}
@@ -513,6 +644,228 @@ func (b *BeamformingService) onICDRecord(code int, body []byte) {
 			b.mu.Lock()
 			b.csirsRSRP = rsrp
 			b.csirsSINR = sinr
+			b.mu.Unlock()
+		}
+
+	case mtkCodeTimingNR:
+		b.mu.Lock()
+		b.taRawSeen[code]++
+		if len(body) > 0 {
+			b.taLastVer[code] = int(body[0])
+		}
+		b.mu.Unlock()
+		if nta, scsHint, ok := parseMtkNrTiming0x9506(body); ok {
+			ratCtx := BeamRatContext{}
+			if b.ratFn != nil {
+				ratCtx = b.ratFn()
+			}
+			scs := scsHint
+			if scs <= 0 {
+				scs = ratCtx.SCSKhz
+			}
+			if scs <= 0 {
+				scs = 15
+			}
+			ta := int(nta) * (scs / 15) / 16
+			if ta >= 0 && ta <= 4095 {
+				dist := float64(nta) * (78.12 / 16.0)
+				b.mu.Lock()
+				b.taVal = &ta
+				b.taTech = "NR"
+				b.taSCS = scs
+				b.taDistM = &dist
+				b.taSource = "nr_timing_0x9506"
+				b.taUpdatedAt = now
+				b.nrMacDelta = 0
+				b.nrHasNTA = true
+				if b.cell != nil {
+					b.taPCI = b.cell.PCI
+					b.taARFCN = b.cell.NARFCN
+				} else if ratCtx.PCI > 0 {
+					b.taPCI = ratCtx.PCI
+					b.taARFCN = ratCtx.ARFCN
+				}
+				b.mu.Unlock()
+			}
+		} else {
+			b.mu.Lock()
+			b.taRejected[code]++
+			b.mu.Unlock()
+		}
+
+	case mtkCodeMacTaNR:
+		b.mu.Lock()
+		b.taRawSeen[code]++
+		if len(body) > 0 {
+			b.taLastVer[code] = int(body[0])
+		}
+		b.mu.Unlock()
+		if delta, ok := parseMtkNrMacTa0x9584(body); ok {
+			b.mu.Lock()
+			b.nrMacDelta += delta
+			if !b.nrHasNTA && b.nrRachBaseTA != nil {
+				scs := b.nrRachSCS
+				if scs <= 0 {
+					scs = 30
+				}
+				adj := *b.nrRachBaseTA + b.nrMacDelta
+				if adj < 0 {
+					adj = 0
+				} else if adj > 4095 {
+					adj = 4095
+				}
+				dist := float64(adj) * taStepMeters("NR", scs)
+				b.taVal = &adj
+				b.taTech = "NR"
+				b.taSCS = scs
+				b.taDistM = &dist
+				b.taSource = "nr_mac_ta_0x9584"
+				b.taUpdatedAt = now
+			}
+			b.mu.Unlock()
+		} else {
+			b.mu.Lock()
+			b.taRejected[code]++
+			b.mu.Unlock()
+		}
+
+	case mtkCodeRachTryNR:
+		b.mu.Lock()
+		b.taRawSeen[code]++
+		if len(body) > 0 {
+			b.taLastVer[code] = int(body[0])
+		}
+		b.mu.Unlock()
+		if ta, pci, arfcn, ok := parseMtkNrRachTry0x9581(body); ok {
+			ratCtx := BeamRatContext{}
+			if b.ratFn != nil {
+				ratCtx = b.ratFn()
+			}
+			scs := ratCtx.SCSKhz
+			if scs <= 0 {
+				scs = 30
+			}
+			dist := float64(ta) * taStepMeters("NR", scs)
+			b.mu.Lock()
+			b.nrMacDelta = 0
+			base := ta
+			b.nrRachBaseTA = &base
+			b.nrRachSCS = scs
+			if !b.nrHasNTA || now.Sub(b.taUpdatedAt) > 10*time.Second {
+				v := ta
+				b.taVal = &v
+				b.taTech = "NR"
+				b.taSCS = scs
+				b.taDistM = &dist
+				b.taSource = "nr_rach_try_0x9581"
+				b.taUpdatedAt = now
+				b.nrHasNTA = false
+			}
+			if pci >= 0 {
+				b.taPCI = pci
+			} else if b.cell != nil {
+				b.taPCI = b.cell.PCI
+			}
+			if arfcn > 0 {
+				b.taARFCN = arfcn
+			} else if b.cell != nil {
+				b.taARFCN = b.cell.NARFCN
+			}
+			b.mu.Unlock()
+		} else {
+			b.mu.Lock()
+			b.taRejected[code]++
+			b.mu.Unlock()
+		}
+
+	case mtkCodeRachNR:
+		b.mu.Lock()
+		b.taRawSeen[code]++
+		if len(body) > 0 {
+			b.taLastVer[code] = int(body[0])
+		}
+		b.mu.Unlock()
+		if ta, ok := parseMtkNrRach0x9006(body); ok {
+			ratCtx := BeamRatContext{}
+			if b.ratFn != nil {
+				ratCtx = b.ratFn()
+			}
+			scs := ratCtx.SCSKhz
+			if scs <= 0 {
+				scs = 30
+			}
+			dist := float64(ta) * taStepMeters("NR", scs)
+			b.mu.Lock()
+			b.nrMacDelta = 0
+			base := ta
+			b.nrRachBaseTA = &base
+			b.nrRachSCS = scs
+			if !b.nrHasNTA || now.Sub(b.taUpdatedAt) > 10*time.Second {
+				v := ta
+				b.taVal = &v
+				b.taTech = "NR"
+				b.taSCS = scs
+				b.taDistM = &dist
+				b.taSource = "nr_rach_0x9006"
+				b.taUpdatedAt = now
+				b.nrHasNTA = false
+			}
+			if b.cell != nil {
+				b.taPCI = b.cell.PCI
+				b.taARFCN = b.cell.NARFCN
+			} else if ratCtx.PCI > 0 {
+				b.taPCI = ratCtx.PCI
+				b.taARFCN = ratCtx.ARFCN
+			}
+			b.mu.Unlock()
+		} else {
+			b.mu.Lock()
+			b.taRejected[code]++
+			b.mu.Unlock()
+		}
+
+	case mtkCodeRachTryLTE:
+		if ta, pci, earfcn, ok := parseMtkLteRachTry0x7581(body); ok {
+			dist := float64(ta) * taStepMeters("LTE", 15)
+			b.mu.Lock()
+			b.taRawSeen[code]++
+			v := ta
+			b.taVal = &v
+			b.taTech = "LTE"
+			b.taSCS = 15
+			b.taDistM = &dist
+			b.taSource = "lte_rach_try_0x7581"
+			b.taUpdatedAt = now
+			b.taPCI = pci
+			b.taARFCN = earfcn
+			b.nrHasNTA = false
+			b.mu.Unlock()
+		}
+
+	case mtkCodeRachLTE:
+		if ta, ok := parseMtkLteRach0x7006(body); ok {
+			ratCtx := BeamRatContext{}
+			if b.ratFn != nil {
+				ratCtx = b.ratFn()
+			}
+			dist := float64(ta) * taStepMeters("LTE", 15)
+			b.mu.Lock()
+			b.taRawSeen[code]++
+			v := ta
+			b.taVal = &v
+			b.taTech = "LTE"
+			b.taSCS = 15
+			b.taDistM = &dist
+			b.taSource = "lte_rach_0x7006"
+			b.taUpdatedAt = now
+			if ratCtx.Is4G && ratCtx.PCI > 0 {
+				b.taPCI = ratCtx.PCI
+				b.taARFCN = ratCtx.ARFCN
+			} else {
+				b.taPCI = -1
+				b.taARFCN = -1
+			}
+			b.nrHasNTA = false
 			b.mu.Unlock()
 		}
 	}
@@ -830,6 +1183,29 @@ func (b *BeamformingService) Snapshot(active bool, panelOpt string) M {
 	if precoder != nil {
 		precoderOut = precoder
 	}
+	var taOut *BeamTimingAdvance
+	taOut = b.timingAdvanceLocked(now, ratCtx)
+	var taValOut, taDistOut, taSrcOut, taTechOut, taScsOut, taUpdatedOut any
+	if taOut != nil {
+		taValOut = taOut.Value
+		taDistOut = taOut.DistanceM
+		taSrcOut = taOut.Source
+		taTechOut = taOut.Tech
+		taScsOut = taOut.SCSKhz
+		taUpdatedOut = taOut.UpdatedAt
+	}
+	taSeenCopy := map[string]int{}
+	for k, v := range b.taRawSeen {
+		taSeenCopy[fmt.Sprintf("0x%04X", k)] = v
+	}
+	taVerCopy := map[string]int{}
+	for k, v := range b.taLastVer {
+		taVerCopy[fmt.Sprintf("0x%04X", k)] = v
+	}
+	taRejCopy := map[string]int{}
+	for k, v := range b.taRejected {
+		taRejCopy[fmt.Sprintf("0x%04X", k)] = v
+	}
 	out := M{
 		"running":         b.running,
 		"connected":       b.connected,
@@ -853,6 +1229,16 @@ func (b *BeamformingService) Snapshot(active bool, panelOpt string) M {
 		"pusch_tx_pwr":    puschOut,
 		"pucch_tx_pwr":    pucchOut,
 		"path_loss_db":    b.lastPathLoss,
+		"timing_advance":  taValOut,
+		"ta_distance_m":   taDistOut,
+		"ta_source":       taSrcOut,
+		"ta_tech":         taTechOut,
+		"ta_scs_khz":      taScsOut,
+		"ta_updated_at":   taUpdatedOut,
+		"ta_records_seen": taSeenCopy,
+		"ta_records_ver":  taVerCopy,
+		"ta_records_rej":  taRejCopy,
+		"ta_mac_delta":    b.nrMacDelta,
 		"rat_mode":        ratCtx.Mode,
 		"nr_available":    !ratCtx.Is4G || ratCtx.HasNR || len(ssbList) > 0 || csiCount > 0,
 		"held":            held,
@@ -1231,6 +1617,199 @@ func parseMtkCsiRs0x9016(body []byte) (*int, *int, bool) {
 	return nil, nil, false
 }
 
+// parseMtkNrTiming0x9506 decodifica "NL1 Timing Update Event" (0x9506 v1-v4, PCell TAG 0).
+// Retorna (NTA em unidades de T_s, scsKhzHint se presente no layout, ok).
+func parseMtkNrTiming0x9506(body []byte) (int64, int, bool) {
+	if len(body) < 8 {
+		return 0, 0, false
+	}
+	ver := int(body[0])
+	if ver < 1 || ver > 4 {
+		return 0, 0, false
+	}
+	tag, ok := bitsLE(body, 8, 2)
+	if !ok || tag != 0 {
+		return 0, 0, false
+	}
+	scsHint := 0
+	var nta int64
+	switch ver {
+	case 1:
+		if sc, ok := bitsLE(body, 27, 2); ok {
+			scsHint = 15 << uint(sc)
+		}
+		nta, ok = bitsLE(body, 32, 22)
+		if !ok {
+			return 0, 0, false
+		}
+	case 2:
+		if sc, ok := bitsLE(body, 27, 2); ok {
+			scsHint = 15 << uint(sc)
+		}
+		nta, ok = bitsLE(body, 32, 32)
+		if !ok {
+			return 0, 0, false
+		}
+	default: // v3, v4
+		nta, ok = bitsLE(body, 32, 32)
+		if !ok {
+			return 0, 0, false
+		}
+	}
+	if nta < 0 || nta > 100000 {
+		return 0, 0, false
+	}
+	return nta, scsHint, true
+}
+
+// parseMtkNrMacTa0x9584 decodifica "NL2 MAC Timing Advance Event" (0x9584 v1-v3, MCG TAG 0).
+// Retorna delta relativo (T_A - 31) segundo 3GPP TS 38.213 §4.2.
+func parseMtkNrMacTa0x9584(body []byte) (int, bool) {
+	if len(body) < 6 {
+		return 0, false
+	}
+	ver := int(body[0])
+	var cg, tag, ta int64
+	var ok bool
+	switch ver {
+	case 1:
+		ta, ok = bitsLE(body, 22, 6)
+	case 2:
+		cg, ok = bitsLE(body, 8, 1)
+		if !ok {
+			return 0, false
+		}
+		ta, ok = bitsLE(body, 23, 6)
+	case 3:
+		cg, ok = bitsLE(body, 8, 1)
+		if !ok {
+			return 0, false
+		}
+		tag, ok = bitsLE(body, 29, 2)
+		if !ok {
+			return 0, false
+		}
+		ta, ok = bitsLE(body, 23, 6)
+	default:
+		return 0, false
+	}
+	if !ok || cg != 0 || tag != 0 || ta < 0 || ta > 63 {
+		return 0, false
+	}
+	return int(ta) - 31, true
+}
+
+// parseMtkNrRachTry0x9581 decodifica "NL2 MAC RACH Attempt Complete Event" (0x9581 v1-v4).
+func parseMtkNrRachTry0x9581(body []byte) (ta int, pci int, arfcn int, ok bool) {
+	if len(body) < 12 {
+		return 0, -1, 0, false
+	}
+	ver := int(body[0])
+	var resBit, taWidth, rarBit int
+	switch ver {
+	case 1:
+		resBit, taWidth, rarBit = 16, 11, 75
+	case 2:
+		resBit, taWidth, rarBit = 17, 11, 75
+	case 3, 4:
+		resBit, taWidth, rarBit = 17, 12, 77
+	default:
+		return 0, -1, 0, false
+	}
+	res, ok1 := bitsLE(body, resBit, 3)
+	rar, ok2 := bitsLE(body, rarBit, 1)
+	taV, ok3 := bitsLE(body, 64, taWidth)
+	if !ok1 || !ok2 || !ok3 || (rar != 1 && res != 0) || taV < 0 || taV > 4095 {
+		return 0, -1, 0, false
+	}
+	pci = -1
+	if p, okP := bitsLE(body, 128, 16); okP && p >= 0 && p <= 1007 {
+		pci = int(p)
+	}
+	if a, okA := bitsLE(body, 96, 32); okA && a > 0 && a <= 3279165 {
+		arfcn = int(a)
+	}
+	return int(taV), pci, arfcn, true
+}
+
+// parseMtkNrRach0x9006 decodifica "NL1 RACH Info" (0x9006 v1-v15, Msg2 RAR TA).
+func parseMtkNrRach0x9006(body []byte) (int, bool) {
+	if len(body) < 28 {
+		return 0, false
+	}
+	ver := int(body[0])
+	var m2Bit, taVBit, taBit, taW int
+	switch {
+	case ver == 1 || ver == 2:
+		m2Bit, taVBit, taBit, taW = 160, 208, 209, 11
+	case ver == 3 || ver == 4 || (ver >= 6 && ver <= 8):
+		m2Bit, taVBit, taBit, taW = 160, 208, 209, 12
+	case ver == 5 || (ver >= 9 && ver <= 11):
+		m2Bit, taVBit, taBit, taW = 192, 240, 241, 12
+	case ver >= 12 && ver <= 15:
+		m2Bit, taVBit, taBit, taW = 192, 274, 275, 12
+	default:
+		return 0, false
+	}
+	m2, ok1 := bitsLE(body, m2Bit, 1)
+	tv, ok2 := bitsLE(body, taVBit, 1)
+	ta, ok3 := bitsLE(body, taBit, taW)
+	if !ok1 || !ok2 || !ok3 || m2 != 1 || tv != 1 || ta < 0 || ta > 4095 {
+		return 0, false
+	}
+	return int(ta), true
+}
+
+// parseMtkLteRach0x7006 decodifica "EL1 RACH Info" (0x7006 v1-v5, Msg2 RAR TA).
+func parseMtkLteRach0x7006(body []byte) (int, bool) {
+	if len(body) < 16 {
+		return 0, false
+	}
+	ver := int(body[0])
+	var m2Bit, taVBit, taBit int
+	switch {
+	case ver == 1:
+		m2Bit, taVBit, taBit = 96, 115, 116
+	case ver >= 2 && ver <= 4:
+		m2Bit, taVBit, taBit = 128, 147, 148
+	case ver == 5:
+		m2Bit, taVBit, taBit = 160, 179, 180
+	default:
+		return 0, false
+	}
+	m2, ok1 := bitsLE(body, m2Bit, 1)
+	tv, ok2 := bitsLE(body, taVBit, 1)
+	ta, ok3 := bitsLE(body, taBit, 11)
+	if !ok1 || !ok2 || !ok3 || m2 != 1 || tv != 1 || ta < 0 || ta > 2047 {
+		return 0, false
+	}
+	return int(ta), true
+}
+
+// parseMtkLteRachTry0x7581 decodifica "EL2 MAC RACH Attempt Event" (0x7581 v1-v2).
+func parseMtkLteRachTry0x7581(body []byte) (ta int, pci int, earfcn int, ok bool) {
+	if len(body) < 14 {
+		return 0, -1, 0, false
+	}
+	ver := int(body[0])
+	if ver != 1 && ver != 2 {
+		return 0, -1, 0, false
+	}
+	rar, ok1 := bitsLE(body, 63, 1)
+	taV, ok2 := bitsLE(body, 52, 11)
+	if !ok1 || !ok2 || rar != 1 || taV < 0 || taV > 2047 {
+		return 0, -1, 0, false
+	}
+	pci = -1
+	if p, okP := bitsLE(body, 80, 16); okP && p >= 0 && p <= 503 {
+		pci = int(p)
+	}
+	if e, okE := bitsLE(body, 96, 16); okE && e > 0 && e <= 262143 {
+		earfcn = int(e)
+	}
+	return int(taV), pci, earfcn, true
+}
+
 func appendPowerSample(list []beamPowerSample, now time.Time, dbm float64) []beamPowerSample {
 	list = append(list, beamPowerSample{at: now, dbm: dbm})
 	cut := now.Add(-beamPowerWindow)
@@ -1556,8 +2135,10 @@ func (p *mtkStreamParser) parseRecords() {
 			}
 			if ln > bodyOff && p.onICD != nil {
 				code := int(rec[6]) | (int(rec[7]) << 8)
-				if code == mtkCodeServingNR || code == mtkCodeCsiNR || code == mtkCodeCsiRsNR ||
-					code == mtkCodePuschNR || code == mtkCodePucchNR || code == mtkCodePuschStatsNR {
+				if code == mtkCodeServingNR || code == mtkCodeRachNR || code == mtkCodeCsiNR || code == mtkCodeCsiRsNR ||
+					code == mtkCodePuschNR || code == mtkCodePucchNR || code == mtkCodePuschStatsNR ||
+					code == mtkCodeRachLTE || code == mtkCodeRachTryLTE ||
+					code == mtkCodeTimingNR || code == mtkCodeRachTryNR || code == mtkCodeMacTaNR {
 					p.onICD(code, rec[bodyOff:])
 				}
 			}

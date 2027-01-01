@@ -185,4 +185,115 @@ func TestMergeMtkFilterFrame(t *testing.T) {
 	if (bm[21>>3]&(1<<(21&7))) == 0 || (bm[17>>3]&(1<<(17&7))) == 0 {
 		t.Fatalf("bits 0x9015/0x9011 nao foram injetados no filtro mesclado: %x", bm)
 	}
+
+	// Verifica merge de eventos (kind=0) para 0x9506 e 0x9584
+	askEv := make([]byte, 7+16)
+	askEv[0] = 15
+	askEv[2] = 0
+	askEv[3] = 0x00
+	askEv[4] = 0x95
+	askEv[5] = 0x7F
+	askEv[6] = 0x95
+	evFrame := mtkBuildRequest(7, 6, askEv)
+	evMerged := mergeMtkFilterFrameKind(evFrame, beamRecordIDs, beamEventIDs)
+	evBM := evMerged[36+7:]
+	if (evBM[0x06>>3]&(1<<(0x06&7))) == 0 {
+		t.Fatalf("bit 0x9506 nao foi injetado no filtro de eventos mesclado: %x", evBM)
+	}
+}
+
+func putBitsLE(buf []byte, bit, width int, val uint64) {
+	for i := 0; i < width; i++ {
+		if (val>>uint(i))&1 == 1 {
+			at := bit + i
+			buf[at>>3] |= 1 << uint(at&7)
+		}
+	}
+}
+
+func TestParseMtkTimingAdvance(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	rat := BeamRatContext{Mode: "5g_sa", HasNR: true, SCSKhz: 30, PCI: 238, ARFCN: 629952}
+	svc := NewBeamforming(nil, func() BeamRatContext { return rat })
+	svc.now = func() time.Time { return now }
+
+	// 0x9506 v1: TAG=0, SCS=1 (30 kHz), NTA=160 -> ta=160*2/16=20, dist=160*(78.12/16)=781.2 m
+	b9506 := make([]byte, 12)
+	b9506[0] = 1
+	putBitsLE(b9506, 8, 2, 0)
+	putBitsLE(b9506, 27, 2, 1)
+	putBitsLE(b9506, 32, 22, 160)
+	if nta, scs, ok := parseMtkNrTiming0x9506(b9506); !ok || nta != 160 || scs != 30 {
+		t.Fatalf("0x9506 v1 inesperado: nta=%d scs=%d ok=%v", nta, scs, ok)
+	}
+	svc.onICDRecord(mtkCodeTimingNR, b9506)
+	ta := svc.TimingAdvance()
+	if ta == nil || ta.Value != 20 || ta.Tech != "NR" || ta.DistanceM != 781.2 || ta.Source != "nr_timing_0x9506" {
+		t.Fatalf("TimingAdvance apos 0x9506 inesperado: %+v", ta)
+	}
+
+	// 0x9581 v3: res=0, rar=1, TA=25, ARFCN=629952, PCI=238
+	b9581 := make([]byte, 20)
+	b9581[0] = 3
+	putBitsLE(b9581, 17, 3, 0)
+	putBitsLE(b9581, 64, 12, 25)
+	putBitsLE(b9581, 77, 1, 1)
+	putBitsLE(b9581, 96, 32, 629952)
+	putBitsLE(b9581, 128, 16, 238)
+	if tv, pci, arfcn, ok := parseMtkNrRachTry0x9581(b9581); !ok || tv != 25 || pci != 238 || arfcn != 629952 {
+		t.Fatalf("0x9581 v3 inesperado: ta=%d pci=%d arfcn=%d ok=%v", tv, pci, arfcn, ok)
+	}
+
+	// Nova celula via 0x9001 limpa TA anterior; 0x9581 + 0x9584 delta +4 -> TA=29
+	b9001 := make([]byte, 32)
+	b9001[0] = 4
+	putBitsLE(b9001, 8, 10, 238)
+	putBitsLE(b9001, 32, 22, 629952)
+	putBitsLE(b9001, 64, 5, 0)
+	svc.onICDRecord(mtkCodeServingNR, b9001)
+	if svc.TimingAdvance() != nil {
+		t.Fatalf("esperava TA limpo apos troca de celula")
+	}
+	svc.onICDRecord(mtkCodeRachTryNR, b9581)
+	b9584 := make([]byte, 8)
+	b9584[0] = 3
+	putBitsLE(b9584, 8, 1, 0)   // MCG
+	putBitsLE(b9584, 29, 2, 0)  // TAG 0
+	putBitsLE(b9584, 23, 6, 35) // delta = 35 - 31 = +4
+	svc.onICDRecord(mtkCodeMacTaNR, b9584)
+	ta2 := svc.TimingAdvance()
+	if ta2 == nil || ta2.Value != 29 || ta2.Source != "nr_mac_ta_0x9584" {
+		t.Fatalf("TimingAdvance apos 0x9581+0x9584 inesperado: %+v", ta2)
+	}
+
+	// 0x9006 v6: m2Valid=1@160, taValid=1@208, ta=18@209+12
+	b9006 := make([]byte, 32)
+	b9006[0] = 6
+	putBitsLE(b9006, 160, 1, 1)
+	putBitsLE(b9006, 208, 1, 1)
+	putBitsLE(b9006, 209, 12, 18)
+	if tv, ok := parseMtkNrRach0x9006(b9006); !ok || tv != 18 {
+		t.Fatalf("0x9006 v6 inesperado: ta=%d ok=%v", tv, ok)
+	}
+
+	// 0x7006 v2: m2Valid=1@128, taValid=1@147, ta=12@148+11
+	b7006 := make([]byte, 24)
+	b7006[0] = 2
+	putBitsLE(b7006, 128, 1, 1)
+	putBitsLE(b7006, 147, 1, 1)
+	putBitsLE(b7006, 148, 11, 12)
+	if tv, ok := parseMtkLteRach0x7006(b7006); !ok || tv != 12 {
+		t.Fatalf("0x7006 v2 inesperado: ta=%d ok=%v", tv, ok)
+	}
+
+	// 0x7581 v1: rar=1@63, ta=14@52+11, pci=105@80+16, earfcn=1650@96+16
+	b7581 := make([]byte, 16)
+	b7581[0] = 1
+	putBitsLE(b7581, 52, 11, 14)
+	putBitsLE(b7581, 63, 1, 1)
+	putBitsLE(b7581, 80, 16, 105)
+	putBitsLE(b7581, 96, 16, 1650)
+	if tv, pci, earfcn, ok := parseMtkLteRachTry0x7581(b7581); !ok || tv != 14 || pci != 105 || earfcn != 1650 {
+		t.Fatalf("0x7581 v1 inesperado: ta=%d pci=%d earfcn=%d ok=%v", tv, pci, earfcn, ok)
+	}
 }

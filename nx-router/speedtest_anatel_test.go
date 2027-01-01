@@ -1,137 +1,16 @@
 package main
 
 import (
-	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"strings"
 	"testing"
 )
 
-func buildMinimalAnatelV2(t *testing.T) []byte {
-	t.Helper()
-	var b bytes.Buffer
-	putUVar := func(v uint64) {
-		var tmp [10]byte
-		n := binary.PutUvarint(tmp[:], v)
-		b.Write(tmp[:n])
-	}
-	putSVar := func(v int64) {
-		u := uint64((v << 1) ^ (v >> 63))
-		putUVar(u)
-	}
-	putStr := func(s string) {
-		putUVar(uint64(len(s)))
-		b.WriteString(s)
-	}
-	putTbl := func(items []string) {
-		putUVar(uint64(len(items)))
-		for _, it := range items {
-			putStr(it)
-		}
-	}
-
-	b.WriteString("ANATEL1\x00")
-	_ = binary.Write(&b, binary.LittleEndian, uint16(2))
-	_ = binary.Write(&b, binary.LittleEndian, int64(1735000000))
-	_ = binary.Write(&b, binary.LittleEndian, int32(2)) // 2 sites
-
-	putTbl([]string{"SC", "SP"})
-	putTbl([]string{"TELEFONICA BRASIL S.A.", "TIM S A"})
-	putTbl([]string{"Florianopolis", "Sao Paulo"})
-	putTbl([]string{"N78", "B3"})
-	putTbl([]string{"EQ-AIR6449"})
-	putTbl([]string{"ANT-1"})
-	putTbl([]string{"2025-01-01"})
-	putTbl([]string{"SA"})
-
-	// Equipments (1 massive MIMO Ericsson)
-	putUVar(1)
-	putStr("EQ-AIR6449")
-	putStr("Ericsson")
-	putStr("64T64R")
-	b.WriteByte(1) // massive=true
-	putUVar(1)
-	putStr("AIR 6449 B78")
-
-	// Site 1: SC, VIVO, lat=-27.595000, lon=-48.548000, NR N78 sector az=180
-	putUVar(1001)
-	putUVar(0) // SC
-	putUVar(0) // VIVO
-	putUVar(0) // Florianopolis
-	putStr("Av Beira Mar 100")
-	_ = binary.Write(&b, binary.LittleEndian, int32(-27595000))
-	_ = binary.Write(&b, binary.LittleEndian, int32(-48548000))
-	b.WriteByte(1) // tech_mask NR
-	b.WriteByte(1) // 1 tech
-	b.WriteByte(0) // NR
-	b.WriteByte(1) // 1 band
-	putUVar(0)     // N78
-	b.WriteByte(1 | 2)
-	putUVar(2000)  // 200.0 W
-	putUVar(0)     // EQ-AIR6449
-	b.WriteByte(0) // 0 carriers
-	b.WriteByte(1) // 1 sector
-	_ = binary.Write(&b, binary.LittleEndian, uint16(180))
-	b.WriteByte(1 | 4) // beamwidth + tilt
-	putUVar(650)       // 65.0 deg
-	putSVar(-40)       // -4.0 deg
-	b.WriteByte(1)     // 1 sector band
-	putUVar(0)         // N78
-
-	// Site 2: SP, TIM, lat=-23.550000, lon=-46.633000, LTE B3
-	putUVar(500) // sid = 1501
-	putUVar(1)   // SP
-	putUVar(1)   // TIM
-	putUVar(1)   // Sao Paulo
-	putStr("Av Paulista 500")
-	_ = binary.Write(&b, binary.LittleEndian, int32(-23550000))
-	_ = binary.Write(&b, binary.LittleEndian, int32(-46633000))
-	b.WriteByte(2) // tech_mask LTE
-	b.WriteByte(1) // 1 tech
-	b.WriteByte(1) // LTE
-	b.WriteByte(1) // 1 band
-	putUVar(1)     // B3
-	b.WriteByte(0)
-	b.WriteByte(0)
-	b.WriteByte(0)
-
-	return b.Bytes()
-}
-
-func TestAnatelDecodeSQLiteAndEstimate(t *testing.T) {
-	raw := buildMinimalAnatelV2(t)
-	eqs, sites, genAt, err := decodeAnatelStream(bytes.NewReader(raw), []string{"SC"})
-	if err != nil {
-		t.Fatalf("decodeAnatelStream(SC): %v", err)
-	}
-	if genAt != 1735000000 || len(eqs) != 1 || len(sites) != 1 || sites[0].UF != "SC" || sites[0].HasMassive != 1 {
-		t.Fatalf("unexpected decoded SC data: eqs=%d sites=%+v", len(eqs), sites)
-	}
-
-	s, _, h := newTest(t)
-	// Test all UFs import + SQLite queries + tower estimation
-	eqsAll, sitesAll, _, err := decodeAnatelStream(bytes.NewReader(raw), nil)
-	if err != nil || len(sitesAll) != 2 {
-		t.Fatalf("decode all: err=%v len=%d", err, len(sitesAll))
-	}
-	n, err := s.data.ReplaceAnatelData(eqsAll, sitesAll, map[string]string{"ufs_synced": "ALL"}, nil)
-	if err != nil || n != 2 {
-		t.Fatalf("ReplaceAnatelData: n=%d err=%v", n, err)
-	}
-
-	code, b := call(t, h, "GET", "/api/anatel/status", testPIN, "")
-	if code != 200 || !strings.Contains(b, `"total_sites":2`) || !strings.Contains(b, `"equipment_count":1`) {
-		t.Fatalf("anatel status: %d %s", code, b)
-	}
-	code, b = call(t, h, "GET", "/api/anatel/sites?uf=SC&tech=5G&band=n78&massive_mimo=true", testPIN, "")
-	if code != 200 || !strings.Contains(b, `"count":1`) || !strings.Contains(b, `"Florianopolis"`) {
-		t.Fatalf("anatel sites filter: %d %s", code, b)
-	}
-	// User positioned slightly south of Site 1 (matches azimuth 180 deg)
-	code, b = call(t, h, "GET", "/api/anatel/estimate?lat=-27.605&lon=-48.548&operator=Vivo&tech=5G%20SA&band=n78&radius_km=10", testPIN, "")
-	if code != 200 || !strings.Contains(b, `"station_id":1001`) || !strings.Contains(b, `"matched_band":true`) {
-		t.Fatalf("anatel estimate: %d %s", code, b)
+func TestAnatelProxyRejectsTraversal(t *testing.T) {
+	_, _, h := newTest(t)
+	code, _ := call(t, h, "GET", "/api/anatel/cache/archive?file=../secret", testPIN, "")
+	if code == 200 {
+		t.Fatalf("expected path traversal rejection, got %d", code)
 	}
 }
 

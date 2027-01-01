@@ -38,6 +38,7 @@ type DiagHub struct {
 	upstreamRun    bool
 	upstreamErr    string
 	mergeIDs       []int
+	mergeEventIDs  []int
 }
 
 type diagExtClient struct {
@@ -55,6 +56,13 @@ func NewDiagHub(lanFn func() (string, error), mergeIDs []int) *DiagHub {
 		extClients: map[*diagExtClient]bool{},
 		mergeIDs:   cp,
 	}
+}
+
+// SetMergeEventIDs define os IDs de evento (kind=0) preservados ao mesclar filtros de clientes externos.
+func (h *DiagHub) SetMergeEventIDs(ids []int) {
+	h.mu.Lock()
+	h.mergeEventIDs = append([]int(nil), ids...)
+	h.mu.Unlock()
 }
 
 func diagInternalPort(publicPort int) int {
@@ -227,13 +235,14 @@ func (h *DiagHub) clientReader(cl *diagExtClient) {
 			payload := make([]byte, n)
 			copy(payload, buf[:n])
 			h.mu.Lock()
-			merge := h.internalActive && len(h.mergeIDs) > 0
+			merge := h.internalActive && (len(h.mergeIDs) > 0 || len(h.mergeEventIDs) > 0)
 			ids := h.mergeIDs
+			evIDs := h.mergeEventIDs
 			conn := h.upstreamConn
 			h.mu.Unlock()
 
 			if merge {
-				payload = mergeMtkFilterFrame(payload, ids)
+				payload = mergeMtkFilterFrameKind(payload, ids, evIDs)
 			}
 			// Aguarda brevemente se o upstream estiver reconectando
 			if conn == nil {
@@ -450,8 +459,13 @@ func (h *DiagHub) upstreamLoop(stop chan struct{}) {
 // mergeMtkFilterFrame faz OR dos IDs internos em um quadro type=7 (kind=1, ICD records)
 // enviado por cliente externo, preservando 100% dos filtros do cliente externo e dos nossos.
 func mergeMtkFilterFrame(frame []byte, ids []int) []byte {
+	return mergeMtkFilterFrameKind(frame, ids, nil)
+}
+
+// mergeMtkFilterFrameKind faz OR dos IDs internos em quadros type=7 para kind=1 (records) e kind=0 (events).
+func mergeMtkFilterFrameKind(frame []byte, recordIDs, eventIDs []int) []byte {
 	// Frame 0x10EFCAAC: 16B header + 8B rec 0x17 + 12B rec 0x12 header + >=7B payload = >=43 bytes
-	if len(frame) < 43 || len(ids) == 0 {
+	if len(frame) < 43 {
 		return frame
 	}
 	if binary.LittleEndian.Uint32(frame[0:4]) != mtkFrameMagic {
@@ -466,7 +480,19 @@ func mergeMtkFilterFrame(frame []byte, ids []int) []byte {
 		return frame
 	}
 	// Payload do type=7 comeca em frame[36]: [15, 0, kind, start_lo, start_hi, end_lo, end_hi, bitmap...]
-	if frame[36] != 15 || frame[38] != 1 { // kind == 1 (ICD record filter)
+	if frame[36] != 15 {
+		return frame
+	}
+	var ids []int
+	switch frame[38] {
+	case 0:
+		ids = eventIDs
+	case 1:
+		ids = recordIDs
+	default:
+		return frame
+	}
+	if len(ids) == 0 {
 		return frame
 	}
 	st := int(binary.LittleEndian.Uint16(frame[39:41]))

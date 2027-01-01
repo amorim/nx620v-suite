@@ -144,6 +144,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("com.github.mwiede:jsch:0.2.21")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("org.maplibre.gl:android-sdk:13.7.1")
+    implementation("org.tukaani:xz:1.10")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")

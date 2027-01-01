@@ -302,8 +302,65 @@ data class AnatelSyncState(
 
 data class AnatelStatus(
     val totalSites: Int = 0,
+    val seiSites: Int = 0,
     val ufs: List<String> = emptyList(),
+    val ufCounts: Map<String, Int> = emptyMap(),
     val sync: AnatelSyncState = AnatelSyncState(),
+)
+
+data class AnatelCarrier(
+    val centerMhz: Double = 0.0,
+    val bwMhz: Double = 0.0,
+    val lowMhz: Double = 0.0,
+    val highMhz: Double = 0.0,
+    val rxMhz: Double? = null,
+    val nrMode: String? = null,
+)
+
+data class AnatelRruInfo(
+    val vendor: String = "",
+    val mimo: String? = null,
+    val massive: Boolean = false,
+    val names: List<String> = emptyList(),
+)
+
+data class AnatelBandInfo(
+    val band: String,
+    val powerW: Double? = null,
+    val rru: String? = null,
+    val rruInfo: AnatelRruInfo? = null,
+    val antenna: String? = null,
+    val date: String? = null,
+    val nrMode: String? = null,
+    val carriers: List<AnatelCarrier> = emptyList(),
+) {
+    val totalBwMhz: Double get() = carriers.sumOf { it.bwMhz }
+}
+
+data class AnatelSector(
+    val azimuthDeg: Int,
+    val beamwidthDeg: Double? = null,
+    val heightM: Double? = null,
+    val tiltDeg: Double? = null,
+    val gainDbi: Double? = null,
+    val powerW: Double? = null,
+    val bands: List<String> = emptyList(),
+)
+
+data class AnatelTechInfo(
+    val tech: String,
+    val bands: List<AnatelBandInfo> = emptyList(),
+    val sectors: List<AnatelSector> = emptyList(),
+)
+
+data class AnatelCluster(
+    val lat: Double,
+    val lon: Double,
+    val count: Int,
+    val singleStationId: Long? = null,
+    val singleEntity: String? = null,
+    val singleIsSei: Boolean = false,
+    val singleSeiUpgrade: Boolean = false,
 )
 
 data class AnatelSite(
@@ -320,7 +377,23 @@ data class AnatelSite(
     val distanceKm: Double? = null,
     val bearingDeg: Double? = null,
     val sectorAzimuths: List<Double> = emptyList(),
-)
+    val isSei: Boolean = false,
+    val seiUpgrade: Boolean = false,
+    val seiUpgradedBands: Set<String> = emptySet(),
+    val indicativeName: String = "",
+    val seiProtocol: String = "",
+    val seiDate: String = "",
+    val techs: List<AnatelTechInfo> = emptyList(),
+) {
+    val displayId: String
+        get() = if (isSei && !seiUpgrade) {
+            indicativeName.takeIf { it.isNotBlank() }
+                ?: seiProtocol.takeIf { it.isNotBlank() }
+                ?: if (stationId >= 9_000_000_000L) "SEI" else "#$stationId"
+        } else {
+            "#$stationId"
+        }
+}
 
 data class AntennaChains(
     val lteRsrp: List<Double> = emptyList(),

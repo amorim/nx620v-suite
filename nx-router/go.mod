@@ -4,7 +4,6 @@ go 1.27
 
 require (
 	github.com/damonto/euicc-go v1.2.0
-	github.com/ulikunitz/xz v0.5.18
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261222204925-9fdfd382df7f
 	golang.org/x/sys v0.51.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee

@@ -1101,6 +1101,8 @@ class NxRouterRemoteGateway(
         band: String = "",
         search: String = "",
         massiveMimo: Boolean = false,
+        showSei: Boolean = true,
+        seiOnly: Boolean = false,
         limit: Int = 250,
     ): List<AnatelSite> {
         val params = mutableListOf("limit=$limit")
@@ -1121,8 +1123,69 @@ class NxRouterRemoteGateway(
         if (tech.isNotBlank()) params.add("tech=${enc(tech)}")
         if (band.isNotBlank()) params.add("band=${enc(band.trim())}")
         if (massiveMimo) params.add("massive_mimo=true")
+        if (seiOnly) params.add("sei_only=true") else if (!showSei) params.add("show_sei=false")
         val r = client.getJson("/api/anatel/sites?${params.joinToString("&")}", timeoutSec = 20L)
         return NxRouterJsonMapper.parseAnatelSites(r, refLat = refLat, refLon = refLon)
+    }
+
+    fun queryAnatelSitesInBounds(
+        south: Double,
+        north: Double,
+        west: Double,
+        east: Double,
+        operator: String = "",
+        tech: String = "",
+        band: String = "",
+        massiveMimo: Boolean = false,
+        showSei: Boolean = true,
+        seiOnly: Boolean = false,
+        limit: Int = 1200,
+        refLat: Double? = null,
+        refLon: Double? = null,
+    ): List<AnatelSite> {
+        val params = mutableListOf(
+            "south=${String.format(Locale.US, "%.5f", south)}",
+            "north=${String.format(Locale.US, "%.5f", north)}",
+            "west=${String.format(Locale.US, "%.5f", west)}",
+            "east=${String.format(Locale.US, "%.5f", east)}",
+            "limit=$limit",
+        )
+        if (operator.isNotBlank()) params.add("operator=${enc(operator)}")
+        if (tech.isNotBlank()) params.add("tech=${enc(tech)}")
+        if (band.isNotBlank()) params.add("band=${enc(band.trim())}")
+        if (massiveMimo) params.add("massive_mimo=true")
+        if (seiOnly) params.add("sei_only=true") else if (!showSei) params.add("show_sei=false")
+        val r = client.getJson("/api/anatel/sites?${params.joinToString("&")}", timeoutSec = 20L)
+        return NxRouterJsonMapper.parseAnatelSites(r, refLat = refLat, refLon = refLon)
+    }
+
+    fun queryAnatelClusters(
+        south: Double,
+        north: Double,
+        west: Double,
+        east: Double,
+        zoom: Double,
+        operator: String = "",
+        tech: String = "",
+        band: String = "",
+        massiveMimo: Boolean = false,
+        showSei: Boolean = true,
+        seiOnly: Boolean = false,
+    ): Pair<Int, List<com.nx620v.suite.data.AnatelCluster>> {
+        val params = mutableListOf(
+            "south=${String.format(Locale.US, "%.5f", south)}",
+            "north=${String.format(Locale.US, "%.5f", north)}",
+            "west=${String.format(Locale.US, "%.5f", west)}",
+            "east=${String.format(Locale.US, "%.5f", east)}",
+            "zoom=${String.format(Locale.US, "%.2f", zoom)}",
+        )
+        if (operator.isNotBlank()) params.add("operator=${enc(operator)}")
+        if (tech.isNotBlank()) params.add("tech=${enc(tech)}")
+        if (band.isNotBlank()) params.add("band=${enc(band.trim())}")
+        if (massiveMimo) params.add("massive_mimo=true")
+        if (seiOnly) params.add("sei_only=true") else if (!showSei) params.add("show_sei=false")
+        val r = client.getJson("/api/anatel/clusters?${params.joinToString("&")}", timeoutSec = 20L)
+        return NxRouterJsonMapper.parseAnatelClusters(r)
     }
 
     // --- WireGuard VPN ---

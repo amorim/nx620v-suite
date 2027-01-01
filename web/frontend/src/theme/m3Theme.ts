@@ -135,7 +135,9 @@ export function createM3Theme(mode: PaletteMode) {
       divider: m3.outlineVariant,
     },
     shape: {
-      borderRadius: 12,
+      // MUI multiplies sx borderRadius numbers by shape.borderRadius; keep base unit 4px
+      // so borderRadius 2/2.5/3 render as 8/10/12px instead of giant 24/30/36px pills.
+      borderRadius: 4,
     },
     typography: {
       fontFamily: "'Roboto', system-ui, -apple-system, sans-serif",

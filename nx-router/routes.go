@@ -866,11 +866,15 @@ func (s *Server) routes(mux *http.ServeMux) {
 	at("GET /api/suites/diag-stream", func(r *http.Request) (any, error) { return sys.diagStatus() })
 	at("POST /api/suites/diag-stream", func(r *http.Request) (any, error) {
 		q := struct {
-			Enabled bool
-			Port    int
+			Enabled     bool `json:"enabled"`
+			Port        int  `json:"port"`
+			IfNoClients bool `json:"if_no_clients"`
 		}{Port: 10001}
 		if err := decode(r, &q, "enabled"); err != nil {
 			return nil, err
+		}
+		if !q.Enabled && q.IfNoClients && sys.diagHub != nil && sys.diagHub.HasExternalClients() {
+			return sys.diagStatus()
 		}
 		return sys.setDiag(q.Enabled, q.Port)
 	})
@@ -1126,53 +1130,17 @@ func (s *Server) routes(mux *http.ServeMux) {
 		_ = writeSpeedtestHistoryCSV(w, runs)
 	}))
 
-	// Anatel Licenciamento & Mapa (SQLite sob demanda em /data/nx-router/nx-data.db)
-	at("GET /api/anatel/status", func(r *http.Request) (any, error) {
-		return s.anatel.Status(), nil
-	})
-	at("POST /api/anatel/sync", func(r *http.Request) (any, error) {
-		var q struct {
-			UFs []string `json:"ufs"`
+	// Anatel Licenciamento & Mapa: apenas proxy streaming sem CPU/flash; sync, decode e armazenamento são 100% no cliente.
+	mux.HandleFunc("GET /api/anatel/cache/manifest", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.anatel.ProxyManifest(w); err != nil {
+			fail(w, http.StatusBadGateway, err.Error())
 		}
-		if err := decode(r, &q); err != nil {
-			return nil, err
+	}))
+	mux.HandleFunc("GET /api/anatel/cache/archive", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.anatel.ProxyArchive(w, query(r, "file", "anatel-sites.bin.xz")); err != nil {
+			fail(w, http.StatusBadGateway, err.Error())
 		}
-		return s.anatel.StartSync(q.UFs)
-	})
-	at("GET /api/anatel/sites", func(r *http.Request) (any, error) {
-		optF := func(k string) *float64 {
-			v := query(r, k, "")
-			if v == "" {
-				return nil
-			}
-			f, err := strconv.ParseFloat(v, 64)
-			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-				return nil
-			}
-			return &f
-		}
-		lim, _ := queryInt(r, "limit", 800)
-		mm, _ := queryBool(r, "massive_mimo", false)
-		sites, err := s.data.QueryAnatelSites(anatelQuery{
-			South: optF("south"), North: optF("north"), West: optF("west"), East: optF("east"),
-			UF: query(r, "uf", ""), Operator: query(r, "operator", ""), Tech: query(r, "tech", ""),
-			Band: query(r, "band", ""), MassiveMIMO: mm, Search: query(r, "search", ""), Limit: lim,
-		})
-		return M{"count": len(sites), "sites": sites}, err
-	})
-	at("GET /api/anatel/estimate", func(r *http.Request) (any, error) {
-		lat, e1 := strconv.ParseFloat(query(r, "lat", ""), 64)
-		lon, e2 := strconv.ParseFloat(query(r, "lon", ""), 64)
-		if e1 != nil || e2 != nil {
-			return nil, bad("Informe 'lat' e 'lon' válidos.")
-		}
-		rad, err := strconv.ParseFloat(query(r, "radius_km", "15"), 64)
-		if err != nil {
-			rad = 15
-		}
-		towers, err := s.anatel.EstimateServingTower(lat, lon, query(r, "operator", ""), query(r, "tech", ""), query(r, "band", ""), rad)
-		return M{"towers": towers}, err
-	})
+	}))
 
 	// NetLoad (carga sintetica em RAM no NX620v)
 	at("GET /api/speedtest/netload/servers", func(r *http.Request) (any, error) {

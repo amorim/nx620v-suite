@@ -1,8 +1,14 @@
 package com.nx620v.suite.core
 
+import com.nx620v.suite.data.AnatelBandInfo
+import com.nx620v.suite.data.AnatelCarrier
+import com.nx620v.suite.data.AnatelCluster
+import com.nx620v.suite.data.AnatelRruInfo
+import com.nx620v.suite.data.AnatelSector
 import com.nx620v.suite.data.AnatelSite
 import com.nx620v.suite.data.AnatelStatus
 import com.nx620v.suite.data.AnatelSyncState
+import com.nx620v.suite.data.AnatelTechInfo
 import com.nx620v.suite.data.AntennaChains
 import com.nx620v.suite.data.BandScanEntry
 import com.nx620v.suite.data.BootAllSummary
@@ -1219,22 +1225,69 @@ object NxRouterJsonMapper {
         return recId to list
     }
 
-    fun parseAnatelSync(sync: JsonObject?): AnatelSyncState = AnatelSyncState(
-        running = sync.boolNull("running") ?: false,
-        phase = sync.strOr("phase", "idle"),
-        progress = sync.intNull("progress") ?: sync.dblNull("progress")?.roundToLong()?.toInt() ?: 0,
-        imported = sync.intNull("imported") ?: 0,
-        error = sync.strOr("error"),
-    )
+    fun parseAnatelSync(sync: JsonObject?): AnatelSyncState {
+        // Go backend sends progress as float 0.0..1.0; normalize to 0..100 integer percent.
+        val rawProg = sync.dblNull("progress") ?: sync.intNull("progress")?.toDouble() ?: 0.0
+        val pct = if (rawProg in 0.0..1.0 && rawProg != 0.0) {
+            (rawProg * 100.0).roundToLong().toInt()
+        } else {
+            rawProg.roundToLong().toInt()
+        }.coerceIn(0, 100)
+        return AnatelSyncState(
+            running = sync.boolNull("running") ?: false,
+            phase = sync.strOr("phase", "idle"),
+            progress = pct,
+            imported = sync.intNull("imported") ?: 0,
+            error = sync.strOr("error"),
+        )
+    }
 
     fun parseAnatelStatus(o: JsonObject): AnatelStatus {
         val db = o.obj("db") ?: o
         val sync = o.obj("sync") ?: if (o["running"] != null || o["phase"] != null) o else null
+        val ufList = mutableListOf<String>()
+        val ufCounts = mutableMapOf<String, Int>()
+        val rawUfs = db["ufs"] as? JsonArray
+        rawUfs?.forEach { elem ->
+            when (elem) {
+                is JsonObject -> {
+                    val code = elem.strOr("uf")
+                    if (code.isNotBlank()) {
+                        ufList.add(code)
+                        ufCounts[code] = elem.intNull("count") ?: 0
+                    }
+                }
+                is JsonPrimitive -> {
+                    val code = elem.content.trim()
+                    if (code.isNotBlank()) ufList.add(code)
+                }
+                else -> {}
+            }
+        }
         return AnatelStatus(
             totalSites = db.intNull("total_sites") ?: 0,
-            ufs = db.strList("ufs"),
+            seiSites = db.intNull("sei_sites") ?: 0,
+            ufs = ufList,
+            ufCounts = ufCounts,
             sync = parseAnatelSync(sync),
         )
+    }
+
+    fun parseAnatelClusters(o: JsonObject): Pair<Int, List<AnatelCluster>> {
+        val total = o.intNull("total") ?: 0
+        val list = o.arr("clusters").map { c ->
+            val cnt = c.intNull("count") ?: 0
+            AnatelCluster(
+                lat = c.dblNull("lat") ?: 0.0,
+                lon = c.dblNull("lon") ?: 0.0,
+                count = cnt,
+                singleStationId = if (cnt == 1) c.longNull("station_id")?.takeIf { it > 0L } else null,
+                singleEntity = if (cnt == 1) c.strOr("entity").takeIf { it.isNotBlank() } else null,
+                singleIsSei = c.boolNull("is_sei") ?: false,
+                singleSeiUpgrade = c.boolNull("sei_upgrade") ?: false,
+            )
+        }
+        return total to list
     }
 
     fun parseAnatelSites(o: JsonObject, refLat: Double? = null, refLon: Double? = null): List<AnatelSite> {
@@ -1258,15 +1311,61 @@ object NxRouterJsonMapper {
         return o.arr("sites").map { s ->
             val lat = s.dblNull("lat") ?: 0.0
             val lon = s.dblNull("lon") ?: 0.0
-            val azs = buildList {
-                s.arr("techs").forEach { tc ->
-                    tc.arr("sectors").forEach { sec ->
-                        sec.dblNull("azimuth")?.let { add(it) }
+            val azs = mutableListOf<Double>()
+            val techs = s.arr("techs").map { tc ->
+                val bands = tc.arr("bands").map { b ->
+                    val rruObj = b.obj("rru_info")
+                    val rruInfo = rruObj?.let { ri ->
+                        AnatelRruInfo(
+                            vendor = ri.strOr("vendor"),
+                            mimo = ri.strOr("mimo").takeIf { it.isNotBlank() },
+                            massive = ri.boolNull("massive") ?: false,
+                            names = ri.strList("names"),
+                        )
                     }
+                    val carriers = b.arr("carriers").map { cr ->
+                        AnatelCarrier(
+                            centerMhz = cr.dblNull("center_mhz") ?: 0.0,
+                            bwMhz = cr.dblNull("bw_mhz") ?: 0.0,
+                            lowMhz = cr.dblNull("low_mhz") ?: 0.0,
+                            highMhz = cr.dblNull("high_mhz") ?: 0.0,
+                            rxMhz = cr.dblNull("rx_mhz"),
+                            nrMode = cr.strOr("nr_mode").takeIf { it.isNotBlank() },
+                        )
+                    }
+                    AnatelBandInfo(
+                        band = b.strOr("band"),
+                        powerW = b.dblNull("power_w"),
+                        rru = b.strOr("rru").takeIf { it.isNotBlank() },
+                        rruInfo = rruInfo,
+                        antenna = b.strOr("antenna").takeIf { it.isNotBlank() },
+                        date = b.strOr("date").takeIf { it.isNotBlank() },
+                        nrMode = b.strOr("nr_mode").takeIf { it.isNotBlank() },
+                        carriers = carriers,
+                    )
                 }
+                val sectors = tc.arr("sectors").mapNotNull { sec ->
+                    val az = sec.dblNull("azimuth") ?: return@mapNotNull null
+                    azs.add(az)
+                    AnatelSector(
+                        azimuthDeg = az.roundToLong().toInt(),
+                        beamwidthDeg = sec.dblNull("beamwidth"),
+                        heightM = sec.dblNull("height_m"),
+                        tiltDeg = sec.dblNull("tilt"),
+                        gainDbi = sec.dblNull("gain_dbi"),
+                        powerW = sec.dblNull("power_w"),
+                        bands = sec.strList("bands"),
+                    )
+                }
+                AnatelTechInfo(
+                    tech = tc.strOr("tech"),
+                    bands = bands,
+                    sectors = sectors,
+                )
             }
             val dist = if (refLat != null && refLon != null) haversineKm(refLat, refLon, lat, lon) else null
             val brg = if (refLat != null && refLon != null) bearingDeg(refLat, refLon, lat, lon) else null
+            val hasMassive = (s.boolNull("has_massive_mimo") == true) || ((s.intNull("has_massive_mimo") ?: 0) != 0)
             AnatelSite(
                 stationId = s.longNull("station_id") ?: 0L,
                 entity = s.strOr("entity"),
@@ -1277,10 +1376,17 @@ object NxRouterJsonMapper {
                 lon = lon,
                 bandsText = s.strOr("bands_text"),
                 vendors = s.strOr("vendors_text").ifBlank { s.strOr("vendors") },
-                hasMassiveMimo = s.boolNull("has_massive_mimo") ?: false,
+                hasMassiveMimo = hasMassive,
                 distanceKm = dist,
                 bearingDeg = brg,
                 sectorAzimuths = azs,
+                isSei = (s.boolNull("is_sei") == true) || ((s.intNull("is_sei") ?: 0) != 0),
+                seiUpgrade = (s.boolNull("sei_upgrade") == true) || ((s.intNull("sei_upgrade") ?: 0) != 0),
+                seiUpgradedBands = s.strList("sei_upgraded_bands").map { it.uppercase(java.util.Locale.US) }.toSet(),
+                indicativeName = s.strOr("indicative_name"),
+                seiProtocol = s.strOr("sei_protocol"),
+                seiDate = s.strOr("sei_date"),
+                techs = techs,
             )
         }
     }

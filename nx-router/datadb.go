@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -15,9 +14,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// DataDB manages on-demand SQLite storage for Anatel sites and Speedtest history
-// in /data/nx-router/nx-data.db. It stays uncreated until the user saves a Speedtest
-// run or triggers an Anatel sync, avoiding unnecessary UBIFS flash writes.
+// DataDB manages on-demand SQLite storage for Speedtest history in
+// /data/nx-router/nx-data.db. Anatel sites are synced, decoded, and stored
+// exclusively on the client (IndexedDB on Web, local SQLite on Android).
 type DataDB struct {
 	mu   sync.Mutex
 	path string
@@ -65,34 +64,9 @@ func (d *DataDB) openLocked(create bool) (*sql.DB, error) {
 
 func (d *DataDB) migrate(db *sql.DB) error {
 	const schema = `
-CREATE TABLE IF NOT EXISTS anatel_meta (
-	key TEXT PRIMARY KEY,
-	value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS anatel_equipments (
-	anatel_id TEXT PRIMARY KEY,
-	vendor TEXT,
-	mimo TEXT,
-	massive_mimo INTEGER DEFAULT 0,
-	names_json TEXT DEFAULT '[]'
-);
-CREATE TABLE IF NOT EXISTS anatel_sites (
-	station_id INTEGER PRIMARY KEY,
-	uf TEXT NOT NULL,
-	entity TEXT NOT NULL,
-	city TEXT NOT NULL,
-	address TEXT DEFAULT '',
-	lat REAL NOT NULL,
-	lon REAL NOT NULL,
-	tech_mask INTEGER DEFAULT 0,
-	has_massive_mimo INTEGER DEFAULT 0,
-	bands_text TEXT DEFAULT '',
-	vendors_text TEXT DEFAULT '',
-	techs_json TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_anatel_uf ON anatel_sites(uf);
-CREATE INDEX IF NOT EXISTS idx_anatel_latlon ON anatel_sites(lat, lon);
-CREATE INDEX IF NOT EXISTS idx_anatel_entity ON anatel_sites(entity);
+DROP TABLE IF EXISTS anatel_sites;
+DROP TABLE IF EXISTS anatel_equipments;
+DROP TABLE IF EXISTS anatel_meta;
 
 CREATE TABLE IF NOT EXISTS speedtest_runs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -120,258 +94,6 @@ CREATE INDEX IF NOT EXISTS idx_speedtest_runs_kind ON speedtest_runs(kind, ts DE
 `
 	_, err := db.Exec(schema)
 	return err
-}
-
-// --- Anatel SQLite methods ---
-
-type anatelEqRow struct {
-	ID      string
-	Vendor  string
-	MIMO    string
-	Massive int
-	NamesJS string
-}
-
-type anatelSiteRow struct {
-	StationID  int64
-	UF         string
-	Entity     string
-	City       string
-	Address    string
-	Lat        float64
-	Lon        float64
-	TechMask   int
-	HasMassive int
-	BandsText  string
-	Vendors    string
-	TechsJSON  string
-}
-
-func (d *DataDB) ReplaceAnatelData(eqs []anatelEqRow, sites []anatelSiteRow, meta map[string]string, ufsFilter []string) (int, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	db, err := d.openLocked(true)
-	if err != nil {
-		return 0, err
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-
-	if len(eqs) > 0 {
-		if len(ufsFilter) == 0 {
-			if _, err := tx.Exec(`DELETE FROM anatel_equipments`); err != nil {
-				return 0, err
-			}
-		}
-		stmt, err := tx.Prepare(`INSERT OR REPLACE INTO anatel_equipments(anatel_id, vendor, mimo, massive_mimo, names_json) VALUES (?,?,?,?,?)`)
-		if err != nil {
-			return 0, err
-		}
-		for _, eq := range eqs {
-			if _, err := stmt.Exec(eq.ID, eq.Vendor, eq.MIMO, eq.Massive, eq.NamesJS); err != nil {
-				stmt.Close()
-				return 0, err
-			}
-		}
-		stmt.Close()
-	}
-
-	if len(ufsFilter) > 0 {
-		ph := make([]string, len(ufsFilter))
-		args := make([]any, len(ufsFilter))
-		for i, u := range ufsFilter {
-			ph[i] = "?"
-			args[i] = u
-		}
-		if _, err := tx.Exec(`DELETE FROM anatel_sites WHERE uf IN (`+strings.Join(ph, ",")+`)`, args...); err != nil {
-			return 0, err
-		}
-	} else {
-		if _, err := tx.Exec(`DELETE FROM anatel_sites`); err != nil {
-			return 0, err
-		}
-	}
-
-	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO anatel_sites(station_id, uf, entity, city, address, lat, lon, tech_mask, has_massive_mimo, bands_text, vendors_text, techs_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
-	if err != nil {
-		return 0, err
-	}
-	for _, s := range sites {
-		if _, err := stmt.Exec(s.StationID, s.UF, s.Entity, s.City, s.Address, s.Lat, s.Lon, s.TechMask, s.HasMassive, s.BandsText, s.Vendors, s.TechsJSON); err != nil {
-			stmt.Close()
-			return 0, err
-		}
-	}
-	stmt.Close()
-
-	for k, v := range meta {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO anatel_meta(key, value) VALUES (?, ?)`, k, v); err != nil {
-			return 0, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return len(sites), nil
-}
-
-func (d *DataDB) AnatelStatus() M {
-	empty := M{"meta": M{}, "total_sites": 0, "equipment_count": 0, "ufs": []M{}}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	db, err := d.openLocked(false)
-	if err != nil || db == nil {
-		return empty
-	}
-	meta := M{}
-	if rows, err := db.Query(`SELECT key, value FROM anatel_meta`); err == nil {
-		for rows.Next() {
-			var k, v string
-			if rows.Scan(&k, &v) == nil {
-				meta[k] = v
-			}
-		}
-		rows.Close()
-	}
-	var total, eqCount int
-	_ = db.QueryRow(`SELECT COUNT(*) FROM anatel_sites`).Scan(&total)
-	_ = db.QueryRow(`SELECT COUNT(*) FROM anatel_equipments`).Scan(&eqCount)
-	ufs := []M{}
-	if rows, err := db.Query(`SELECT uf, COUNT(*) FROM anatel_sites GROUP BY uf ORDER BY uf`); err == nil {
-		for rows.Next() {
-			var u string
-			var c int
-			if rows.Scan(&u, &c) == nil {
-				ufs = append(ufs, M{"uf": u, "count": c})
-			}
-		}
-		rows.Close()
-	}
-	return M{"meta": meta, "total_sites": total, "equipment_count": eqCount, "ufs": ufs}
-}
-
-type anatelQuery struct {
-	South, North, West, East *float64
-	UF, Operator, Tech, Band string
-	MassiveMIMO              bool
-	Search                   string
-	Limit                    int
-	RefLat, RefLon           *float64
-}
-
-func escapeSQLiteLike(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `%`, `\%`)
-	s = strings.ReplaceAll(s, `_`, `\_`)
-	return s
-}
-
-var reBandNums = regexp.MustCompile(`\d+`)
-
-func (d *DataDB) QueryAnatelSites(q anatelQuery) ([]M, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	db, err := d.openLocked(false)
-	if err != nil {
-		return nil, err
-	}
-	if db == nil {
-		return []M{}, nil
-	}
-	limit := max(1, min(2000, q.Limit))
-	if q.Limit <= 0 {
-		limit = 800
-	}
-	clauses := []string{"1=1"}
-	args := []any{}
-
-	if q.South != nil && q.North != nil && q.West != nil && q.East != nil {
-		clauses = append(clauses, "lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?")
-		args = append(args, *q.South, *q.North, *q.West, *q.East)
-	}
-	if uf := strings.ToUpper(strings.TrimSpace(q.UF)); uf != "" {
-		clauses = append(clauses, "uf = ?")
-		args = append(args, uf)
-	}
-	if op := strings.ToUpper(strings.TrimSpace(q.Operator)); op != "" {
-		clauses = append(clauses, `UPPER(entity) LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+escapeSQLiteLike(op)+"%")
-	}
-	if tech := strings.ToUpper(strings.TrimSpace(q.Tech)); tech != "" {
-		bitMap := map[string]int{"NR": 1, "5G": 1, "LTE": 2, "4G": 2, "WCDMA": 4, "3G": 4, "GSM": 8, "2G": 8}
-		if b := bitMap[tech]; b != 0 {
-			clauses = append(clauses, "(tech_mask & ?) != 0")
-			args = append(args, b)
-		}
-	}
-	if band := strings.TrimSpace(q.Band); band != "" {
-		nums := reBandNums.FindAllString(band, -1)
-		if len(nums) > 0 {
-			seen := map[string]bool{}
-			var subs []string
-			for _, bn := range nums {
-				if seen[bn] {
-					continue
-				}
-				seen[bn] = true
-				subs = append(subs, `((' ' || UPPER(bands_text) || ' ') LIKE ? ESCAPE '\' OR (' ' || UPPER(bands_text) || ' ') LIKE ? ESCAPE '\' OR (' ' || UPPER(bands_text) || ' ') LIKE ? ESCAPE '\' OR (' ' || UPPER(bands_text) || ' ') LIKE ? ESCAPE '\')`)
-				args = append(args, "% "+bn+" %", "% B"+bn+" %", "% N"+bn+" %", "% W"+bn+" %")
-			}
-			clauses = append(clauses, "("+strings.Join(subs, " OR ")+")")
-		} else {
-			clauses = append(clauses, `UPPER(bands_text) LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+escapeSQLiteLike(strings.ToUpper(band))+"%")
-		}
-	}
-	if q.MassiveMIMO {
-		clauses = append(clauses, "has_massive_mimo = 1")
-	}
-	if s := strings.TrimSpace(q.Search); s != "" {
-		su := escapeSQLiteLike(strings.ToUpper(s))
-		if isDigits(s) && len(s) <= 18 {
-			var sid int64
-			fmt.Sscanf(s, "%d", &sid)
-			clauses = append(clauses, `(station_id = ? OR UPPER(city) LIKE ? ESCAPE '\' OR UPPER(address) LIKE ? ESCAPE '\' OR UPPER(entity) LIKE ? ESCAPE '\')`)
-			args = append(args, sid, "%"+su+"%", "%"+su+"%", "%"+su+"%")
-		} else {
-			clauses = append(clauses, `(UPPER(city) LIKE ? ESCAPE '\' OR UPPER(address) LIKE ? ESCAPE '\' OR UPPER(entity) LIKE ? ESCAPE '\')`)
-			args = append(args, "%"+su+"%", "%"+su+"%", "%"+su+"%")
-		}
-	}
-	orderSQL := ""
-	if q.RefLat != nil && q.RefLon != nil {
-		orderSQL = " ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC"
-		args = append(args, *q.RefLat, *q.RefLat, *q.RefLon, *q.RefLon)
-	}
-	query := `SELECT station_id, uf, entity, city, address, lat, lon, tech_mask, has_massive_mimo, bands_text, vendors_text, techs_json FROM anatel_sites WHERE ` + strings.Join(clauses, " AND ") + orderSQL + ` LIMIT ?`
-	args = append(args, limit)
-
-	rows, err := db.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []M{}
-	for rows.Next() {
-		var r anatelSiteRow
-		if err := rows.Scan(&r.StationID, &r.UF, &r.Entity, &r.City, &r.Address, &r.Lat, &r.Lon, &r.TechMask, &r.HasMassive, &r.BandsText, &r.Vendors, &r.TechsJSON); err != nil {
-			continue
-		}
-		var techs []any
-		_ = json.Unmarshal([]byte(r.TechsJSON), &techs)
-		if techs == nil {
-			techs = []any{}
-		}
-		out = append(out, M{
-			"station_id": r.StationID, "uf": r.UF, "entity": r.Entity, "city": r.City, "address": r.Address,
-			"lat": r.Lat, "lon": r.Lon, "tech_mask": r.TechMask, "has_massive_mimo": r.HasMassive,
-			"bands_text": r.BandsText, "vendors_text": r.Vendors, "techs": techs,
-		})
-	}
-	return out, rows.Err()
 }
 
 // --- Speedtest History SQLite methods ---
