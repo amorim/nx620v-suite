@@ -203,6 +203,9 @@ object NxRouterJsonMapper {
         ulMcs = o.intNull("ul_mcs"),
         dlPrb = o.intNull("dl_prb"),
         txPwr = o.intNull("tx_pwr"),
+        puschTxPwr = o.dblNull("pusch_tx_pwr"),
+        pucchTxPwr = o.dblNull("pucch_tx_pwr"),
+        pathLossDb = o.intNull("path_loss_db"),
     )
 
     private fun parseEthPorts(arr: List<JsonObject>): List<EthPortInfo> = arr.map { o ->
@@ -254,6 +257,9 @@ object NxRouterJsonMapper {
             ulMcs = caObj.intNull("ul_mcs"),
             dlPrb = caObj.intNull("dl_prb"),
             txPwr = caObj.intNull("tx_pwr"),
+            puschTxPwr = caObj.dblNull("pusch_tx_pwr"),
+            pucchTxPwr = caObj.dblNull("pucch_tx_pwr"),
+            pathLossDb = caObj.intNull("path_loss_db"),
             scsKhz = caObj.intNull("scs_khz"),
             rfBand = caObj.strNull("rf_band"),
             rfTech = caObj.strNull("rf_tech"),
@@ -597,9 +603,14 @@ object NxRouterJsonMapper {
                 port = diagObj.intNull("port") ?: 10001,
                 pid = diagObj.intNull("pid"),
                 logControld = diagObj.boolNull("log_controld") ?: false,
+                multiplexed = diagObj.boolNull("multiplexed") ?: false,
+                clients = diagObj.intNull("clients") ?: 0,
             ),
             power = parsePower(o.obj("power")),
             hwSensors = parseHwSensors(o.obj("hw_sensors")),
+            raLifetimeSec = o.obj("ipv6_ra").intNull("lifetime_sec"),
+            lanWiredCount = o.obj("lan_client_counts").intNull("wired") ?: 0,
+            lanWifiCount = o.obj("lan_client_counts").intNull("wifi") ?: 0,
         )
     }
 
@@ -1037,6 +1048,20 @@ object NxRouterJsonMapper {
             }
         }
         val dhcpByMac = mutableMapOf<String, JsonObject>()
+        val unified = o.arr("lan_clients")
+        if (unified.isNotEmpty()) {
+            return unified.map { c ->
+                LanClientInfo(
+                    ip = c.strOr("ip", "-"),
+                    mac = c.strOr("mac", "-").uppercase(Locale.US),
+                    hostname = c.strOr("hostname"),
+                    iface = c.strOr("interface").ifBlank { "br0" },
+                    medium = c.strOr("medium", "lan"),
+                    mediumLabel = c.strOr("medium_label"),
+                    active = c.boolNull("active") ?: true,
+                )
+            }
+        }
         val dhcpByIp = mutableMapOf<String, JsonObject>()
         o.arr("dhcp_clients").forEach { d ->
             val mac = d.strOr("chaddr").ifBlank { d.strOr("MACAddress") }.lowercase(Locale.US)

@@ -515,10 +515,20 @@ func TestParity(t *testing.T) {
 						}
 					}
 				}
-				if c.Fn == "get_full_overview" { // power e hw_sensors sao telemetria real nova no Go
+				if c.Fn == "get_full_overview" { // power, hw_sensors, lan_clients e ipv6_ra sao campos novos no Go
 					if o, ok := res.(M); ok {
 						delete(o, "power")
 						delete(o, "hw_sensors")
+						delete(o, "lan_clients")
+						delete(o, "lan_client_counts")
+						delete(o, "ipv6_ra")
+					}
+				}
+				if c.Fn == "get_diag_stream_status" || c.Fn == "set_diag_stream" { // multiplexed/clients novos no DiagHub
+					if o, ok := res.(M); ok {
+						delete(o, "multiplexed")
+						delete(o, "clients")
+						delete(o, "upstream")
 					}
 				}
 				pyDiff("res", norm(res), c.Res, &bad)

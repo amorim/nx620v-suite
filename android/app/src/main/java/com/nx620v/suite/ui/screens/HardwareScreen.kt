@@ -706,13 +706,24 @@ fun HardwareScreen(
                 title = "Clientes LAN (${state.lanClients.size})",
                 icon = Icons.Filled.Devices,
                 trailing = {
-                    IconButton(onClick = { vm.refreshLanClients() }, enabled = !state.busy) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Atualizar clientes LAN")
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        hw.raLifetimeSec?.let { ra ->
+                            StatusPill("RA ${ra}s", if (ra >= 180) SignalGood else SignalFair)
+                        }
+                        IconButton(onClick = { vm.refreshLanClients() }, enabled = !state.busy) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Atualizar clientes LAN")
+                        }
                     }
                 },
             ) {
+                if (hw.lanWiredCount > 0 || hw.lanWifiCount > 0) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        StatusPill("Cabo: ${hw.lanWiredCount}", MaterialTheme.colorScheme.primary)
+                        StatusPill("Wi-Fi: ${hw.lanWifiCount}", MaterialTheme.colorScheme.tertiary)
+                    }
+                }
                 if (state.lanClients.isEmpty()) {
-                    Text("Toque em atualizar para listar clientes ARP/DHCP ativos.", style = MaterialTheme.typography.bodySmall)
+                    Text("Toque em atualizar para listar clientes cabeados e Wi-Fi ativos.", style = MaterialTheme.typography.bodySmall)
                 } else {
                     state.lanClients.forEachIndexed { idx, c ->
                         if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -730,7 +741,13 @@ fun HardwareScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            StatusPill(c.iface, MaterialTheme.colorScheme.primary)
+                            val medLabel = c.mediumLabel.ifBlank { c.iface.ifBlank { "LAN" } }
+                            val medColor = when {
+                                c.medium == "wired" -> MaterialTheme.colorScheme.primary
+                                c.medium.startsWith("wifi") -> MaterialTheme.colorScheme.tertiary
+                                else -> MaterialTheme.colorScheme.outline
+                            }
+                            StatusPill(medLabel, medColor)
                         }
                     }
                 }

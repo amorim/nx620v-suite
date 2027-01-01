@@ -258,7 +258,7 @@ func (sp *Speedtest) publish(ev M) {
 // --- Status, Install, Remove ---
 
 func (sp *Speedtest) detectWANInterface() string {
-	raw, err := sp.sh.Run(`for f in /sys/class/net/ccmni*; do [ -d "$f" ] || continue; n="${f##*/}"; if ip -4 addr show dev "$n" 2>/dev/null | grep -q "inet "; then echo "$n"; exit 0; fi; done; ip route 2>/dev/null | awk '/^default/{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'`, 5*time.Second)
+	raw, err := sp.sh.Run(`for f in /sys/class/net/ccmni*; do [ -d "$f" ] || continue; n="${f##*/}"; if ip -4 addr show dev "$n" 2>/dev/null | grep -q "inet "; then echo "$n"; exit 0; fi; done; for f in /sys/class/net/ccmni*; do [ -d "$f" ] || continue; n="${f##*/}"; if ip -6 addr show dev "$n" 2>/dev/null | grep -q "inet6 .* scope global"; then echo "$n"; exit 0; fi; done; ip -4 route 2>/dev/null | awk '/^default/{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'; ip -6 route 2>/dev/null | awk '/^default/{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'`, 5*time.Second)
 	if err != nil {
 		return ""
 	}
@@ -979,124 +979,152 @@ func (sp *Speedtest) runWANWorker(ctx context.Context, runID string, serverID *i
 		}
 	}()
 
-	args := []string{
-		"--accept-license", "--accept-gdpr", "--ca-certificate=" + sp.ooklaCA,
-		"--format=jsonl", "--progress=yes", "--progress-update-interval=250",
-	}
-	if targetIf != "" {
-		args = append(args, "--interface="+targetIf)
-	}
-	if serverID != nil && *serverID > 0 {
-		args = append(args, fmt.Sprintf("--server-id=%d", *serverID))
-	}
-
-	cmd := exec.CommandContext(ctx, sp.ooklaBin, args...)
-	cmd.Env = append(os.Environ(), "HOME="+sp.ooklaDir)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		close(sampleStop)
-		sampleWG.Wait()
-		finishErr(err)
-		return
-	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		close(sampleStop)
-		sampleWG.Wait()
-		finishErr(err)
-		return
-	}
-
 	var dlCurve, ulCurve []M
 	var startObj, finalObj M
 	var errLines []string
 
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 64*1024), 512*1024)
-	for sc.Scan() {
-		if ctx.Err() != nil {
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				break
+			case <-time.After(2 * time.Second):
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			if iface == "" {
+				if fresh := sp.detectWANInterface(); fresh != "" {
+					targetIf = fresh
+				}
+			}
+			dlCurve, ulCurve = nil, nil
+			startObj, finalObj = nil, nil
+			errLines = nil
+		}
+
+		args := []string{
+			"--accept-license", "--accept-gdpr", "--ca-certificate=" + sp.ooklaCA,
+			"--format=jsonl", "--progress=yes", "--progress-update-interval=250",
+		}
+		if targetIf != "" {
+			args = append(args, "--interface="+targetIf)
+		}
+		if serverID != nil && *serverID > 0 {
+			args = append(args, fmt.Sprintf("--server-id=%d", *serverID))
+		}
+
+		cmd := exec.CommandContext(ctx, sp.ooklaBin, args...)
+		cmd.Env = append(os.Environ(), "HOME="+sp.ooklaDir, "SSL_CERT_FILE="+sp.ooklaCA)
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			close(sampleStop)
+			sampleWG.Wait()
+			finishErr(err)
+			return
+		}
+		cmd.Stderr = cmd.Stdout
+		if err := cmd.Start(); err != nil {
+			close(sampleStop)
+			sampleWG.Wait()
+			finishErr(err)
+			return
+		}
+
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 64*1024), 512*1024)
+		for sc.Scan() {
+			if ctx.Err() != nil {
+				break
+			}
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			if !strings.HasPrefix(line, "{") {
+				if strings.Contains(strings.ToLower(line), "error") {
+					errLines = append(errLines, line)
+				}
+				continue
+			}
+			var obj M
+			if json.Unmarshal([]byte(line), &obj) != nil {
+				continue
+			}
+			switch str(obj["type"]) {
+			case "testStart":
+				startObj = obj
+				srv, _ := obj["server"].(map[string]any)
+				ifc, _ := obj["interface"].(map[string]any)
+				sp.publish(M{
+					"type": "start", "run_id": runID, "kind": "wan",
+					"isp": str(obj["isp"]), "interface": or(str(ifc["name"]), targetIf),
+					"internal_ip": str(ifc["internalIp"]), "external_ip": str(ifc["externalIp"]),
+					"server": M{
+						"id": srv["id"], "name": str(srv["name"]), "location": str(srv["location"]),
+						"country": str(srv["country"]), "host": str(srv["host"]), "ip": str(srv["ip"]),
+					},
+				})
+			case "ping":
+				rfMu.Lock()
+				phaseNow = "ping"
+				rfMu.Unlock()
+				p, _ := obj["ping"].(map[string]any)
+				lat, _ := toFloat(p["latency"])
+				jit, _ := toFloat(p["jitter"])
+				prog, _ := toFloat(p["progress"])
+				sp.publish(M{"type": "ping", "run_id": runID, "kind": "wan", "latency_ms": roundN(lat, 2), "jitter_ms": roundN(jit, 2), "progress": roundN(prog, 3)})
+			case "download":
+				rfMu.Lock()
+				phaseNow = "download"
+				rfMu.Unlock()
+				d, _ := obj["download"].(map[string]any)
+				bw, _ := toFloat(d["bandwidth"])
+				prog, _ := toFloat(d["progress"])
+				latMap, _ := d["latency"].(map[string]any)
+				var iqm any
+				if v, ok := toFloat(latMap["iqm"]); ok {
+					iqm = roundN(v, 2)
+				}
+				pt := M{"mbps": roundN(bw*8.0/1e6, 2), "bytes": integer(d["bytes"]), "elapsed_ms": integer(d["elapsed"]), "latency_iqm": iqm, "progress": roundN(prog, 3)}
+				dlCurve = append(dlCurve, pt)
+				ev := clone(pt)
+				ev["type"], ev["run_id"], ev["kind"] = "download", runID, "wan"
+				sp.publish(ev)
+			case "upload":
+				rfMu.Lock()
+				phaseNow = "upload"
+				rfMu.Unlock()
+				u, _ := obj["upload"].(map[string]any)
+				bw, _ := toFloat(u["bandwidth"])
+				prog, _ := toFloat(u["progress"])
+				latMap, _ := u["latency"].(map[string]any)
+				var iqm any
+				if v, ok := toFloat(latMap["iqm"]); ok {
+					iqm = roundN(v, 2)
+				}
+				pt := M{"mbps": roundN(bw*8.0/1e6, 2), "bytes": integer(u["bytes"]), "elapsed_ms": integer(u["elapsed"]), "latency_iqm": iqm, "progress": roundN(prog, 3)}
+				ulCurve = append(ulCurve, pt)
+				ev := clone(pt)
+				ev["type"], ev["run_id"], ev["kind"] = "upload", runID, "wan"
+				sp.publish(ev)
+			case "result":
+				finalObj = obj
+			case "log":
+				if strings.EqualFold(str(obj["level"]), "error") {
+					errLines = append(errLines, str(obj["message"]))
+				}
+			}
+		}
+		_ = cmd.Wait()
+		if finalObj != nil || startObj != nil || ctx.Err() != nil {
 			break
 		}
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		if !strings.HasPrefix(line, "{") {
-			if strings.Contains(strings.ToLower(line), "error") {
-				errLines = append(errLines, line)
-			}
-			continue
-		}
-		var obj M
-		if json.Unmarshal([]byte(line), &obj) != nil {
-			continue
-		}
-		switch str(obj["type"]) {
-		case "testStart":
-			startObj = obj
-			srv, _ := obj["server"].(map[string]any)
-			ifc, _ := obj["interface"].(map[string]any)
-			sp.publish(M{
-				"type": "start", "run_id": runID, "kind": "wan",
-				"isp": str(obj["isp"]), "interface": or(str(ifc["name"]), targetIf),
-				"internal_ip": str(ifc["internalIp"]), "external_ip": str(ifc["externalIp"]),
-				"server": M{
-					"id": srv["id"], "name": str(srv["name"]), "location": str(srv["location"]),
-					"country": str(srv["country"]), "host": str(srv["host"]), "ip": str(srv["ip"]),
-				},
-			})
-		case "ping":
-			rfMu.Lock()
-			phaseNow = "ping"
-			rfMu.Unlock()
-			p, _ := obj["ping"].(map[string]any)
-			lat, _ := toFloat(p["latency"])
-			jit, _ := toFloat(p["jitter"])
-			prog, _ := toFloat(p["progress"])
-			sp.publish(M{"type": "ping", "run_id": runID, "kind": "wan", "latency_ms": roundN(lat, 2), "jitter_ms": roundN(jit, 2), "progress": roundN(prog, 3)})
-		case "download":
-			rfMu.Lock()
-			phaseNow = "download"
-			rfMu.Unlock()
-			d, _ := obj["download"].(map[string]any)
-			bw, _ := toFloat(d["bandwidth"])
-			prog, _ := toFloat(d["progress"])
-			latMap, _ := d["latency"].(map[string]any)
-			var iqm any
-			if v, ok := toFloat(latMap["iqm"]); ok {
-				iqm = roundN(v, 2)
-			}
-			pt := M{"mbps": roundN(bw*8.0/1e6, 2), "bytes": integer(d["bytes"]), "elapsed_ms": integer(d["elapsed"]), "latency_iqm": iqm, "progress": roundN(prog, 3)}
-			dlCurve = append(dlCurve, pt)
-			ev := clone(pt)
-			ev["type"], ev["run_id"], ev["kind"] = "download", runID, "wan"
-			sp.publish(ev)
-		case "upload":
-			rfMu.Lock()
-			phaseNow = "upload"
-			rfMu.Unlock()
-			u, _ := obj["upload"].(map[string]any)
-			bw, _ := toFloat(u["bandwidth"])
-			prog, _ := toFloat(u["progress"])
-			latMap, _ := u["latency"].(map[string]any)
-			var iqm any
-			if v, ok := toFloat(latMap["iqm"]); ok {
-				iqm = roundN(v, 2)
-			}
-			pt := M{"mbps": roundN(bw*8.0/1e6, 2), "bytes": integer(u["bytes"]), "elapsed_ms": integer(u["elapsed"]), "latency_iqm": iqm, "progress": roundN(prog, 3)}
-			ulCurve = append(ulCurve, pt)
-			ev := clone(pt)
-			ev["type"], ev["run_id"], ev["kind"] = "upload", runID, "wan"
-			sp.publish(ev)
-		case "result":
-			finalObj = obj
-		case "log":
-			if strings.EqualFold(str(obj["level"]), "error") {
-				errLines = append(errLines, str(obj["message"]))
-			}
+		joined := strings.ToLower(strings.Join(errLines, " "))
+		if !strings.Contains(joined, "configurationerror") && !strings.Contains(joined, "retrieve or read configuration") {
+			break
 		}
 	}
-	_ = cmd.Wait()
 	close(sampleStop)
 	sampleWG.Wait()
 

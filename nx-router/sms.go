@@ -6,9 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"nx-router/telegram"
@@ -133,9 +136,29 @@ func (s *Server) smsBox(box int, wifiAllowed bool) (M, error) {
 	return M{"box": box, "messages": mergeSMS(modem, wifi), "sources": src}, nil
 }
 
-var reSMSResult = regexp.MustCompile(`"result"\s*:\s*(-?\d+)`)
+var (
+	reSMSResult     = regexp.MustCompile(`"result"\s*:\s*(-?\d+)`)
+	reSMSSendResult = regexp.MustCompile(`(?i)send sms message result is\s+(-?\d+)`)
+	reSMSCOPSAct    = regexp.MustCompile(`\+COPS:\s*\d+\s*,\s*\d+\s*,\s*"[^"]*"\s*,\s*(\d+)`)
+	reSMSE5GOPT     = regexp.MustCompile(`\+E5GOPT:\s*(\d+)`)
+	reSMSCEREGReg   = regexp.MustCompile(`\+CEREG:\s*\d+\s*,\s*([15])\b`)
+)
 
-// sendSMS envia por um caminho so. O automatico so passa para o modem quando e certo que nada saiu pelo VoWiFi.
+func parseSMSSendAck(raw string) string {
+	if _, body, ok := strings.Cut(raw, "response:"); ok {
+		if r := reSMSResult.FindStringSubmatch(body); r != nil {
+			return map[bool]string{true: "sent", false: "failed"}[r[1] == "0"]
+		}
+	}
+	if r := reSMSSendResult.FindStringSubmatch(raw); r != nil {
+		return map[bool]string{true: "sent", false: "failed"}[r[1] == "0"]
+	}
+	return "unknown"
+}
+
+// sendSMS envia por um caminho so. O automatico prefere VoWiFi (IMS) quando disponivel e so passa para o modem
+// quando e certo que nada saiu pelo VoWiFi. No modem, tenta primeiro na rede atual (sem derrubar 5G SA) e so usa
+// alternancia temporaria para 4G como ultimo recurso quando o 5G SA puro recusa o envio nativo.
 func (s *Server) sendSMS(ctx context.Context, via, number, text, lang string, wifiAllowed bool) (M, error) {
 	t := telegram.ParseLang(lang).T
 	text = strings.TrimSpace(text)
@@ -177,19 +200,27 @@ func (s *Server) sendSMS(ctx context.Context, via, number, text, lang string, wi
 	if err != nil {
 		return nil, err
 	}
-	state := "unknown"
-	if _, body, ok := strings.Cut(raw, "response:"); ok {
-		if r := reSMSResult.FindStringSubmatch(body); r != nil {
-			state = map[bool]string{true: "sent", false: "failed"}[r[1] == "0"]
-		}
-	}
+	state := parseSMSSendAck(raw)
 	if state == "sent" {
 		state = s.modem.smsResult(ctx)
+	}
+	if state == "failed" {
+		if fbRaw, fbState, tried := s.modem.smsFallback4G(ctx, number, text); tried {
+			raw, state = fbRaw, fbState
+			if state == "sent" {
+				note = "fallback_4g"
+			}
+		}
 	}
 	return M{"via": "modem", "state": state, "note": note, "raw": raw}, nil
 }
 
-var reSMSCause = regexp.MustCompile(`"cause"\s*:\s*(\d+)`)
+var (
+	reSMSCause      = regexp.MustCompile(`"cause"\s*:\s*(\d+)`)
+	smsFallbackMu   sync.Mutex
+	smsPause        = 2 * time.Second
+	smsFallbackPoll = 1500 * time.Millisecond
+)
 
 // smsResult pergunta ao modem se o SMS que ele aceitou saiu mesmo. O firmware nao documenta os codigos: 0 e sucesso, e
 // um codigo com causa e falha. O resto fica como nao confirmado.
@@ -216,4 +247,65 @@ func (m *Modem) smsResult(ctx context.Context) string {
 	return "unknown"
 }
 
-var smsPause = 2 * time.Second
+// smsFallback4G alterna brevemente de 5G SA (AcT=11) para 4G LTE via AT+E5GOPT=0 quando o envio nativo falha no 5G SA
+// puro (sem SGs/CS), reenvia o SMS e restaura imediatamente o valor anterior de AT+E5GOPT (preservando locks e IMS).
+func (m *Modem) smsFallback4G(ctx context.Context, number, text string) (raw, state string, tried bool) {
+	smsFallbackMu.Lock()
+	defer smsFallbackMu.Unlock()
+
+	cops, err := m.run("/usr/sbin/mobile_cli send_at_cmd 'AT+COPS?' 2>&1", 10)
+	if err != nil {
+		return "", "", false
+	}
+	act := reSMSCOPSAct.FindStringSubmatch(cops)
+	if act == nil || act[1] != "11" { // so atua quando acampado em 5G NR SA
+		return "", "", false
+	}
+	optOut, err := m.run("/usr/sbin/mobile_cli send_at_cmd 'AT+E5GOPT?' 2>&1", 10)
+	if err != nil {
+		return "", "", false
+	}
+	optM := reSMSE5GOPT.FindStringSubmatch(optOut)
+	if optM == nil {
+		return "", "", false
+	}
+	prevOpt, err := strconv.Atoi(optM[1])
+	if err != nil || prevOpt <= 0 {
+		return "", "", false
+	}
+
+	if _, err := m.run("/usr/sbin/mobile_cli send_at_cmd 'AT+E5GOPT=0' 2>&1", 10); err != nil {
+		return "", "", false
+	}
+	defer func() {
+		_, _ = m.run(fmt.Sprintf("/usr/sbin/mobile_cli send_at_cmd 'AT+E5GOPT=%d' 2>&1", prevOpt), 10)
+	}()
+
+	ready4G := false
+	for i := 0; i < 8; i++ {
+		select {
+		case <-ctx.Done():
+			return "", "unknown", true
+		case <-time.After(smsFallbackPoll):
+		}
+		c, _ := m.run("/usr/sbin/mobile_cli send_at_cmd 'AT+COPS?' 2>&1", 10)
+		e, _ := m.run("/usr/sbin/mobile_cli send_at_cmd 'AT+CEREG?' 2>&1", 10)
+		if cm := reSMSCOPSAct.FindStringSubmatch(c); cm != nil && cm[1] == "7" && reSMSCEREGReg.MatchString(e) {
+			ready4G = true
+			break
+		}
+	}
+	if !ready4G {
+		return "", "failed", true
+	}
+
+	raw, err = m.smsSend(number, text)
+	if err != nil {
+		return raw, "failed", true
+	}
+	state = parseSMSSendAck(raw)
+	if state == "sent" {
+		state = m.smsResult(ctx)
+	}
+	return raw, state, true
+}

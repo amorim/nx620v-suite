@@ -334,6 +334,17 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return v, err
 	})
+	at("GET /api/radio/beamforming", func(r *http.Request) (any, error) {
+		active, err := queryBool(r, "active", false)
+		if err != nil {
+			return nil, err
+		}
+		return s.beam.Snapshot(active, query(r, "panel", "")), nil
+	})
+	at("POST /api/radio/beamforming/stop", func(r *http.Request) (any, error) {
+		s.beam.Stop()
+		return s.beam.Snapshot(false, ""), nil
+	})
 	at("GET /api/radio/rf-perf", func(r *http.Request) (any, error) { return m.rfPerf() })
 	act("POST /api/radio/rf-perf", func(r *http.Request) (any, error) {
 		q := struct {
@@ -1277,6 +1288,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return s.wg.AddClientProfile(q)
 	})
+	act("POST /api/wireguard/client/warp", func(r *http.Request) (any, error) {
+		var q wgWarpEnrollReq
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return s.wg.EnrollWarp(r.Context(), q)
+	})
 	act("PUT /api/wireguard/client/profiles/{id}", func(r *http.Request) (any, error) {
 		var q wgClientConfigReq
 		if err := decode(r, &q); err != nil {
@@ -1299,6 +1317,20 @@ func (s *Server) routes(mux *http.ServeMux) {
 			return nil, err
 		}
 		return s.wg.SetBootReapply(*q.On)
+	})
+
+	// 464XLAT / CLAT (RFC 7915 + RFC 7050 para WAN IPv6-only)
+	at("GET /api/clat/status", func(r *http.Request) (any, error) {
+		return s.clat.Status(), nil
+	})
+	act("POST /api/clat/config", func(r *http.Request) (any, error) {
+		var q struct {
+			Mode string `json:"mode"`
+		}
+		if err := decode(r, &q, "mode"); err != nil {
+			return nil, err
+		}
+		return s.clat.SetMode(r.Context(), q.Mode)
 	})
 
 	// DDNS (nativo, dual-stack IPv4/IPv6 ciente de CGNAT)

@@ -69,7 +69,7 @@ func detectWANLinux() (WGWanInfo, bool) {
 			fields := strings.Fields(sc.Text())
 			if len(fields) >= 4 && fields[1] == "00000000" {
 				cand := fields[0]
-				if cand != "" && cand != wgIfaceName {
+				if cand != "" && cand != wgIfaceName && cand != clatIfaceName {
 					wan = cand
 					break
 				}
@@ -77,7 +77,7 @@ func detectWANLinux() (WGWanInfo, bool) {
 		}
 		_ = f.Close()
 	}
-	if wan == "" || wan == wgIfaceName {
+	if wan == "" || wan == wgIfaceName || wan == clatIfaceName {
 		for _, ifc := range ifaces {
 			if strings.HasPrefix(ifc.Name, "ccmni") && (ifc.Flags&net.FlagUp) != 0 {
 				if firstIPv4(ifc.Name) != "" || firstGlobalIPv6(ifc.Name) != "" {

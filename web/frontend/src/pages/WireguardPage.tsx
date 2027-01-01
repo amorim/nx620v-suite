@@ -43,6 +43,7 @@ import PowerSettingsNewRoundedIcon from '@mui/icons-material/PowerSettingsNewRou
 import ShieldRoundedIcon from '@mui/icons-material/ShieldRounded';
 import PublicRoundedIcon from '@mui/icons-material/PublicRounded';
 import EditRoundedIcon from '@mui/icons-material/EditRounded';
+import CloudSyncRoundedIcon from '@mui/icons-material/CloudSyncRounded';
 import QRCode from 'qrcode';
 import { useTranslation } from 'react-i18next';
 import { apiFetch } from '../api/client';
@@ -248,6 +249,24 @@ export const WireguardPage: React.FC = () => {
   const [cliForceDns, setCliForceDns] = useState(true);
   const [cliKillSwitch, setCliKillSwitch] = useState(false);
   const [cliRequireInternet, setCliRequireInternet] = useState(false);
+
+  // Cloudflare WARP pairing dialog state
+  const [warpOpen, setWarpOpen] = useState(false);
+  const [warpName, setWarpName] = useState('');
+  const [warpLicense, setWarpLicense] = useState('');
+  const [warpMtu, setWarpMtu] = useState('1280');
+  const [warpEndpointMode, setWarpEndpointMode] = useState<'auto' | 'ipv6' | 'ipv4' | 'host'>('auto');
+  const [warpIpv4Only, setWarpIpv4Only] = useState(false);
+  const [warpConnect, setWarpConnect] = useState(true);
+  const [warpBoot, setWarpBoot] = useState(false);
+  const [warpResult, setWarpResult] = useState<{
+    conf: string;
+    profile_name: string;
+    endpoint: string;
+    mtu: number;
+    account_type: string;
+    license_warning?: string;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadStatus = useCallback(async (syncForms = false) => {
@@ -531,19 +550,64 @@ export const WireguardPage: React.FC = () => {
     }
   };
 
+  const enrollWarp = async () => {
+    setBusy(true);
+    try {
+      const mtuNum = parseInt(warpMtu, 10) || 1280;
+      const body: Record<string, unknown> = {
+        name: warpName.trim(),
+        license_key: warpLicense.trim(),
+        mtu: mtuNum,
+        endpoint_mode: warpEndpointMode,
+        ipv4_only: warpIpv4Only,
+        connect: warpConnect,
+      };
+      if (warpBoot) body.boot_reapply = true;
+      const resp = await apiFetch<WgStatus & { warp?: { conf: string; profile_name: string; endpoint: string; mtu: number; account_type: string; license_warning?: string } }>(
+        '/api/wireguard/client/warp',
+        { method: 'POST', body: JSON.stringify(body) }
+      );
+      setStatus(resp);
+      if (resp.warp) {
+        setWarpResult(resp.warp);
+        notify(t('wg.warpSuccess', { endpoint: resp.warp.endpoint, mtu: resp.warp.mtu }), 'success');
+      }
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const copyText = async (txt: string, label: string) => {
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(txt);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = txt;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
+        notify(label, 'success');
+        return;
+      }
+      // Inside MUI Dialog, FocusTrap blocks focus on elements attached to document.body.
+      // Attach the temporary textarea inside the topmost dialog (if any) and verify execCommand('copy').
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      const host: HTMLElement = (dialogs.length > 0 ? (dialogs[dialogs.length - 1] as HTMLElement) : null) || document.body;
+      const ta = document.createElement('textarea');
+      ta.value = txt;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '0';
+      ta.style.left = '0';
+      ta.style.width = '2em';
+      ta.style.height = '2em';
+      ta.style.opacity = '0';
+      ta.style.fontSize = '16px';
+      host.appendChild(ta);
+      ta.focus({ preventScroll: true });
+      ta.select();
+      ta.setSelectionRange(0, txt.length);
+      const ok = document.execCommand('copy');
+      host.removeChild(ta);
+      if (!ok) {
+        throw new Error('execCommand returned false');
       }
       notify(label, 'success');
     } catch {
@@ -964,12 +1028,25 @@ export const WireguardPage: React.FC = () => {
                   title={`${t('wg.clientProfilesTitle')} (${status?.client_profiles?.length || 0})`}
                   subheader={t('wg.clientProfilesSubtitle')}
                   action={
-                    <Stack direction="row" spacing={1}>
+                    <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
                       {status?.active && status.active_mode === 'client' && (
                         <Button size="small" color="error" variant="outlined" disabled={busy} onClick={disconnectClient}>
                           {t('wg.disconnectClient')}
                         </Button>
                       )}
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<CloudSyncRoundedIcon />}
+                        disabled={busy}
+                        onClick={() => {
+                          setWarpResult(null);
+                          setWarpBoot(Boolean(status?.boot_reapply));
+                          setWarpOpen(true);
+                        }}
+                      >
+                        {t('wg.warpBtn')}
+                      </Button>
                       <Button
                         size="small"
                         variant="contained"
@@ -984,14 +1061,9 @@ export const WireguardPage: React.FC = () => {
                 />
                 <CardContent>
                   {!status?.client_profiles?.length ? (
-                    <Stack spacing={1.5} alignItems="flex-start">
-                      <Typography variant="body2" color="text.secondary">
-                        {t('wg.noClientProfile')}
-                      </Typography>
-                      <Button variant="contained" size="small" startIcon={<UploadFileRoundedIcon />} onClick={openNewClientDialog}>
-                        {t('wg.addClientProfile')}
-                      </Button>
-                    </Stack>
+                    <Typography variant="body2" color="text.secondary">
+                      {t('wg.noClientProfile')}
+                    </Typography>
                   ) : (
                     <Stack spacing={1.5} divider={<Divider />}>
                       {status.client_profiles.map((cp) => (
@@ -1304,6 +1376,119 @@ export const WireguardPage: React.FC = () => {
           <Button variant="contained" disabled={busy} onClick={createPeer}>
             {t('wg.createPeer')}
           </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Cloudflare WARP Pairing Dialog */}
+      <Dialog open={warpOpen} onClose={() => !busy && setWarpOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>{warpResult ? t('wg.warpResultTitle') : t('wg.warpTitle')}</DialogTitle>
+        <DialogContent>
+          {warpResult ? (
+            <Stack spacing={1.75} sx={{ mt: 1 }}>
+              {warpResult.license_warning && <Alert severity="warning">{warpResult.license_warning}</Alert>}
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                <Chip size="small" color="success" label={warpResult.account_type.toUpperCase()} />
+                <Chip size="small" variant="outlined" label={warpResult.endpoint} sx={{ fontFamily: theme.m3.monoFont }} />
+                <Chip size="small" variant="outlined" label={`MTU ${warpResult.mtu}`} sx={{ fontFamily: theme.m3.monoFont }} />
+              </Stack>
+              <TextField
+                multiline
+                minRows={8}
+                maxRows={14}
+                fullWidth
+                value={warpResult.conf}
+                slotProps={{ input: { readOnly: true }, htmlInput: { style: { fontFamily: theme.m3.monoFont, fontSize: 12 } } }}
+              />
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                <Button
+                  variant="outlined"
+                  startIcon={<ContentCopyRoundedIcon />}
+                  onClick={() => void copyText(warpResult.conf, t('wg.copied'))}
+                >
+                  {t('wg.copyConf')}
+                </Button>
+                <Button
+                  variant="outlined"
+                  startIcon={<DownloadRoundedIcon />}
+                  onClick={() => downloadConf(warpResult.profile_name || 'warp', warpResult.conf)}
+                >
+                  {t('wg.downloadConf')}
+                </Button>
+              </Stack>
+            </Stack>
+          ) : (
+            <Stack spacing={1.75} sx={{ mt: 1 }}>
+              <Alert severity="info" variant="outlined">
+                {t('wg.warpHint')}
+              </Alert>
+              <TextField
+                size="small"
+                label={t('wg.warpNameLabel')}
+                placeholder="Cloudflare WARP"
+                value={warpName}
+                onChange={(e) => setWarpName(e.target.value)}
+                fullWidth
+              />
+              <TextField
+                size="small"
+                label={t('wg.warpLicenseLabel')}
+                placeholder="XXXXXXXX-XXXXXXXX-XXXXXXXX"
+                helperText={t('wg.warpLicenseHint')}
+                value={warpLicense}
+                onChange={(e) => setWarpLicense(e.target.value)}
+                fullWidth
+              />
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
+                <FormControl size="small" fullWidth>
+                  <InputLabel>{t('wg.warpMtuLabel')}</InputLabel>
+                  <Select
+                    label={t('wg.warpMtuLabel')}
+                    value={warpMtu}
+                    onChange={(e) => setWarpMtu(String(e.target.value))}
+                  >
+                    <MenuItem value="1280">1280 (Máxima compatibilidade)</MenuItem>
+                    <MenuItem value="1360">1360 (Celular balanceado)</MenuItem>
+                    <MenuItem value="1420">1420 (Máximo throughput)</MenuItem>
+                  </Select>
+                </FormControl>
+                <FormControl size="small" fullWidth>
+                  <InputLabel>{t('wg.warpEndpointLabel')}</InputLabel>
+                  <Select
+                    label={t('wg.warpEndpointLabel')}
+                    value={warpEndpointMode}
+                    onChange={(e) => setWarpEndpointMode(e.target.value as 'auto' | 'ipv6' | 'ipv4' | 'host')}
+                  >
+                    <MenuItem value="auto">{t('wg.warpEndpointAuto')}</MenuItem>
+                    <MenuItem value="ipv6">{t('wg.warpEndpointV6')}</MenuItem>
+                    <MenuItem value="ipv4">{t('wg.warpEndpointV4')}</MenuItem>
+                    <MenuItem value="host">{t('wg.warpEndpointHost')}</MenuItem>
+                  </Select>
+                </FormControl>
+              </Stack>
+              <FormControlLabel
+                control={<Switch checked={warpIpv4Only} onChange={(e) => setWarpIpv4Only(e.target.checked)} />}
+                label={t('wg.warpIpv4Only')}
+              />
+              <FormControlLabel
+                control={<Switch checked={warpConnect} onChange={(e) => setWarpConnect(e.target.checked)} />}
+                label={t('wg.warpConnectNow')}
+              />
+              <FormControlLabel
+                control={<Switch checked={warpBoot} onChange={(e) => setWarpBoot(e.target.checked)} />}
+                label={t('wg.warpBootReapply')}
+              />
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setWarpOpen(false)} disabled={busy}>
+            {warpResult ? t('common.close') : t('common.cancel')}
+          </Button>
+          {!warpResult && (
+            <Button variant="contained" disabled={busy} onClick={() => void enrollWarp()}>
+              {busy ? t('wg.warpBusy') : t('wg.warpSubmit')}
+            </Button>
+          )}
         </DialogActions>
       </Dialog>
 

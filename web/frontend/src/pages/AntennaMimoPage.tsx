@@ -23,6 +23,7 @@ import {
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import { useTranslation } from 'react-i18next';
 import { apiFetch, isApiSuccess, isModemError } from '../api/client';
+import { BeamformingCard } from '../components/BeamformingCard';
 import { CatalogAutocomplete } from '../components/CatalogAutocomplete';
 import { ConsoleBox } from '../components/ConsoleBox';
 import { HelpBadge } from '../components/HelpTip';
@@ -49,6 +50,8 @@ export const AntennaMimoPage: React.FC = () => {
   const [pdnApn, setPdnApn] = useState('zap.vivo.com.br');
   const [pdnIpType, setPdnIpType] = useState('1');
   const [pdnOut, setPdnOut] = useState('--');
+  const [clat, setClat] = useState<any>(null);
+  const [clatBusy, setClatBusy] = useState(false);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -78,10 +81,35 @@ export const AntennaMimoPage: React.FC = () => {
     }
   }, [notify]);
 
+  const loadClat = useCallback(async () => {
+    try {
+      setClat(await apiFetch<any>('/api/clat/status'));
+    } catch {
+      // ignora se o backend ainda nao tiver o endpoint
+    }
+  }, []);
+
+  const setClatMode = async (mode: string) => {
+    setClatBusy(true);
+    try {
+      const d = await apiFetch<any>('/api/clat/config', {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
+      });
+      setClat(d);
+      notify(`464XLAT → ${mode}`, 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    } finally {
+      setClatBusy(false);
+    }
+  };
+
   useEffect(() => {
     loadOverview();
     loadPdn();
-  }, [loadOverview, loadPdn]);
+    loadClat();
+  }, [loadOverview, loadPdn, loadClat]);
 
   const rf = telemetry?.extra_rf || {};
   const parseNums = (s?: string) => {
@@ -377,6 +405,9 @@ export const AntennaMimoPage: React.FC = () => {
         </Grid>
       </Grid>
 
+      {/* Beamforming 5G NR (grade PMI + feixes SSB sob demanda) */}
+      <BeamformingCard />
+
       {/* Antenna Switch & WAN + PDN */}
       <Grid container spacing={2}>
         <Grid size={{ xs: 12, lg: 6 }}>
@@ -574,6 +605,67 @@ export const AntennaMimoPage: React.FC = () => {
           </Card>
         </Grid>
       </Grid>
+
+      {/* 464XLAT / CLAT */}
+      {clat && (
+        <Card>
+          <CardHeader
+            title={
+              <Stack direction="row" alignItems="center" spacing={0.75}>
+                <span>{t('mimo.clatTitle')}</span>
+                <HelpBadge tip={t('mimo.clatTip')} />
+                <Chip
+                  size="small"
+                  color={clat.active ? 'success' : 'default'}
+                  variant={clat.active ? 'filled' : 'outlined'}
+                  label={clat.active ? t('mimo.clatActive') : t('mimo.clatInactive')}
+                />
+              </Stack>
+            }
+            action={
+              <Stack direction="row" spacing={1} alignItems="center">
+                <ToggleButtonGroup
+                  size="small"
+                  exclusive
+                  disabled={clatBusy}
+                  value={clat.mode || 'auto'}
+                  onChange={(_e, v) => v && void setClatMode(v)}
+                >
+                  <ToggleButton value="auto">{t('mimo.clatModeAuto')}</ToggleButton>
+                  <ToggleButton value="on">{t('mimo.clatModeOn')}</ToggleButton>
+                  <ToggleButton value="off">{t('mimo.clatModeOff')}</ToggleButton>
+                </ToggleButtonGroup>
+                <Button size="small" startIcon={<RefreshRoundedIcon />} onClick={() => void loadClat()}>
+                  {t('common.read')}
+                </Button>
+              </Stack>
+            }
+          />
+          <CardContent>
+            <Stack direction="row" spacing={1.5} flexWrap="wrap" useFlexGap sx={{ fontFamily: theme.m3.monoFont, fontSize: 12 }}>
+              <Chip size="small" variant="outlined" label={`WAN: ${clat.wan_iface || '—'}`} />
+              <Chip size="small" variant="outlined" label={`NAT64: ${clat.nat64_prefix || '—'}${clat.nat64_source ? ` (${clat.nat64_source})` : ''}`} />
+              <Chip size="small" variant="outlined" label={`CLAT IPv6: ${clat.clat_ipv6 || '—'}`} />
+              <Chip size="small" variant="outlined" label={`MTU/MSS: ${clat.mtu || 1420}/${clat.mss || 1380}`} />
+              {clat.active && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`Queues: ${clat.queues || 1}${clat.vnet_hdr ? ' · GSO/TSO' : ''}`}
+                />
+              )}
+              {clat.active && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`RX ${(Number(clat.rx_bytes || 0) / 1048576).toFixed(1)} MB · TX ${(Number(clat.tx_bytes || 0) / 1048576).toFixed(1)} MB`}
+                />
+              )}
+              {clat.last_error && <Chip size="small" color="warning" label={clat.last_error} />}
+            </Stack>
+          </CardContent>
+        </Card>
+      )}
     </Stack>
   );
 };

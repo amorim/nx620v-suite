@@ -4,6 +4,26 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
+## v2.2.0 (2027-01-01) — 464XLAT/CLAT Nativo, Beamforming 5G NR + PUSCH/PUCCH, DiagHub Multiplex, Cloudflare WARP, Clientes LAN Unificados e SMS 5G SA
+
+### Rede, CLAT & WireGuard (`nx-router/`, `web/`, `android/`)
+- **464XLAT / CLAT nativo (`clat0`, RFC 7915 + RFC 7050):** tradutor stateless IPv4-sobre-IPv6 em Go puro com `IFF_MULTI_QUEUE` e `IFF_VNET_HDR` para operadoras IPv6-only, mantendo IPv6 nativo inalterado, rota IPv6 de retaguarda resistente a RAs com `accept_ra_defrtr=0` e sincronização automática de relógio UTC via HTTP `Date` quando o NTP do firmware ainda não sincronizou.
+- **Pareamento direto Cloudflare WARP no WireGuard Cliente:** registra dispositivos direto na API da Cloudflare (WARP gratuito ou chave WARP+ opcional) com escolha de MTU (`1280`/`1360`/`1420`), seleção automática de endpoint IPv6 nativo em WAN IPv6-only, suporte a *Subir no boot* e cópia/download do `.conf`.
+- **Acesso administrativo completo via WireGuard:** peers autorizados recebem regras em `NX_WG_ADMIN` / `NX_WG_ADMIN6` (antes do `REJECT :80` original) liberando todas as portas do roteador (`:8620`, `:80`, SSH, etc.).
+- **Correção do botão *Copiar .conf* em HTTP/mobile:** usa o container do modal ativo e verifica o retorno real de `document.execCommand('copy')`, além de remover botões duplicados no estado vazio da aba Cliente.
+- **Correção automática do IPv6 LAN RA Lifetime (`DEV2_RA_INTFSET`):** corrige automaticamente lifetimes `≤ 30 s` para `180 s` (persistido após reboot) e exibe o valor real lido em Hardware & Rede.
+- **Clientes LAN unificados (Cabo + Wi-Fi):** cruza DHCP, ARP (`br0`) e FDB do bridge (`brctl showmacs br0`) exibindo clientes cabeados e Wi-Fi com tags por interface e contadores.
+
+### Rádio 5G NR, Telemetria & SMS (`nx-router/`, `web/`, `android/`, `nx-wake/`)
+- **Beamforming 5G NR & Multiplexador `DiagHub` (`:10001`):** grade PMI 2D Type I Single-Panel (até 32 portas) com feixes SSB em tempo real, indicação de 4G indisponível, retenção da última leitura em 5G NSA e multiplexador TCP transparente que permite múltiplos clientes externos simultâneos sem conflito (0% de decodificação interna quando fechado).
+- **Potência real PUSCH & PUCCH (Camada 1):** decodificação direta dos registros `0x9011`, `0x900E` e `0x9037`, exibindo **PUSCH TX**, **PUCCH TX** e **Path Loss** na Visão Geral e no Beamforming.
+- **SMS confiável em 5G SA:** prioriza VoWiFi/IMS, corrige o parser de ACK do `mobile_cli send_sms` e adiciona fallback temporário 5G SA → 4G LTE como último recurso (restaurando `AT+E5GOPT` imediatamente).
+- **Ookla Speedtest IPv6-only:** compatível com sessões WAN sem IPv4 nativo.
+- **Tag `UL CA` persistente + Online IPv6-only:** badge cinza apagada quando inativa e verde sólida com combinação de bandas/largura quando ativa; indicador Online passa a considerar `ipv4 || ipv6`.
+- **Android & `nx-wake`:** cadeia de atualização `Suite → Telefone → App` no app Android e fix de detecção `WSAECONNREFUSED` no Windows em português.
+
+---
+
 ## v2.1.1 (2027-01-01) — Telefone 0.2.2 (VoLTE em mais operadoras) e Ligações Internacionais
 
 - **Opção nos ajustes da aba Telefone,** desligada por padrão e com aviso de custo. Aceita números de outros países discados com `+`; satélite, premium e serviços especiais continuam bloqueados. Exige o componente 0.2.2.

@@ -64,6 +64,7 @@ private fun smsResultText(r: SmsSendResult): String {
     val note = when (r.note) {
         "unavailable" -> " O VoWiFi não estava disponível."
         "doubt" -> " O último SMS pelo VoWiFi não foi entregue ou ficou sem confirmação."
+        "fallback_4g" -> " Enviado com alternância temporária para 4G (5G SA restaurado)."
         else -> ""
     }
     return main + note

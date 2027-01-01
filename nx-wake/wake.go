@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -216,9 +217,14 @@ func isSSHUnreachable(err error) bool {
 	if errors.As(err, &ne) && ne.Timeout() {
 		return true
 	}
+	var se syscall.Errno
+	if errors.As(err, &se) && (se == syscall.ECONNREFUSED || se == 10061) { // WSAECONNREFUSED independe do idioma do Windows
+		return true
+	}
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "connection refused") ||
 		strings.Contains(s, "actively refused") ||
+		strings.Contains(s, "recusou ativamente") ||
 		strings.Contains(s, "i/o timeout")
 }
 

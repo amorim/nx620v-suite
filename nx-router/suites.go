@@ -3,8 +3,15 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,10 +24,12 @@ type Suites struct {
 	st  *Store
 
 	restartUbus func()
+	diagHub     *DiagHub
 	mu          sync.Mutex // protege os tres campos abaixo
 	reapplied   int
 	lastAt      any
 	lastActions []string
+	raAutoFixed bool
 }
 
 func NewSuites(m *Modem, api DataModel, st *Store) *Suites {
@@ -111,8 +120,43 @@ func ethtoolPort(p M, raw string) {
 	}
 }
 
+func (s *Suites) ensureRALifetime() (int, bool, error) {
+	var lifetime int
+	var fixed bool
+	var outErr error
+	s.api.Session(func(dm dmFunc) {
+		r, err := dm("DEV2_RA_INTFSET", "go", Fields{{"stack", stack1}})
+		if err != nil {
+			outErr = err
+			return
+		}
+		m := dataMap(r)
+		raw := strings.TrimSpace(str(m["advDefaultLifetime"]))
+		if raw == "" {
+			raw = strings.TrimSpace(str(m["AdvDefaultLifetime"]))
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return
+		}
+		lifetime = n
+		if n > 0 && n <= 30 {
+			if _, serr := dm("DEV2_RA_INTFSET", "set", Fields{{"stack", stack1}, {"advDefaultLifetime", "180"}}); serr == nil {
+				lifetime = 180
+				fixed = true
+				s.mu.Lock()
+				s.raAutoFixed = true
+				s.mu.Unlock()
+				log.Printf("ipv6-ra: advDefaultLifetime ajustado automaticamente de %ds para 180s (DEV2_RA_INTFSET)", n)
+			}
+		}
+	})
+	return lifetime, fixed, outErr
+}
+
 func (s *Suites) overview() (M, error) {
 	wan, mesh, dhcp, errs := M{}, M{}, []M{}, M{}
+	var raLifetime *int
 	s.api.Session(func(dm dmFunc) {
 		if r, err := dm("DEV2_LTE_WAN_CFG", "go", Fields{{"stack", stack1}}); err != nil {
 			errs["wan_cfg"] = err.Error()
@@ -128,6 +172,28 @@ func (s *Suites) overview() (M, error) {
 			errs["easymesh"] = err.Error()
 		} else {
 			mesh = dataMap(r)
+		}
+		if s.diagHub != nil {
+			if r, err := dm("DEV2_RA_INTFSET", "go", Fields{{"stack", stack1}}); err == nil {
+				m := dataMap(r)
+				raw := strings.TrimSpace(str(m["advDefaultLifetime"]))
+				if raw == "" {
+					raw = strings.TrimSpace(str(m["AdvDefaultLifetime"]))
+				}
+				if n, err := strconv.Atoi(raw); err == nil {
+					if n > 0 && n <= 30 {
+						if _, serr := dm("DEV2_RA_INTFSET", "set", Fields{{"stack", stack1}, {"advDefaultLifetime", "180"}}); serr == nil {
+							n = 180
+							s.mu.Lock()
+							s.raAutoFixed = true
+							s.mu.Unlock()
+							log.Printf("ipv6-ra: advDefaultLifetime ajustado automaticamente para 180s (DEV2_RA_INTFSET)")
+						}
+					}
+					v := n
+					raLifetime = &v
+				}
+			}
 		}
 	})
 	raw, err := s.m.run(svcScripts["overview"], 15)
@@ -190,6 +256,10 @@ func (s *Suites) overview() (M, error) {
 			arp = append(arp, M{"ip": p[0], "flags": p[2], "mac": p[3], "dev": p[5]})
 		}
 	}
+	lanClients, lanCounts := s.buildUnifiedLanClients(arp, dhcp)
+	s.mu.Lock()
+	raFixed := s.raAutoFixed
+	s.mu.Unlock()
 	daemons := []M{}
 	for _, d := range watchedDaemons {
 		daemons = append(daemons, daemonState(sec("PS"), d, true))
@@ -209,9 +279,157 @@ func (s *Suites) overview() (M, error) {
 		"master_led": num(reLedSw, sec("ANT")), "wan_cfg": w, "easymesh": mesh,
 		"ethernet": M{"eth0": link(best), "eth1": link(e1)}, "ethernet_ports": ports,
 		"switch_rtl8367s": M{"hw_led": num(reHwLed, sec("SW")), "port_mirror": num(reMirror, sec("SW"))},
-		"hwnat":           M{"enabled": hnatOn, "raw": hnat}, "power": readPowerTelemetry("/sys"), "hw_sensors": readHwSensors("/sys", nil, nil), "storage": storage, "mtd_slots": sec("MTD"), "arp": arp, "dhcp_clients": dhcp,
-		"routes": sec("ROUTE"), "daemons": daemons, "errors": errs,
+		"hwnat":           M{"enabled": hnatOn, "raw": hnat}, "power": readPowerTelemetry("/sys"), "hw_sensors": readHwSensors("/sys", nil, nil), "storage": storage, "mtd_slots": sec("MTD"),
+		"arp": arp, "dhcp_clients": dhcp, "lan_clients": lanClients, "lan_client_counts": lanCounts,
+		"ipv6_ra": M{"lifetime_sec": raLifetime, "auto_fixed": raFixed},
+		"routes":  sec("ROUTE"), "daemons": daemons, "errors": errs,
 	}, nil
+}
+
+// buildUnifiedLanClients cruza DHCP + ARP (br0) + tabela FDB do bridge (brctl showmacs br0)
+// para listar clientes cabeados (eth0/eth1) e Wi-Fi (2.4G/5G) com hostname, IP, MAC e interface real.
+func (s *Suites) buildUnifiedLanClients(arp, dhcp []M) ([]M, M) {
+	macPort := map[string]string{}
+	if runtime.GOOS == "linux" {
+		portToIface := map[int]string{}
+		if entries, err := os.ReadDir("/sys/class/net/br0/brif"); err == nil {
+			for _, ent := range entries {
+				b, err := os.ReadFile(filepath.Join("/sys/class/net/br0/brif", ent.Name(), "port_no"))
+				if err != nil {
+					continue
+				}
+				if n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 0, 32); err == nil {
+					portToIface[int(n)] = ent.Name()
+				}
+			}
+		}
+		if len(portToIface) > 0 {
+			if out, err := exec.Command("brctl", "showmacs", "br0").Output(); err == nil {
+				for _, ln := range lines(string(out)) {
+					f := strings.Fields(ln)
+					if len(f) >= 3 && strings.ToLower(f[2]) == "no" {
+						if pno, err := strconv.Atoi(f[0]); err == nil {
+							if ifc := portToIface[pno]; ifc != "" {
+								macPort[strings.ToLower(f[1])] = ifc
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	classifyIface := func(ifc string) (medium, label string) {
+		low := strings.ToLower(ifc)
+		switch {
+		case strings.HasPrefix(low, "eth1"):
+			return "wired", "Cabo (2.5G)"
+		case strings.HasPrefix(low, "eth"):
+			return "wired", "Cabo (" + ifc + ")"
+		case strings.HasPrefix(low, "rai"):
+			return "wifi_5", "Wi-Fi 5 GHz"
+		case strings.HasPrefix(low, "ra"):
+			return "wifi_24", "Wi-Fi 2.4 GHz"
+		case ifc != "":
+			return "lan", ifc
+		default:
+			return "lan", "LAN"
+		}
+	}
+
+	type entry struct {
+		ip, mac, host, ifc, medium, label, source string
+		active                                    bool
+	}
+	byKey := map[string]*entry{}
+	order := []string{}
+	addOrGet := func(mac, ip string) *entry {
+		k := strings.ToLower(strings.TrimSpace(mac))
+		if k == "" || k == "00:00:00:00:00:00" {
+			k = strings.TrimSpace(ip)
+		}
+		if e, ok := byKey[k]; ok {
+			if e.ip == "" && ip != "" {
+				e.ip = ip
+			}
+			if e.mac == "" && mac != "" {
+				e.mac = strings.ToLower(mac)
+			}
+			return e
+		}
+		e := &entry{ip: ip, mac: strings.ToLower(mac)}
+		byKey[k] = e
+		order = append(order, k)
+		return e
+	}
+
+	for _, cl := range dhcp {
+		ip := or(str(cl["IPAddress"]), str(cl["ipAddress"]))
+		mac := strings.ToLower(or(str(cl["chaddr"]), str(cl["MACAddress"])))
+		if ip == "" && mac == "" {
+			continue
+		}
+		e := addOrGet(mac, ip)
+		e.host = or(str(cl["X_TP_HostName"]), or(str(cl["hostName"]), str(cl["HostName"])))
+		e.source = "dhcp"
+		if ifc := macPort[e.mac]; ifc != "" {
+			e.ifc = ifc
+		}
+	}
+	for _, a := range arp {
+		dev := str(a["dev"])
+		if dev != "br0" && !strings.HasPrefix(dev, "eth") {
+			continue
+		}
+		mac := strings.ToLower(str(a["mac"]))
+		ip := str(a["ip"])
+		flags := str(a["flags"])
+		if mac == "" || mac == "00:00:00:00:00:00" || flags == "0x0" {
+			continue
+		}
+		e := addOrGet(mac, ip)
+		e.active = true
+		if e.source == "dhcp" {
+			e.source = "dhcp+arp"
+		} else if e.source == "" {
+			e.source = "arp"
+		}
+		if ifc := macPort[mac]; ifc != "" {
+			e.ifc = ifc
+		}
+	}
+
+	sort.Slice(order, func(i, j int) bool {
+		a, b := byKey[order[i]], byKey[order[j]]
+		if a.active != b.active {
+			return a.active
+		}
+		return a.ip < b.ip
+	})
+
+	out := make([]M, 0, len(order))
+	wired, wifi := 0, 0
+	for _, k := range order {
+		e := byKey[k]
+		med, lbl := classifyIface(e.ifc)
+		e.medium, e.label = med, lbl
+		if med == "wired" {
+			wired++
+		} else if med == "wifi_24" || med == "wifi_5" {
+			wifi++
+		}
+		out = append(out, M{
+			"ip":           or(e.ip, "-"),
+			"mac":          or(e.mac, "-"),
+			"hostname":     e.host,
+			"interface":    e.ifc,
+			"medium":       e.medium,
+			"medium_label": e.label,
+			"active":       e.active,
+			"source":       e.source,
+		})
+	}
+	return out, M{"total": len(out), "wired": wired, "wifi": wifi}
 }
 
 var (
@@ -847,7 +1065,24 @@ func (s *Suites) diagStatus() (M, error) {
 	if port != nil {
 		end = fmt.Sprintf("%s:%d", ip, port)
 	}
-	return M{"running": run, "listening": port != nil, "ip": ip, "port": port, "pid": pid, "log_controld": lc, "endpoint": end}, nil
+	if s.diagHub != nil {
+		if listening, pubPort, extCnt, up := s.diagHub.ProxyInfo(); listening && pubPort > 0 {
+			end := fmt.Sprintf("%s:%d", lan, pubPort)
+			return M{
+				"running":      true,
+				"listening":    true,
+				"ip":           lan,
+				"port":         pubPort,
+				"pid":          pid,
+				"log_controld": lc,
+				"endpoint":     end,
+				"multiplexed":  true,
+				"clients":      extCnt,
+				"upstream":     up,
+			}, nil
+		}
+	}
+	return M{"running": run, "listening": port != nil, "ip": ip, "port": port, "pid": pid, "log_controld": lc, "endpoint": end, "multiplexed": false, "clients": 0}, nil
 }
 
 func setOpt(cfg, key, val string) string {
@@ -858,15 +1093,40 @@ func setOpt(cfg, key, val string) string {
 	return strings.TrimRight(cfg, "\n") + "\n\toption " + key + " '" + val + "'\n"
 }
 
+func (s *Suites) reattachDiagHub() {
+	if s.diagHub == nil {
+		return
+	}
+	st, err := s.diagStatus()
+	if err != nil || !boolean(st["listening"]) {
+		return
+	}
+	if str(st["ip"]) == "127.0.0.1" {
+		if p, ok := st["port"].(int); ok && p > 1024 {
+			pub := p - 1
+			if p == 65534 {
+				pub = 65535
+			}
+			_ = s.diagHub.StartProxy(pub, fmt.Sprintf("127.0.0.1:%d", p))
+		}
+	}
+}
+
 func (s *Suites) setDiag(on bool, port int) (M, error) {
 	if !inRange(port, 1024, 65535) {
 		return nil, bad("Porta TCP inválida (use 1024–65535)")
 	}
 	if !on {
+		if s.diagHub != nil {
+			s.diagHub.StopProxy()
+		}
 		if _, err := s.m.run(svcScripts["diagOff"], 10); err != nil {
 			return nil, err
 		}
 		return s.diagStatus()
+	}
+	if s.diagHub != nil {
+		s.diagHub.StopProxy()
 	}
 	raw, err := s.m.run(svcScripts["lanIP"], 5)
 	if err != nil {
@@ -877,7 +1137,14 @@ func (s *Suites) setDiag(on bool, port int) (M, error) {
 		return nil, err
 	}
 	cfg := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(find(reDiagCf, raw))
-	for _, o := range [][2]string{{"md_start", "1"}, {"md_save_mode", "4"}, {"md_log_ip", lan}, {"md_log_port", fmt.Sprint(port)}} {
+	// Quando DiagHub esta disponivel, emdlogger1 escuta em loopback (porta interna)
+	// e o DiagHub multiplexa a porta publica (ex.: 10001) para multiplos clientes sem conflito.
+	bindIP, bindPort := lan, port
+	if s.diagHub != nil {
+		bindIP = "127.0.0.1"
+		bindPort = diagInternalPort(port)
+	}
+	for _, o := range [][2]string{{"md_start", "1"}, {"md_save_mode", "4"}, {"md_log_ip", bindIP}, {"md_log_port", fmt.Sprint(bindPort)}} {
 		cfg = setOpt(cfg, o[0], o[1])
 	}
 	if !strings.HasSuffix(cfg, "\n") {
@@ -885,6 +1152,12 @@ func (s *Suites) setDiag(on bool, port int) (M, error) {
 	}
 	if _, err := s.m.run("cat <<'__DIAG_CFG__' > /tmp/config_uci/system\n"+cfg+"__DIAG_CFG__\n/usr/bin/emdlogger1 >/dev/null 2>&1 &\nsleep 2\n/usr/bin/log_controld >/dev/null 2>&1 &", 12); err != nil {
 		return nil, err
+	}
+	if s.diagHub != nil {
+		upAddr := fmt.Sprintf("127.0.0.1:%d", bindPort)
+		if perr := s.diagHub.StartProxy(port, upAddr); perr != nil {
+			log.Printf("diaghub: falha ao abrir proxy na porta %d: %v", port, perr)
+		}
 	}
 	st, err := s.diagStatus()
 	for i := 0; i < 8 && err == nil && !boolean(st["listening"]); i++ {

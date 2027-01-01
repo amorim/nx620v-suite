@@ -154,7 +154,12 @@ export const OverviewPage: React.FC = () => {
     if (ca?.dl_mcs != null || ca?.ul_mcs != null) parts.push(`MCS ${ca.dl_mcs ?? '-'}/${ca.ul_mcs ?? '-'}`);
     if (ca?.dl_prb != null) parts.push(`PRB ${ca.dl_prb}`);
     if (ca?.scs_khz) parts.push(`SCS ${ca.scs_khz} kHz`);
-    if (ca?.tx_pwr != null) parts.push(`TX ${ca.tx_pwr} dBm`);
+    if (ca?.pusch_tx_pwr != null) parts.push(`PUSCH ${ca.pusch_tx_pwr} dBm`);
+    if (ca?.pucch_tx_pwr != null) {
+      parts.push(`PUCCH ${ca.pucch_tx_pwr} dBm`);
+    } else if (ca?.tx_pwr != null) {
+      parts.push(`${ca?.pusch_tx_pwr != null ? 'PUCCH' : 'TX'} ${ca.tx_pwr} dBm`);
+    }
     return parts.length ? parts.join(' · ') : undefined;
   }, [ca, wc]);
 
@@ -416,19 +421,19 @@ export const OverviewPage: React.FC = () => {
                 <Chip
                   size="small"
                   label={
-                    telemetry?.ipv4
+                    telemetry?.ipv4 || telemetry?.ipv6
                       ? t('overview.online')
                       : isRegistered
                         ? t('overview.registered')
                         : t('overview.noSignal')
                   }
                   sx={{
-                    bgcolor: telemetry?.ipv4
+                    bgcolor: telemetry?.ipv4 || telemetry?.ipv6
                       ? theme.m3.successContainer
                       : isRegistered
                         ? theme.m3.warningContainer
                         : theme.m3.errorContainer,
-                    color: telemetry?.ipv4
+                    color: telemetry?.ipv4 || telemetry?.ipv6
                       ? theme.m3.onSuccessContainer
                       : isRegistered
                         ? theme.m3.onWarningContainer
@@ -484,20 +489,32 @@ export const OverviewPage: React.FC = () => {
                     }}
                   />
                 )}
-                {effCa?.is_ulca && (
-                  <Chip
-                    size="small"
-                    label={`ULCA ${effCa.ul_combo || `${effCa.ul_carrier_count || 2}CC`}${effCa.active_ul_bw_mhz ? ` · ${effCa.active_ul_bw_mhz}M` : ''}`}
-                    sx={{
-                      height: 19,
-                      fontSize: '0.66rem',
-                      fontWeight: 700,
-                      fontFamily: theme.m3.monoFont,
-                      bgcolor: theme.m3.successContainer,
-                      color: theme.m3.onSuccessContainer,
-                    }}
-                  />
-                )}
+                <Chip
+                  size="small"
+                  variant={effCa?.is_ulca ? 'filled' : 'outlined'}
+                  label={
+                    effCa?.is_ulca
+                      ? `UL CA ${effCa.ul_combo || `${effCa.ul_carrier_count || 2}CC`}${effCa.active_ul_bw_mhz ? ` · ${effCa.active_ul_bw_mhz}M` : ''}`
+                      : 'UL CA'
+                  }
+                  sx={{
+                    height: 19,
+                    fontSize: '0.66rem',
+                    fontWeight: 700,
+                    fontFamily: theme.m3.monoFont,
+                    transition: 'background-color 180ms ease, color 180ms ease, opacity 180ms ease',
+                    ...(effCa?.is_ulca
+                      ? {
+                          bgcolor: 'success.main',
+                          color: 'success.contrastText',
+                        }
+                      : {
+                          opacity: 0.38,
+                          color: 'text.secondary',
+                          borderColor: theme.m3.outlineVariant,
+                        }),
+                  }}
+                />
               </Stack>
               <Typography variant="caption" color="text.secondary" sx={{ fontFamily: theme.m3.monoFont, display: 'block' }}>
                 {srv || effCa?.active
@@ -1147,7 +1164,17 @@ export const OverviewPage: React.FC = () => {
                         {cqiPrbText}
                       </TableCell>
                       <TableCell sx={{ fontFamily: theme.m3.monoFont, whiteSpace: 'nowrap' }}>
-                        {c.tx_pwr != null ? `${c.tx_pwr}` : '-'}
+                        {c.pusch_tx_pwr != null ? (
+                          <Tooltip title={`PUSCH (dados): ${c.pusch_tx_pwr} dBm · PUCCH/Controle: ${c.pucch_tx_pwr ?? c.tx_pwr ?? '--'} dBm`}>
+                            <span>
+                              P {c.pusch_tx_pwr} / C {c.pucch_tx_pwr ?? c.tx_pwr ?? '-'}
+                            </span>
+                          </Tooltip>
+                        ) : c.tx_pwr != null ? (
+                          `${c.tx_pwr}`
+                        ) : (
+                          '-'
+                        )}
                       </TableCell>
                     </TableRow>
                   );

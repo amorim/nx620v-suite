@@ -52,6 +52,9 @@ export interface CellInfo {
   ul_mcs?: number | null;
   dl_prb?: number | null;
   tx_pwr?: number | null;
+  pusch_tx_pwr?: number | null;
+  pucch_tx_pwr?: number | null;
+  path_loss_db?: number | null;
   ca_combo?: string;
   ca_count?: number;
   total_dl_bw_mhz?: number | null;
@@ -100,6 +103,9 @@ export interface CaCarrier {
   ul_mcs?: number | null;
   dl_prb?: number | null;
   tx_pwr?: number | null;
+  pusch_tx_pwr?: number | null;
+  pucch_tx_pwr?: number | null;
+  path_loss_db?: number | null;
 }
 
 export interface PhysicalEthPort {
@@ -163,6 +169,9 @@ export interface CaInfo {
   ul_mcs?: number | null;
   dl_prb?: number | null;
   tx_pwr?: number | null;
+  pusch_tx_pwr?: number | null;
+  pucch_tx_pwr?: number | null;
+  path_loss_db?: number | null;
   scs_khz?: number | null;
   carriers?: CaCarrier[];
   source?: string;

@@ -173,3 +173,106 @@ func TestMergeSMS(t *testing.T) {
 		t.Fatal(len(got), n, got)
 	}
 }
+
+type smsFallbackRouter struct {
+	simRouter
+	on5G         bool
+	e5gopt       int
+	sendCount    int
+	failOn5G     bool
+	failOn4G     bool
+	e5goptWrites []string
+}
+
+func (r *smsFallbackRouter) Run(script string, d time.Duration) (string, error) {
+	switch {
+	case strings.Contains(script, "send_sms"):
+		r.sendCount++
+		// Formato real do mobile_cli send_sms no NX620v (sem "response:")
+		return "num:+5511999990000, cont:oi, time:2027,01,01,04,30,00\nSend sms message result is 0.\n", nil
+	case strings.Contains(script, "get_result"):
+		if r.on5G && r.failOn5G {
+			return `send sms json: {"module":"message","action":7}response: {"result":2,"cause":2}`, nil
+		}
+		if !r.on5G && r.failOn4G {
+			return `send sms json: {"module":"message","action":7}response: {"result":2,"cause":2}`, nil
+		}
+		return `send sms json: {"module":"message","action":7}response: {"result":0,"cause":0}`, nil
+	case strings.Contains(script, "AT+COPS?"):
+		act := "7"
+		if r.on5G {
+			act = "11"
+		}
+		return "+COPS: 0,2,\"72410\"," + act + "\nOK", nil
+	case strings.Contains(script, "AT+E5GOPT?"):
+		return "+E5GOPT: " + string(rune('0'+r.e5gopt)) + "\nOK", nil
+	case strings.Contains(script, "AT+E5GOPT=0"):
+		r.e5goptWrites = append(r.e5goptWrites, "0")
+		r.on5G = false
+		return "OK", nil
+	case strings.Contains(script, "AT+E5GOPT=7"):
+		r.e5goptWrites = append(r.e5goptWrites, "7")
+		r.on5G = true
+		return "OK", nil
+	case strings.Contains(script, "AT+CEREG?"):
+		return "+CEREG: 2,1,\"C5B5\",\"0C494917\",7\nOK", nil
+	}
+	return r.simRouter.Run(script, d)
+}
+
+func TestSMSPlainAckAnd5GSAFallback(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nx-router")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := openStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	smsPause = time.Millisecond
+	smsFallbackPoll = time.Millisecond
+
+	// Caso 1: 5G SA falha (cause: 2) -> alterna para 4G -> entrega -> restaura AT+E5GOPT=7
+	r := &smsFallbackRouter{on5G: true, e5gopt: 7, failOn5G: true}
+	srv, err := NewServer(st, NewModem(r), &fakeDM{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	send := func() (int, M) {
+		q := httptest.NewRequest("POST", "/api/sms/send", strings.NewReader(`{"number":"+5511999990000","text":"oi","via":"auto"}`))
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, q)
+		o := M{}
+		_ = json.Unmarshal(w.Body.Bytes(), &o)
+		return w.Code, o
+	}
+
+	c, o := send()
+	if c != 200 || o["via"] != "modem" || o["state"] != "sent" || o["note"] != "fallback_4g" {
+		t.Fatalf("esperava sent via fallback_4g, veio %d %v", c, o)
+	}
+	if r.sendCount != 2 || !slices.Equal(r.e5goptWrites, []string{"0", "7"}) || !r.on5G {
+		t.Fatalf("fallback/restauracao incorretos: sends=%d writes=%v on5G=%v", r.sendCount, r.e5goptWrites, r.on5G)
+	}
+
+	// Caso 2: 5G SA suporta SMS nativo (ex.: IMS/NAS5G) -> nao faz fallback, nao mexe em E5GOPT
+	r.failOn5G = false
+	r.sendCount = 0
+	r.e5goptWrites = nil
+	c, o = send()
+	if c != 200 || o["state"] != "sent" || o["note"] != "" || len(r.e5goptWrites) != 0 || r.sendCount != 1 {
+		t.Fatalf("nao devia acionar fallback quando nativo funciona: %d %v sends=%d writes=%v", c, o, r.sendCount, r.e5goptWrites)
+	}
+
+	// Caso 3: fallback falha no 4G -> ainda restaura AT+E5GOPT=7 e devolve failed
+	r.failOn5G = true
+	r.failOn4G = true
+	r.sendCount = 0
+	r.e5goptWrites = nil
+	c, o = send()
+	if c != 200 || o["state"] != "failed" || !slices.Equal(r.e5goptWrites, []string{"0", "7"}) || !r.on5G {
+		t.Fatalf("mesmo falhando precisa restaurar E5GOPT=7: %d %v writes=%v on5G=%v", c, o, r.e5goptWrites, r.on5G)
+	}
+}

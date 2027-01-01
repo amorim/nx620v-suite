@@ -32,7 +32,7 @@ import (
 //go:embed all:web
 var webFS embed.FS
 
-const version = "2.1.1"
+const version = "2.2.0"
 
 const masked = "••••"
 
@@ -61,6 +61,9 @@ type Server struct {
 	updater *Updater
 	wg      *WireGuard
 	ddns    *DDNS
+	clat    *ClatService
+	diagHub *DiagHub
+	beam    *BeamformingService
 	tg      *telegram.Service
 	vw      *vowifi.Service
 	rec     *Sessions
@@ -103,6 +106,10 @@ func NewServer(st *Store, m *Modem, api DataModel) (*Server, error) {
 	s.anatel = NewAnatel(s.data, baseDir, m.sh)
 	s.wg = NewWireGuard(m.sh, st, baseDir)
 	s.ddns = NewDDNS(m.sh, baseDir, s.wg.detectWAN)
+	s.clat = NewClatService(m.sh, st, func() { s.broadcastState("/api/clat/status") })
+	s.diagHub = NewDiagHub(lanIP, beamRecordIDs)
+	s.sys.diagHub = s.diagHub
+	s.beam = NewBeamforming(s.diagHub, s.beamRatContext)
 	s.wg.SetDDNSHooks(s.ddns.DefaultWireGuardDomain, s.ddns.WireGuardSummary)
 	s.ddns.onChange = func() { s.broadcastState("/api/ddns") }
 	s.sp = NewSpeedtest(s.data, st, m, s.fan, s.lastTelemetryMap)
@@ -137,6 +144,15 @@ func (s *Server) Close() {
 	s.vw.Close()
 	s.ubus.Stop()
 	s.rec.Stop()
+	if s.clat != nil {
+		s.clat.Stop()
+	}
+	if s.beam != nil {
+		s.beam.Close()
+	}
+	if s.diagHub != nil {
+		s.diagHub.Close()
+	}
 	if s.wg != nil {
 		s.wg.Stop()
 	}
@@ -149,6 +165,34 @@ func (s *Server) Close() {
 	}
 	if s.fwPort > 0 && s.modem != nil && s.modem.sh != nil {
 		removeLANFirewall(s.modem.sh, s.fwPort)
+	}
+}
+
+func (s *Server) beamRatContext() BeamRatContext {
+	tel := s.lastTelemetryMap()
+	if len(tel) == 0 {
+		return BeamRatContext{}
+	}
+	badge := strings.ToUpper(str(tel["tech_badge"]))
+	ca, _ := tel["ca"].(M)
+	isEndc := boolean(ca["is_endc"])
+	nrCnt := 0
+	if n, ok := toFloat(ca["nr_count"]); ok {
+		nrCnt = int(n)
+	}
+	rat := -1
+	if r, ok := toFloat(tel["rat_active"]); ok {
+		rat = int(r)
+	}
+	switch {
+	case isEndc || strings.Contains(badge, "NSA") || strings.Contains(badge, "EN-DC"):
+		return BeamRatContext{Mode: "5g_nsa", HasNR: nrCnt > 0, IsNSA: true}
+	case rat == 11 || strings.Contains(badge, "5G") || nrCnt > 0:
+		return BeamRatContext{Mode: "5g_sa", HasNR: true}
+	case rat == 7 || strings.Contains(badge, "4G") || strings.Contains(badge, "LTE"):
+		return BeamRatContext{Mode: "4g", HasNR: false, Is4G: true}
+	default:
+		return BeamRatContext{Mode: "other", HasNR: nrCnt > 0}
 	}
 }
 
@@ -834,6 +878,47 @@ func (s *Server) collectWithOpts(sc Scope, needPayload bool) (json.RawMessage, e
 			}
 		}
 		s.hwHist.SampleSysfs(w5c, rpm)
+	}
+	if s.beam != nil {
+		if pusch, pucch, pl := s.beam.TxPowers(); pusch != nil || pucch != nil {
+			if ca, ok := tel["ca"].(M); ok {
+				if pusch != nil {
+					v := math.Round(*pusch*10) / 10
+					ca["pusch_tx_pwr"] = v
+				}
+				if pucch != nil {
+					v := math.Round(*pucch*10) / 10
+					ca["pucch_tx_pwr"] = v
+				}
+				if pl != nil {
+					ca["path_loss_db"] = *pl
+				}
+				if cs, ok := ca["carriers"].([]M); ok {
+					for _, c := range cs {
+						if str(c["tech"]) == "NR" && boolean(c["is_pcc"]) {
+							if pusch != nil {
+								c["pusch_tx_pwr"] = math.Round(*pusch*10) / 10
+							}
+							if pucch != nil {
+								c["pucch_tx_pwr"] = math.Round(*pucch*10) / 10
+							}
+						}
+					}
+				}
+			}
+			if cells, ok := tel["cells"].([]M); ok {
+				for _, c := range cells {
+					if boolean(c["is_serving"]) && (strings.Contains(strings.ToUpper(str(c["rat_name"])), "5G") || strings.Contains(strings.ToUpper(str(c["rat_name"])), "NR")) {
+						if pusch != nil {
+							c["pusch_tx_pwr"] = math.Round(*pusch*10) / 10
+						}
+						if pucch != nil {
+							c["pucch_tx_pwr"] = math.Round(*pucch*10) / 10
+						}
+					}
+				}
+			}
+		}
 	}
 	tel["ubus_running"], tel["estimated_towers"] = run, est
 	if err := s.rec.Add(tel); err != nil {

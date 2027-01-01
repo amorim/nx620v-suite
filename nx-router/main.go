@@ -389,6 +389,9 @@ func run(st *Store, sh Runner) error {
 	if st.S("status_led_phone") == "1" {
 		setPhoneLED(true)
 	}
+	if isLinuxHost() {
+		srv.clat.Start(ctx)
+	}
 	rebooted := srv.checkBoot()
 	if !rebooted {
 		go func() {
@@ -398,6 +401,10 @@ func run(st *Store, sh Runner) error {
 		}()
 	}
 	go srv.wifi.MigrateFromT4()
+	go func() {
+		_, _, _ = srv.sys.ensureRALifetime()
+		srv.sys.reattachDiagHub()
+	}()
 	go srv.runAutoReapplyOnBoot(ctx)
 	go srv.ddns.Start(ctx)
 	go srv.wg.StartDNSWatchdog(ctx)

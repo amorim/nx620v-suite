@@ -11,6 +11,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -313,6 +314,102 @@ class NxRouterRemoteGateway(
 
     fun getPdnRrcState(): String =
         runCatching { client.getJson("/api/suites/pdn", timeoutSec = 20L).str("rrc_state") }.getOrDefault("")
+
+    fun getBeamforming(active: Boolean = true, panel: String = ""): BeamformingSnapshot {
+        val qs = buildList {
+            if (active) add("active=1")
+            if (panel.isNotBlank()) add("panel=${enc(panel)}")
+        }.joinToString("&")
+        val path = if (qs.isEmpty()) "/api/radio/beamforming" else "/api/radio/beamforming?$qs"
+        return parseBeamforming(client.getJson(path, timeoutSec = 10L))
+    }
+
+    fun stopBeamforming(): BeamformingSnapshot =
+        parseBeamforming(client.postJson("/api/radio/beamforming/stop", timeoutSec = 10L))
+
+    fun enableBeamformingDiagStream() {
+        client.postJson(
+            "/api/suites/diag-stream",
+            buildJsonObject {
+                put("enabled", JsonPrimitive(true))
+                put("port", JsonPrimitive(10001))
+            },
+            timeoutSec = 20L,
+        )
+    }
+
+    private fun parseBeamforming(o: JsonObject): BeamformingSnapshot {
+        val cell = o["cell"] as? JsonObject
+        val pObj = o["panel"] as? JsonObject
+        val panel = pObj?.let {
+            BeamPanelInfo(
+                key = it.str("key"),
+                n1 = (it["n1"] as? JsonPrimitive)?.intOrNull ?: 0,
+                n2 = (it["n2"] as? JsonPrimitive)?.intOrNull ?: 0,
+                ports = (it["ports"] as? JsonPrimitive)?.intOrNull ?: 0,
+                cols = (it["cols"] as? JsonPrimitive)?.intOrNull ?: 0,
+                rows = (it["rows"] as? JsonPrimitive)?.intOrNull ?: 0,
+                source = it.str("source"),
+            )
+        }
+        val prObj = o["precoder"] as? JsonObject
+        val precoder = prObj?.let {
+            BeamPrecoderInfo(
+                rank = (it["rank"] as? JsonPrimitive)?.intOrNull ?: 0,
+                cqi = (it["cqi"] as? JsonPrimitive)?.intOrNull,
+                cri = (it["cri"] as? JsonPrimitive)?.intOrNull,
+                i11 = (it["i1_1"] as? JsonPrimitive)?.intOrNull ?: 0,
+                i12 = (it["i1_2"] as? JsonPrimitive)?.intOrNull ?: 0,
+                i13 = (it["i1_3"] as? JsonPrimitive)?.intOrNull ?: 0,
+                i2 = (it["i2"] as? JsonPrimitive)?.intOrNull ?: 0,
+                col = (it["col"] as? JsonPrimitive)?.intOrNull ?: 0,
+                row = (it["row"] as? JsonPrimitive)?.intOrNull ?: 0,
+                width = (it["width"] as? JsonPrimitive)?.intOrNull ?: 1,
+                secondCol = (it["second_col"] as? JsonPrimitive)?.intOrNull,
+                secondRow = (it["second_row"] as? JsonPrimitive)?.intOrNull,
+                halved = (it["halved"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            )
+        }
+        val trail = (o["trail"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull?.toFloat() }.orEmpty()
+        val ssbs = (o["ssb_beams"] as? JsonArray)?.mapNotNull { el ->
+            val m = el as? JsonObject ?: return@mapNotNull null
+            val idx = (m["ssb"] as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null
+            val rsrp = (m["rsrp"] as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null
+            BeamSsbInfo(
+                ssb = idx,
+                serving = (m["serving"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                rsrp = rsrp,
+                sinr = (m["sinr"] as? JsonPrimitive)?.intOrNull,
+            )
+        }.orEmpty()
+        val ranks = (o["ranks_10s"] as? JsonObject)?.mapNotNull { (k, v) ->
+            val rk = k.toIntOrNull() ?: return@mapNotNull null
+            val cnt = (v as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null
+            rk to cnt
+        }?.toMap().orEmpty()
+        return BeamformingSnapshot(
+            running = (o["running"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            connected = (o["connected"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            error = o.str("error"),
+            pci = (cell?.get("pci") as? JsonPrimitive)?.intOrNull,
+            narfcn = (cell?.get("narfcn") as? JsonPrimitive)?.intOrNull,
+            band = (cell?.get("band") as? JsonPrimitive)?.intOrNull,
+            panel = panel,
+            panelSelected = o.str("panel_selected").ifBlank { "auto" },
+            precoder = precoder,
+            trail = trail,
+            ssbBeams = ssbs,
+            csiCount10s = (o["csi_count_10s"] as? JsonPrimitive)?.intOrNull ?: 0,
+            ranks10s = ranks,
+            puschTxPwr = (o["pusch_tx_pwr"] as? JsonPrimitive)?.doubleOrNull,
+            pucchTxPwr = (o["pucch_tx_pwr"] as? JsonPrimitive)?.doubleOrNull,
+            pathLossDb = (o["path_loss_db"] as? JsonPrimitive)?.intOrNull,
+            ratMode = o.str("rat_mode"),
+            nrAvailable = (o["nr_available"] as? JsonPrimitive)?.booleanOrNull ?: true,
+            held = (o["held"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            heldAgeSec = (o["held_age_sec"] as? JsonPrimitive)?.longOrNull,
+        )
+    }
 
     fun getHardwareOverviewWithClients(): Pair<HardwareOverview, List<LanClientInfo>> {
         val ov = client.getJson("/api/suites/overview")
@@ -1184,6 +1281,42 @@ class NxRouterRemoteGateway(
         NxRouterJsonMapper.parseWireguardStatus(
             client.postJson("/api/wireguard/boot-reapply", buildJsonObject { put("enabled", JsonPrimitive(enabled)) }),
         )
+
+    fun enrollWireguardWarp(
+        name: String,
+        licenseKey: String,
+        mtu: Int,
+        endpointMode: String,
+        ipv4Only: Boolean,
+        connect: Boolean,
+        bootReapply: Boolean?,
+    ): Pair<WgStatus, String> {
+        val r = client.postJson(
+            "/api/wireguard/client/warp",
+            buildJsonObject {
+                if (name.isNotBlank()) put("name", JsonPrimitive(name.trim()))
+                if (licenseKey.isNotBlank()) put("license_key", JsonPrimitive(licenseKey.trim()))
+                put("mtu", JsonPrimitive(mtu))
+                put("endpoint_mode", JsonPrimitive(endpointMode))
+                put("ipv4_only", JsonPrimitive(ipv4Only))
+                put("connect", JsonPrimitive(connect))
+                if (bootReapply != null) put("boot_reapply", JsonPrimitive(bootReapply))
+            },
+            timeoutSec = 30L,
+        )
+        val st = NxRouterJsonMapper.parseWireguardStatus(r)
+        val warpObj = r["warp"] as? JsonObject
+        val ep = (warpObj?.get("endpoint") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val acct = (warpObj?.get("account_type") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val warn = (warpObj?.get("license_warning") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val msg = buildString {
+            append("Cloudflare WARP criado")
+            if (acct.isNotBlank()) append(" (${acct.uppercase(Locale.US)})")
+            if (ep.isNotBlank()) append(" · $ep · MTU $mtu")
+            if (warn.isNotBlank()) append(" · Aviso: $warn")
+        }
+        return st to msg
+    }
 
     // --- DDNS Dinamico ---
 

@@ -88,6 +88,8 @@ export const HardwarePage: React.FC = () => {
     ip: string;
     port: number;
     endpoint: string;
+    multiplexed?: boolean;
+    clients?: number;
   } | null>(null);
   const [diagStreamPort, setDiagStreamPort] = useState('10001');
   const [diagStreamBusy, setDiagStreamBusy] = useState(false);
@@ -414,18 +416,36 @@ export const HardwarePage: React.FC = () => {
   const ct = overview?.conntrack || {};
   const sw = overview?.switch_rtl8367s || {};
 
-  const lanRows: Array<{ ip: string; mac: string; info: string; tag: string }> = [];
-  (overview?.dhcp_clients || []).forEach((cl: any) =>
-    lanRows.push({
-      ip: cl.IPAddress || cl.ipAddress || '-',
-      mac: cl.chaddr || cl.MACAddress || '-',
-      info: cl.hostName || 'DHCP',
-      tag: 'DHCP',
-    })
-  );
-  (overview?.arp || []).forEach((a: any) =>
-    lanRows.push({ ip: a.ip, mac: a.mac, info: a.dev, tag: `ARP ${a.flags}` })
-  );
+  const lanRows: Array<{ ip: string; mac: string; host: string; medium: string; label: string; active: boolean }> = [];
+  if (Array.isArray(overview?.lan_clients) && overview.lan_clients.length > 0) {
+    overview.lan_clients.forEach((cl: any) =>
+      lanRows.push({
+        ip: cl.ip || '-',
+        mac: cl.mac || '-',
+        host: cl.hostname || cl.interface || '-',
+        medium: cl.medium || 'lan',
+        label: cl.medium_label || cl.interface || 'LAN',
+        active: Boolean(cl.active),
+      })
+    );
+  } else {
+    (overview?.dhcp_clients || []).forEach((cl: any) =>
+      lanRows.push({
+        ip: cl.IPAddress || cl.ipAddress || '-',
+        mac: cl.chaddr || cl.MACAddress || '-',
+        host: cl.hostName || 'DHCP',
+        medium: 'lan',
+        label: 'DHCP',
+        active: true,
+      })
+    );
+    (overview?.arp || []).forEach((a: any) =>
+      lanRows.push({ ip: a.ip, mac: a.mac, host: a.dev, medium: 'lan', label: `ARP ${a.flags}`, active: true })
+    );
+  }
+  const lanCounts = overview?.lan_client_counts || null;
+  const raLifetimeSec: number | null =
+    typeof overview?.ipv6_ra?.lifetime_sec === 'number' ? overview.ipv6_ra.lifetime_sec : null;
 
   const storageText = overview
     ? `=== Storage ===\n${(overview.storage || [])
@@ -1407,6 +1427,15 @@ export const HardwarePage: React.FC = () => {
                         : theme.m3.onSurfaceVariant,
                     }}
                   />
+                  {diagStream?.multiplexed && (
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      color="info"
+                      label={`${t('hardware.diagMultiplex')} · ${diagStream.clients ?? 0}`}
+                      sx={{ fontFamily: theme.m3.monoFont }}
+                    />
+                  )}
                   <Button size="small" onClick={loadDiagStream} disabled={diagStreamBusy}>
                     {t('common.read')}
                   </Button>
@@ -1498,16 +1527,49 @@ export const HardwarePage: React.FC = () => {
       <Grid container spacing={2}>
         <Grid size={{ xs: 12, lg: 6 }}>
           <Card sx={{ height: '100%' }}>
-            <CardHeader title={t('hardware.lanClientsTitle')} />
+            <CardHeader
+              title={t('hardware.lanClientsTitle')}
+              action={
+                <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+                  {lanCounts && (
+                    <>
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        color="primary"
+                        label={`${t('hardware.lanWired')}: ${lanCounts.wired ?? 0}`}
+                        sx={{ fontFamily: theme.m3.monoFont }}
+                      />
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        color="info"
+                        label={`${t('hardware.lanWifi')}: ${lanCounts.wifi ?? 0}`}
+                        sx={{ fontFamily: theme.m3.monoFont }}
+                      />
+                    </>
+                  )}
+                  {raLifetimeSec != null && (
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      color={raLifetimeSec >= 180 ? 'success' : 'warning'}
+                      label={`${t('hardware.raLifetime')}: ${raLifetimeSec}s`}
+                      sx={{ fontFamily: theme.m3.monoFont }}
+                    />
+                  )}
+                </Stack>
+              }
+            />
             <CardContent>
-              <TableContainer sx={{ maxHeight: 190, mb: 1.5 }}>
+              <TableContainer sx={{ maxHeight: 220, mb: 1.5 }}>
                 <Table size="small" stickyHeader>
                   <TableHead>
                     <TableRow>
                       <TableCell>IP</TableCell>
                       <TableCell>MAC</TableCell>
-                      <TableCell>Host / Dev</TableCell>
-                      <TableCell>Type</TableCell>
+                      <TableCell>Host</TableCell>
+                      <TableCell>{t('hardware.lanColMedium')}</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
@@ -1519,12 +1581,17 @@ export const HardwarePage: React.FC = () => {
                       </TableRow>
                     ) : (
                       lanRows.map((r, i) => (
-                        <TableRow key={`${r.ip}-${r.mac}-${i}`}>
+                        <TableRow key={`${r.ip}-${r.mac}-${i}`} sx={{ opacity: r.active ? 1 : 0.65 }}>
                           <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{r.ip}</TableCell>
                           <TableCell sx={{ fontFamily: theme.m3.monoFont }}>{r.mac}</TableCell>
-                          <TableCell>{r.info}</TableCell>
+                          <TableCell>{r.host}</TableCell>
                           <TableCell>
-                            <Chip size="small" label={r.tag} />
+                            <Chip
+                              size="small"
+                              label={r.label}
+                              color={r.medium === 'wired' ? 'primary' : r.medium.startsWith('wifi') ? 'info' : 'default'}
+                              variant={r.active ? 'filled' : 'outlined'}
+                            />
                           </TableCell>
                         </TableRow>
                       ))

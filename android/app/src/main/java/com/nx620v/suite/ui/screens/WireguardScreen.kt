@@ -158,6 +158,16 @@ fun WireguardScreen(
 
     // New peer dialog
     var showAddPeer by remember { mutableStateOf(false) }
+
+    // Cloudflare WARP pairing dialog
+    var showWarpDialog by remember { mutableStateOf(false) }
+    var warpName by remember { mutableStateOf("") }
+    var warpLicense by remember { mutableStateOf("") }
+    var warpMtu by remember { mutableStateOf("1280") }
+    var warpEndpointMode by remember { mutableStateOf("auto") }
+    var warpIpv4Only by remember { mutableStateOf(false) }
+    var warpConnect by remember { mutableStateOf(true) }
+    var warpBoot by remember { mutableStateOf(false) }
     var newPeerName by remember { mutableStateOf("") }
     var newPeerMode by remember { mutableStateOf("split") }
     var newPeerPsk by remember { mutableStateOf(true) }
@@ -579,6 +589,94 @@ fun WireguardScreen(
         )
     }
 
+    if (showWarpDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!state.busy) showWarpDialog = false },
+            title = { Text("Parear Cloudflare WARP") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Registra um perfil WireGuard diretamente na API da Cloudflare (WARP gratuito ou chave WARP+) e salva na lista de clientes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = warpName,
+                        onValueChange = { warpName = it },
+                        label = { Text("Nome do perfil (opcional)") },
+                        placeholder = { Text("Cloudflare WARP") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = warpLicense,
+                        onValueChange = { warpLicense = it },
+                        label = { Text("Chave WARP+ (opcional)") },
+                        placeholder = { Text("Deixe vazio para WARP grátis") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("MTU", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("1280", "1360", "1420").forEach { m ->
+                            FilterChip(
+                                selected = warpMtu == m,
+                                onClick = { warpMtu = m },
+                                label = { Text(m) },
+                            )
+                        }
+                    }
+                    Text("Endpoint", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("auto" to "Auto", "ipv6" to "IPv6", "ipv4" to "IPv4", "host" to "Host").forEach { (k, lbl) ->
+                            FilterChip(
+                                selected = warpEndpointMode == k,
+                                onClick = { warpEndpointMode = k },
+                                label = { Text(lbl) },
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Somente IPv4 no túnel", style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = warpIpv4Only, onCheckedChange = { warpIpv4Only = it })
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Conectar após parear", style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = warpConnect, onCheckedChange = { warpConnect = it })
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ativar \"Subir no boot\"", style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = warpBoot, onCheckedChange = { warpBoot = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.enrollWireguardWarp(
+                            name = warpName,
+                            licenseKey = warpLicense,
+                            mtu = warpMtu.toIntOrNull() ?: 1280,
+                            endpointMode = warpEndpointMode,
+                            ipv4Only = warpIpv4Only,
+                            connect = warpConnect,
+                            bootReapply = if (warpBoot) true else null,
+                        ) {
+                            showWarpDialog = false
+                        }
+                    },
+                    enabled = !state.busy,
+                ) { Text("Gerar WARP") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWarpDialog = false }, enabled = !state.busy) { Text("Cancelar") }
+            },
+        )
+    }
+
     val wanLabel = when (wan.type) {
         "public_ipv4" -> "IPv4 Público"
         "cgnat" -> "CGNAT"
@@ -829,11 +927,11 @@ fun WireguardScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 NxHelpLabel(
-                                    text = "Permitir acesso ao painel (:8620) via VPN",
-                                    tip = "Autoriza peers permitidos da VPN a abrir este painel (:8620) por dentro do túnel wg0.",
+                                    text = "Permitir acesso administrativo completo via VPN",
+                                    tip = "Autoriza peers permitidos da VPN a acessar todas as portas do roteador (painel :8620, interface original :80, SSH, etc.) por dentro de wg0.",
                                 )
                                 Text(
-                                    "Autoriza wg0 no firewall LAN somente enquanto ativo.",
+                                    "Libera todas as portas do roteador para peers autorizados em wg0.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -903,7 +1001,7 @@ fun WireguardScreen(
                                             if (p.endpointOutdated) StatusPill("Re-exportar", SignalFair)
                                         }
                                         NxTooltip(
-                                            tip = "Libera apenas o IP deste peer no firewall do kernel para acessar a porta 8620.",
+                                            tip = "Libera apenas o IP deste peer no firewall do kernel para acessar todas as portas do roteador (:8620, :80, SSH, etc.).",
                                         ) {
                                             FilterChip(
                                                 selected = srv.allowPanelAccess && p.allowPanelAccess,
@@ -913,9 +1011,9 @@ fun WireguardScreen(
                                                 },
                                                 label = {
                                                     Text(
-                                                        if (srv.allowPanelAccess && p.allowPanelAccess) "Painel :8620 liberado"
-                                                        else if (srv.allowPanelAccess) "Sem acesso ao painel"
-                                                        else "Painel VPN desativado",
+                                                        if (srv.allowPanelAccess && p.allowPanelAccess) "Admin completo"
+                                                        else if (srv.allowPanelAccess) "Sem admin"
+                                                        else "Admin VPN desativado",
                                                         style = MaterialTheme.typography.labelSmall,
                                                     )
                                                 },
@@ -971,6 +1069,18 @@ fun WireguardScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        OutlinedButton(
+                            onClick = {
+                                warpBoot = wg.bootReapply
+                                showWarpDialog = true
+                            },
+                            enabled = !state.busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Filled.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("Parear Cloudflare WARP")
+                        }
                         if (wg.active && wg.activeMode == "client") {
                             OutlinedButton(
                                 onClick = { vm.disconnectWireguardClient() },

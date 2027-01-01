@@ -26,6 +26,7 @@ import com.nx620v.suite.core.TPLinkGdprClient
 import com.nx620v.suite.data.AnatelSite
 import com.nx620v.suite.data.AnatelStatus
 import com.nx620v.suite.data.BandScanEntry
+import com.nx620v.suite.data.BeamformingSnapshot
 import com.nx620v.suite.data.ConfigProfileItem
 import com.nx620v.suite.data.DdnsStatus
 import com.nx620v.suite.data.EsimInfo
@@ -182,6 +183,10 @@ data class AppUiState(
     val antennaLat: String = "",
     val antennaLon: String = "",
     val rrcState: String = "",
+    val beamforming: BeamformingSnapshot = BeamformingSnapshot(),
+    val beamformingLive: Boolean = true,
+    val beamformingPanel: String = "auto",
+    val beamformingEnablingDiag: Boolean = false,
     val smsOutput: String = "",
     val smsInbox: UnifiedSmsInbox? = null,
     val smsSendResult: SmsSendResult? = null,
@@ -546,6 +551,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(routerUpdateBusy = true) }
             try {
+                val targetVersion = _state.value.routerUpdateStatus?.latestVersion.orEmpty()
                 val res = runCatchingNonCancel {
                     withContext(Dispatchers.IO) { remoteGateway.applyRouterUpdate() }
                 }
@@ -556,12 +562,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             snackbarMessage = "Atualização do painel iniciada no roteador; reconectando em instantes.",
                         )
                     }
+                    viewModelScope.launch {
+                        syncPhoneAfterManualRouterUpdate(targetVersion)
+                    }
                 }.onFailure { err ->
                     _state.update { it.copy(snackbarMessage = "Falha ao atualizar o roteador: ${err.message}") }
                 }
             } finally {
                 _state.update { it.copy(routerUpdateBusy = false) }
             }
+        }
+    }
+
+    private suspend fun syncPhoneAfterManualRouterUpdate(targetVersion: String) {
+        val targetCode = AppUpdater.parseVersionCode(targetVersion)
+        val deadlineMs = System.currentTimeMillis() + 120_000L
+        var sawRestart = false
+        while (System.currentTimeMillis() < deadlineMs) {
+            delay(3_000L)
+            val st = runCatchingNonCancel {
+                withContext(Dispatchers.IO) { remoteGateway.getRouterUpdateStatus() }
+            }.getOrNull()
+            if (st == null) {
+                sawRestart = true
+                continue
+            }
+            _state.update { it.copy(routerUpdateStatus = st) }
+            val liveCode = AppUpdater.parseVersionCode(st.currentVersion)
+            val reached = (targetCode > 0 && liveCode >= targetCode) || (sawRestart && !st.applying)
+            if (reached) {
+                val phoneRes = ensurePhoneServerUpdatedIfInstalled { msg ->
+                    _state.update { it.copy(snackbarMessage = msg) }
+                }
+                phoneRes.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = err.message ?: "Falha ao atualizar servidor de Telefone") }
+                }
+                return
+            }
+            if (st.error.isNotBlank() && !st.applying) return
         }
     }
 
@@ -1137,6 +1175,61 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 endBusy()
+            }
+        }
+    }
+
+    suspend fun pollBeamformingOnce() {
+        if (isExclusiveOp || !hasLocalNetworkAccess()) return
+        val live = _state.value.beamformingLive
+        val panel = _state.value.beamformingPanel
+        runCatchingNonCancel {
+            withContext(Dispatchers.IO) { remoteGateway.getBeamforming(active = live, panel = panel) }
+        }.onSuccess { snap ->
+            _state.update { it.copy(beamforming = snap) }
+        }
+    }
+
+    fun toggleBeamformingLive() {
+        val next = !_state.value.beamformingLive
+        _state.update { it.copy(beamformingLive = next) }
+        viewModelScope.launch {
+            if (!next) {
+                runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.stopBeamforming() }
+                }.onSuccess { snap -> _state.update { it.copy(beamforming = snap) } }
+            } else {
+                pollBeamformingOnce()
+            }
+        }
+    }
+
+    fun setBeamformingPanel(panel: String) {
+        _state.update { it.copy(beamformingPanel = panel) }
+        viewModelScope.launch { pollBeamformingOnce() }
+    }
+
+    fun stopBeamformingCapture() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            runCatchingNonCancel {
+                withContext(Dispatchers.IO) { remoteGateway.stopBeamforming() }
+            }
+        }
+    }
+
+    fun enableBeamformingDiagStream() {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            _state.update { it.copy(beamformingEnablingDiag = true) }
+            try {
+                runCatchingNonCancel {
+                    withContext(Dispatchers.IO) { remoteGateway.enableBeamformingDiagStream() }
+                }
+                _state.update { it.copy(beamformingLive = true) }
+                pollBeamformingOnce()
+            } finally {
+                _state.update { it.copy(beamformingEnablingDiag = false) }
             }
         }
     }
@@ -2494,7 +2587,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(routerUpdateStatus = currentStatus) }
         val curCode = AppUpdater.parseVersionCode(currentStatus.currentVersion)
         if (curCode >= targetVersionCode) {
-            return Result.success(Unit)
+            return ensurePhoneServerUpdatedIfInstalled(onProgress)
         }
 
         onProgress("Verificando v$targetVersionName no NX620v (atual: v${currentStatus.currentVersion.ifBlank { "?" }})…")
@@ -2505,7 +2598,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         _state.update { it.copy(routerUpdateStatus = checked) }
         if (AppUpdater.parseVersionCode(checked.currentVersion) >= targetVersionCode) {
-            return Result.success(Unit)
+            return ensurePhoneServerUpdatedIfInstalled(onProgress)
         }
         val latestCode = AppUpdater.parseVersionCode(checked.latestVersion)
         if (checked.error.isNotBlank() && !checked.updateAvailable && latestCode < targetVersionCode) {
@@ -2550,7 +2643,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(routerUpdateStatus = st) }
             val liveCode = AppUpdater.parseVersionCode(st.currentVersion)
             if (liveCode >= targetVersionCode) {
-                return Result.success(Unit)
+                return ensurePhoneServerUpdatedIfInstalled(onProgress)
             }
             if (st.error.isNotBlank() && !st.applying) {
                 return Result.failure(IllegalStateException("Falha na atualização do NX620v: ${st.error}"))
@@ -2565,6 +2658,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         return Result.failure(
             IllegalStateException("Tempo esgotado aguardando o NX620v subir na v$targetVersionName. Verifique a conexão do roteador e tente novamente."),
+        )
+    }
+
+    /**
+     * Etapa intermediária da cadeia Suíte → Telefone → App:
+     * se o servidor de Telefone já estiver instalado no roteador e desatualizado,
+     * dispara a atualização e aguarda a conclusão antes de prosseguir para o APK.
+     */
+    private suspend fun ensurePhoneServerUpdatedIfInstalled(
+        onProgress: (String) -> Unit,
+    ): Result<Unit> {
+        val initial = runCatchingNonCancel {
+            withContext(Dispatchers.IO) { remoteGateway.getPhoneStatus("pt") }
+        }.getOrNull() ?: return Result.success(Unit)
+        _state.update { it.copy(phoneStatus = initial) }
+        if (initial.installed.isBlank() || !initial.outdated) {
+            return Result.success(Unit)
+        }
+
+        val fromVer = initial.installed
+        val toVer = initial.available.ifBlank { "nova versão" }
+        onProgress("Atualizando servidor de Telefone ($fromVer → $toVer)…")
+        if (!initial.installing) {
+            val trigger = runCatchingNonCancel {
+                withContext(Dispatchers.IO) {
+                    remoteGateway.installPhone(part = "phone", accept = true, lang = "pt")
+                }
+            }
+            trigger.onSuccess { st -> _state.update { it.copy(phoneStatus = st) } }
+            trigger.onFailure { err ->
+                return Result.failure(
+                    IllegalStateException("Falha ao iniciar atualização do servidor de Telefone: ${err.message}"),
+                )
+            }
+        }
+
+        val deadlineMs = System.currentTimeMillis() + 120_000L
+        while (System.currentTimeMillis() < deadlineMs) {
+            delay(2_000L)
+            val st = runCatchingNonCancel {
+                withContext(Dispatchers.IO) { remoteGateway.getPhoneStatus("pt") }
+            }.getOrNull() ?: continue
+            _state.update { it.copy(phoneStatus = st) }
+            if (!st.installing) {
+                if (st.installError.isNotBlank()) {
+                    return Result.failure(
+                        IllegalStateException("Falha ao atualizar o servidor de Telefone: ${st.installError}"),
+                    )
+                }
+                if (!st.outdated) {
+                    onProgress("Servidor de Telefone atualizado (${st.installed.ifBlank { toVer }})!")
+                    return Result.success(Unit)
+                }
+                return Result.failure(
+                    IllegalStateException("O servidor de Telefone permaneceu em ${st.installed.ifBlank { fromVer }} após a atualização."),
+                )
+            }
+            val pct = if (st.total > 0L) ((st.got * 100L) / st.total).coerceIn(0L, 100L) else null
+            val msg = if (pct != null) {
+                "Atualizando servidor de Telefone ($fromVer → $toVer)… $pct%"
+            } else {
+                "Atualizando servidor de Telefone ($fromVer → $toVer)…"
+            }
+            onProgress(msg)
+        }
+        return Result.failure(
+            IllegalStateException("Tempo esgotado aguardando a atualização do servidor de Telefone no NX620v."),
         )
     }
 
@@ -3207,6 +3367,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { it.copy(wireguard = st, snackbarMessage = "Cliente WireGuard conectado.") }
                 }.onFailure { err ->
                     _state.update { it.copy(snackbarMessage = "Erro ao conectar VPN: ${err.message}") }
+                }
+            } finally {
+                endBusy()
+            }
+        }
+    }
+
+    fun enrollWireguardWarp(
+        name: String,
+        licenseKey: String,
+        mtu: Int,
+        endpointMode: String,
+        ipv4Only: Boolean,
+        connect: Boolean,
+        bootReapply: Boolean?,
+        onDone: () -> Unit = {},
+    ) {
+        if (!hasLocalNetworkAccess()) return
+        viewModelScope.launch {
+            beginBusy()
+            try {
+                val res = runCatchingNonCancel {
+                    withContext(Dispatchers.IO) {
+                        remoteGateway.enrollWireguardWarp(
+                            name = name,
+                            licenseKey = licenseKey,
+                            mtu = mtu,
+                            endpointMode = endpointMode,
+                            ipv4Only = ipv4Only,
+                            connect = connect,
+                            bootReapply = bootReapply,
+                        )
+                    }
+                }
+                res.onSuccess { (st, msg) ->
+                    _state.update { it.copy(wireguard = st, snackbarMessage = msg) }
+                    onDone()
+                }.onFailure { err ->
+                    _state.update { it.copy(snackbarMessage = "Erro Cloudflare WARP: ${err.message}") }
                 }
             } finally {
                 endBusy()

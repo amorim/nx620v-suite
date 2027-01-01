@@ -60,6 +60,9 @@ data class CaCarrierInfo(
     val ulMcs: Int? = null,
     val dlPrb: Int? = null,
     val txPwr: Int? = null,
+    val puschTxPwr: Double? = null,
+    val pucchTxPwr: Double? = null,
+    val pathLossDb: Int? = null,
 )
 
 data class CaInfo(
@@ -88,6 +91,9 @@ data class CaInfo(
     val ulMcs: Int? = null,
     val dlPrb: Int? = null,
     val txPwr: Int? = null,
+    val puschTxPwr: Double? = null,
+    val pucchTxPwr: Double? = null,
+    val pathLossDb: Int? = null,
     val scsKhz: Int? = null,
     val rfBand: String? = null,
     val rfTech: String? = null,
@@ -333,6 +339,62 @@ data class AntennaChains(
     val nrThroughput: String = "",
 )
 
+data class BeamPanelInfo(
+    val key: String = "",
+    val n1: Int = 0,
+    val n2: Int = 0,
+    val ports: Int = 0,
+    val cols: Int = 0,
+    val rows: Int = 0,
+    val source: String = "",
+)
+
+data class BeamPrecoderInfo(
+    val rank: Int = 0,
+    val cqi: Int? = null,
+    val cri: Int? = null,
+    val i11: Int = 0,
+    val i12: Int = 0,
+    val i13: Int = 0,
+    val i2: Int = 0,
+    val col: Int = 0,
+    val row: Int = 0,
+    val width: Int = 1,
+    val secondCol: Int? = null,
+    val secondRow: Int? = null,
+    val halved: Boolean = false,
+)
+
+data class BeamSsbInfo(
+    val ssb: Int,
+    val serving: Boolean,
+    val rsrp: Double,
+    val sinr: Int? = null,
+)
+
+data class BeamformingSnapshot(
+    val running: Boolean = false,
+    val connected: Boolean = false,
+    val error: String = "",
+    val pci: Int? = null,
+    val narfcn: Int? = null,
+    val band: Int? = null,
+    val panel: BeamPanelInfo? = null,
+    val panelSelected: String = "auto",
+    val precoder: BeamPrecoderInfo? = null,
+    val trail: List<Float> = emptyList(),
+    val ssbBeams: List<BeamSsbInfo> = emptyList(),
+    val csiCount10s: Int = 0,
+    val ranks10s: Map<Int, Int> = emptyMap(),
+    val puschTxPwr: Double? = null,
+    val pucchTxPwr: Double? = null,
+    val pathLossDb: Int? = null,
+    val ratMode: String = "",
+    val nrAvailable: Boolean = true,
+    val held: Boolean = false,
+    val heldAgeSec: Long? = null,
+)
+
 data class SignalSample(
     val timestampMs: Long,
     val rsrp: Double?,
@@ -427,6 +489,9 @@ data class LanClientInfo(
     val mac: String,
     val hostname: String = "",
     val iface: String = "",
+    val medium: String = "lan",
+    val mediumLabel: String = "",
+    val active: Boolean = true,
 )
 
 data class BandScanEntry(
@@ -525,6 +590,8 @@ data class DiagStreamStatus(
     val port: Int = 10001,
     val pid: Int? = null,
     val logControld: Boolean = false,
+    val multiplexed: Boolean = false,
+    val clients: Int = 0,
 ) {
     val endpoint: String get() = if (ip.isNotEmpty()) "$ip:$port" else ""
 }
@@ -549,6 +616,9 @@ data class HardwareOverview(
     val diagStream: DiagStreamStatus = DiagStreamStatus(),
     val power: PowerTelemetry = PowerTelemetry(),
     val hwSensors: HwSensorsTelemetry = HwSensorsTelemetry(),
+    val raLifetimeSec: Int? = null,
+    val lanWiredCount: Int = 0,
+    val lanWifiCount: Int = 0,
 )
 
 data class WifiRadioInfo(

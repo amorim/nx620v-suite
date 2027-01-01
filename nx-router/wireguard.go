@@ -512,7 +512,7 @@ func (w *WireGuard) detectWAN() WGWanInfo {
 	}
 	out, err := w.sh.Run(`export PATH=/sbin:/usr/sbin:/bin:/usr/bin
 WAN=$(ip route 2>/dev/null | awk '/^default/{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
-if [ -z "$WAN" ] || [ "$WAN" = "wg0" ]; then
+if [ -z "$WAN" ] || [ "$WAN" = "wg0" ] || [ "$WAN" = "clat0" ]; then
   for f in /sys/class/net/ccmni*; do
     [ -d "$f" ] || continue
     n="${f##*/}"
@@ -955,7 +955,7 @@ func (w *WireGuard) applyServerNetLocked(mtu int, wan WGWanInfo) error {
 	}
 	cmd := fmt.Sprintf(`export PATH=/sbin:/usr/sbin:/bin:/usr/bin
 echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
-echo 1 > /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || true
+[ "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null)" = "1" ] || echo 1 > /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || true
 echo 8388608 > /proc/sys/net/core/rmem_max 2>/dev/null || true
 echo 8388608 > /proc/sys/net/core/wmem_max 2>/dev/null || true
 echo 1048576 > /proc/sys/net/core/rmem_default 2>/dev/null || true

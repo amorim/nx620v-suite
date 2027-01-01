@@ -57,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -237,13 +238,14 @@ fun OverviewScreen(
 
         // 1. Primary Cellular Card (1:1 with Web Overview Cellular card)
         item {
+            val hasIp = t.ipv4.isNotBlank() || t.ipv6.isNotBlank()
             val onlineLabel = when {
-                t.ipv4.isNotBlank() -> "Online"
+                hasIp -> "Online"
                 isRegistered -> "Registrado"
                 else -> "Sem sinal"
             }
             val onlineColor = when {
-                t.ipv4.isNotBlank() -> sem.success
+                hasIp -> sem.success
                 isRegistered -> sem.warning
                 else -> SignalPoor
             }
@@ -278,32 +280,47 @@ fun OverviewScreen(
                     )
                 }
 
-                if (ca.carriers.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ca.carriers.forEach { car ->
+                        val bwTxt = fmtBw(car.dlBwMhz).takeIf { it.isNotEmpty() }?.let { "(${it}M)" }.orEmpty()
+                        val ulMark = if (ca.isUlca && car.ulActive) "↑" else ""
+                        StatusPill(
+                            text = "${car.band}$bwTxt$ulMark",
+                            color = if (car.tech == "NR") sem.success else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    ca.totalDlBwMhz?.let { tot ->
+                        StatusPill(
+                            text = "= ${fmtBw(tot)} MHz${if (ca.carrierCount > 1) " · ${ca.carrierCount}CC" else ""}",
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                    val ulBwTxt = fmtBw(ca.activeUlBwMhz).takeIf { it.isNotEmpty() }?.let { " · ${it}M" }.orEmpty()
+                    val ulcaLabel = if (ca.isUlca) {
+                        "UL CA ${ca.ulCombo.ifBlank { "${ca.ulCarrierCount.coerceAtLeast(2)}CC" }}$ulBwTxt"
+                    } else {
+                        "UL CA"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (ca.isUlca) sem.success else Color.Transparent,
+                        border = if (ca.isUlca) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                     ) {
-                        ca.carriers.forEach { car ->
-                            val bwTxt = fmtBw(car.dlBwMhz).takeIf { it.isNotEmpty() }?.let { "(${it}M)" }.orEmpty()
-                            val ulMark = if (ca.isUlca && car.ulActive) "↑" else ""
-                            StatusPill(
-                                text = "${car.band}$bwTxt$ulMark",
-                                color = if (car.tech == "NR") sem.success else MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        ca.totalDlBwMhz?.let { tot ->
-                            StatusPill(
-                                text = "= ${fmtBw(tot)} MHz${if (ca.carrierCount > 1) " · ${ca.carrierCount}CC" else ""}",
-                                color = MaterialTheme.colorScheme.secondary,
-                            )
-                        }
-                        if (ca.isUlca) {
-                            val ulBwTxt = fmtBw(ca.activeUlBwMhz).takeIf { it.isNotEmpty() }?.let { " · ${it}M" }.orEmpty()
-                            StatusPill(
-                                text = "ULCA ${ca.ulCombo.ifBlank { "${ca.ulCarrierCount}CC" }}$ulBwTxt",
-                                color = sem.success,
-                            )
-                        }
+                        Text(
+                            text = ulcaLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (ca.isUlca) {
+                                Color.White
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                            },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
                     }
                 }
 
@@ -718,7 +735,14 @@ fun OverviewScreen(
                         }
                         ca.cqi?.let { StatusPill("CQI $it", MaterialTheme.colorScheme.onSurfaceVariant) }
                         ca.dlPrb?.let { StatusPill("PRB $it", MaterialTheme.colorScheme.onSurfaceVariant) }
-                        ca.txPwr?.let { StatusPill("TX $it dBm", MaterialTheme.colorScheme.onSurfaceVariant) }
+                        ca.puschTxPwr?.let { StatusPill("PUSCH ${String.format(Locale.US, "%.1f", it)} dBm", MaterialTheme.colorScheme.secondary) }
+                        if (ca.pucchTxPwr != null) {
+                            StatusPill("PUCCH ${String.format(Locale.US, "%.1f", ca.pucchTxPwr)} dBm", MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            ca.txPwr?.let {
+                                StatusPill("${if (ca.puschTxPwr != null) "PUCCH" else "TX"} $it dBm", MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                     }
 
                     if (rd.samples > 0) {

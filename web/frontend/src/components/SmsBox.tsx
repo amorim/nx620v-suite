@@ -38,7 +38,7 @@ interface Inbox {
 interface Sent {
   via: Via;
   state: 'sent' | 'delivered' | 'failed' | 'unknown';
-  note?: 'unavailable' | 'doubt' | '';
+  note?: 'unavailable' | 'doubt' | 'fallback_4g' | '';
 }
 
 // Over VoWiFi, "sent" only means that the carrier took the message.
