@@ -32,7 +32,7 @@ import (
 //go:embed all:web
 var webFS embed.FS
 
-const version = "2.1.0"
+const version = "2.1.1"
 
 const masked = "••••"
 

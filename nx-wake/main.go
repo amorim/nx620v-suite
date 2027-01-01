@@ -19,7 +19,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "2.1.0"
+const version = "2.1.1"
 
 func exitErr(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)

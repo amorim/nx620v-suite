@@ -4,7 +4,7 @@ Registro de todas as alterações relevantes do projeto **nx620v-suite**, organi
 
 ---
 
-## Não lançado — Ligações internacionais no Telefone
+## v2.1.1 (2027-01-01) — Telefone 0.2.2 (VoLTE em mais operadoras) e Ligações Internacionais
 
 - **Opção nos ajustes da aba Telefone,** desligada por padrão e com aviso de custo. Aceita números de outros países discados com `+`; satélite, premium e serviços especiais continuam bloqueados. Exige o componente 0.2.2.
 - **Componente do telefone 0.2.2:** corrige ajustes do modem que impediam o VoLTE em algumas operadoras (contribuição do Arthur); a 724-02 passou a registrar e fez uma chamada com áudio nos dois sentidos. Esses ajustes continuam gravados no modem. Onde a operadora nunca aceita a linha, o rádio não reinicia a cada tentativa.
