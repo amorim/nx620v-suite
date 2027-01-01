@@ -115,7 +115,7 @@ Todas exigem o PIN, se houver um. O parâmetro `?lang=pt|en` escolhe o idioma da
 | `GET /api/vowifi/account` | Dados do ramal para o aplicativo SIP, com a senha. |
 | `GET /api/vowifi/log` / `DELETE /api/vowifi/log` | Registro de eventos e chamadas, sem números; fica na memória. |
 | `POST /api/vowifi/install` | Baixa e instala um pacote (`part`: `phone` ou `vowifi`). Exige o aceite da licença. |
-| `POST /api/vowifi/config` | Liga a linha e muda caminho, usuário, senha, porta, DDD e duração máxima. |
+| `POST /api/vowifi/config` | Liga a linha e muda caminho, usuário, senha, porta, DDD, duração máxima e ligações internacionais (`international`). |
 | `POST /api/vowifi/profile` | Autoriza, bloqueia ou esquece um perfil do chip. |
 | `POST /api/vowifi/restart` / `GET /api/vowifi/license` | Reinicia a linha / textos das licenças instaladas. |
 | `DELETE /api/vowifi` | Remove um pacote (`part`) e, com `purge`, também os SMS do VoWiFi. |

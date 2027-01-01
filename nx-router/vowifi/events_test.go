@@ -105,3 +105,49 @@ func TestSettings(t *testing.T) {
 		t.Fatal("reinicio derrubou uma chamada")
 	}
 }
+
+// O ramal 0.2.1 recusa campos desconhecidos: a opcao internacional so pode chegar a quem a entende.
+func TestInternational(t *testing.T) {
+	for have, want := range map[string]bool{"0.2.1": false, "0.2.2": true, "0.2.10": true, "0.3.0": true, "1.0.0": true, "0.1.9": false, "": false, "x": false} {
+		if atLeast(have, "0.2.2") != want {
+			t.Errorf("%q: esperava %v", have, want)
+		}
+	}
+	s, _, _ := newTest(t, false)
+	s.ver = "0.2.2"
+	setup(t, s)
+	yes, no := true, false
+	sent := func() any {
+		b, _ := os.ReadFile(filepath.Join(s.run, "sip.json"))
+		c := M{}
+		if json.Unmarshal(b, &c) != nil {
+			return "ilegivel"
+		}
+		return c["international"]
+	}
+	registered := func() bool { return line(t, s)["state"] == "registered" }
+	if _, err := s.Configure(t.Context(), "pt", on(true)); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "linha registrada", registered)
+	if sent() != nil || s.Status(t.Context(), "pt")["international"] != false {
+		t.Fatal("deveria vir desligada")
+	}
+	if _, err := s.Configure(t.Context(), "pt", Options{Intl: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "opcao no ramal", func() bool { return sent() == true && registered() })
+
+	// Com um ramal antigo, a linha continua subindo, sem o campo, e a opcao nao pode ser ligada.
+	if err := os.WriteFile(filepath.Join(s.dir, "bin", "VERSION"), []byte("0.2.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.Restart()
+	wait(t, "ramal antigo sem o campo", func() bool { return sent() == nil && registered() })
+	if _, err := s.Configure(t.Context(), "pt", Options{Intl: &no}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Configure(t.Context(), "pt", Options{Intl: &yes}); err == nil {
+		t.Fatal("ligou em um ramal que nao entende a opcao")
+	}
+}

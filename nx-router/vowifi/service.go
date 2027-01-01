@@ -16,6 +16,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,10 +28,10 @@ type M = map[string]any
 // Pacotes que esta versao do painel aceita, sempre da mesma versao: o basico, com VoLTE e o ramal, e o VoWiFi, opcional.
 // Trocar a versao e os dois SHA-256 juntos.
 const (
-	pkgVersion = "0.2.1"
+	pkgVersion = "0.2.2"
 	pkgTag     = "v" + pkgVersion
-	phoneSHA   = "884ea498b0ac6cb30fd7e9bd6e24154f40a05a94d65480ab44d17d97dcf3b0de"
-	wifiSHA    = "7cc30e3fb42550279453f2120ffffe228d36f9d793b6bca931fe736a8928037b"
+	phoneSHA   = "a1742f492027a576c3d2e5df9d608dd4bf3c6bc009c554c04178521f7999f892"
+	wifiSHA    = "8750f23f4ace8e93f8129199a2476b94e7b344504582a61ab3199a55a8b4c473"
 	SourceURL  = "https://github.com/diogosilvan/nx620v-phone"
 )
 
@@ -94,6 +96,7 @@ type Config struct {
 	IMSVolte bool                `json:"ims_volte,omitempty"`        // a linha por VoLTE ligou o IMS e o painel precisa desligar
 	IMSOff   bool                `json:"ims_off,omitempty"`          // desligar o VoLTE do modem enquanto a linha estiver registrada
 	IMSSaved bool                `json:"ims_saved,omitempty"`        // o painel desligou o VoLTE e precisa devolver
+	Intl     bool                `json:"international,omitempty"`    // aceitar ligacoes para outros paises
 	Profiles map[string]approval `json:"profiles,omitempty"`
 	Accepted string              `json:"accepted"` // versao do pacote cujos termos o usuario aceitou
 }
@@ -240,6 +243,24 @@ func (s *Service) version(dir string) string {
 
 func (s *Service) installed() string { return s.version("bin") }
 
+// intlReady: o ramal recusa campos que nao conhece, entao versoes antigas nao podem receber esta opcao.
+func (s *Service) intlReady() bool { return atLeast(s.installed(), intlSince) }
+
+const intlSince = "0.2.2"
+
+// atLeast compara versoes X.Y.Z; o que nao for uma versao conta como antigo.
+func atLeast(have, want string) bool {
+	parse := func(v string) []int {
+		n := make([]int, 3)
+		if c, _ := fmt.Sscanf(v, "%d.%d.%d", &n[0], &n[1], &n[2]); c != 3 {
+			return nil
+		}
+		return n
+	}
+	h := parse(have)
+	return h != nil && slices.Compare(h, parse(want)) >= 0
+}
+
 // outdated: algum pacote instalado nao e o desta versao do painel. Os programas so funcionam juntos na mesma versao.
 func (s *Service) outdated() bool {
 	return s.installed() != "" && s.installed() != s.ver || s.wifiReady() && s.version(filepath.Base(filepath.Dir(s.bin(engineBin)))) != s.ver
@@ -319,7 +340,7 @@ func (s *Service) Status(ctx context.Context, lang string) M {
 	c, phase, fault, token, running := s.cfg, s.phase, s.fault, s.token, s.stop != nil
 	since, network, pids := s.since, s.network, s.pids
 	o := M{"installed": s.installed(), "available": s.ver, "installing": s.installing, "got": s.got, "total": s.total, "install_error": s.installErr,
-		"enabled": c.Enabled, "area_code": c.AreaCode, "user": c.User, "port": c.port(), "max_call_minutes": c.maxCall(), "mode": c.mode(), "volte_ready": s.volteReady(), "wifi_ready": s.wifiReady(), "outdated": s.outdated(), "ims_off": c.IMSOff, "ims_changed": c.IMSSaved, "source_url": SourceURL + "/tree/" + pkgTag}
+		"enabled": c.Enabled, "area_code": c.AreaCode, "user": c.User, "port": c.port(), "max_call_minutes": c.maxCall(), "mode": c.mode(), "volte_ready": s.volteReady(), "wifi_ready": s.wifiReady(), "outdated": s.outdated(), "ims_off": c.IMSOff, "international": c.Intl, "international_ready": s.intlReady(), "ims_changed": c.IMSSaved, "source_url": SourceURL + "/tree/" + pkgTag}
 	o["profile"], o["profiles"] = s.profilesLocked()
 	s.mu.Unlock()
 	line := M{"state": "off", "code": fault, "voice": false, "sms": false, "in_call": false, "expires_at": nil}
@@ -378,6 +399,7 @@ type Options struct {
 	MaxCall     *int    `json:"max_call_minutes"`
 	IMSOff      *bool   `json:"ims_off"`
 	Mode        *string `json:"mode"`
+	Intl        *bool   `json:"international"`
 }
 
 var (
@@ -409,6 +431,9 @@ func (q Options) apply(lang string, c *Config) error {
 	if q.Mode != nil {
 		c.Mode = *q.Mode
 	}
+	if q.Intl != nil {
+		c.Intl = *q.Intl
+	}
 	switch {
 	case q.Mode != nil && *q.Mode != viaWifi && *q.Mode != viaVolte:
 		return UserError(tr(lang, "Escolha VoWiFi ou VoLTE.", "Choose VoWiFi or VoLTE."))
@@ -439,6 +464,10 @@ func (s *Service) Configure(ctx context.Context, lang string, q Options) (M, err
 		s.mu.Unlock()
 		return nil, UserError(tr(lang, "O componente instalado não traz o VoLTE. Atualize-o antes.", "The installed component does not include VoLTE. Update it first."))
 	}
+	if q.Intl != nil && c.Intl && !s.intlReady() {
+		s.mu.Unlock()
+		return nil, UserError(tr(lang, "O ramal instalado não faz ligações internacionais. Atualize o componente antes.", "The installed extension cannot call other countries. Update the component first."))
+	}
 	if q.Mode != nil && c.mode() == viaWifi && !s.wifiReady() {
 		s.mu.Unlock()
 		return nil, UserError(tr(lang, "Instale o VoWiFi antes.", "Install VoWiFi first."))
@@ -453,7 +482,7 @@ func (s *Service) Configure(ctx context.Context, lang string, q Options) (M, err
 		c.Password = newPassword()
 	}
 	line := func(c Config) [3]any {
-		return [3]any{c.User + "\n" + c.Password + "\n" + c.AreaCode + "\n" + c.mode(), c.port(), c.maxCall()}
+		return [3]any{c.User + "\n" + c.Password + "\n" + c.AreaCode + "\n" + c.mode() + "\n" + strconv.FormatBool(c.Intl), c.port(), c.maxCall()}
 	}
 	changed := line(c) != line(s.cfg) // o que so vale depois de reiniciar a linha
 	if err := s.save(c); err != nil {
